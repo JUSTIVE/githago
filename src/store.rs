@@ -53,6 +53,41 @@ impl<T> Load<T> {
     }
 }
 
+/// The repository loads in flight, in the order they started: a load is
+/// applied only if no later-started one has been (specs/StoreRefresh.tla,
+/// `Guarded = TRUE`).
+#[derive(Default, Debug)]
+struct Loads {
+    /// The generation the last started load got.
+    started: u64,
+    /// The generation of the last load applied.
+    applied: u64,
+    in_flight: usize,
+}
+
+impl Loads {
+    /// A load starts (`StartLoad`, `Change`): its generation.
+    fn start(&mut self) -> u64 {
+        self.started += 1;
+        self.in_flight += 1;
+        self.started
+    }
+
+    /// Load `generation` finished (`Finish`): whether to apply it.
+    fn finish(&mut self, generation: u64) -> bool {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        let newer = generation > self.applied;
+        if newer {
+            self.applied = generation;
+        }
+        newer
+    }
+
+    fn in_flight(&self) -> bool {
+        self.in_flight > 0
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Store {
     pub dir: Stored<PathBuf>,
@@ -88,6 +123,8 @@ pub struct Store {
     pub prompt: Signal<Option<Prompt>>,
     /// The composer holds the message amending put there.
     amend_loaded: Stored<bool>,
+    /// The repository loads `refresh` has started and applied.
+    loads: Stored<Loads>,
     /// The app's root, which the store's tasks belong to: an action
     /// started from a menu or dialog outlives it.
     owner: Stored<Owner>,
@@ -123,6 +160,7 @@ impl Store {
             hub: signal(Load::Loading),
             prompt: signal_with(None, SignalEquals::Never),
             amend_loaded: stored(false),
+            loads: stored(Loads::default()),
             owner: stored(Owner::current()),
         };
         this.follow_selection();
@@ -165,25 +203,38 @@ impl Store {
         });
     }
 
-    /// Reads the repository again, off the engine thread.
+    /// Reads the repository again, off the engine thread. Loads overlap
+    /// (an operation ends while another load runs) and can finish out of
+    /// order, so each gets a generation and one finishing after a later
+    /// one was applied is dropped: it read the repository before that one
+    /// did (specs/StoreRefresh.tla). The load runs under the store's
+    /// owner, not the caller's: a load started from a view (the toolbar's
+    /// Refresh) would otherwise be cancelled when that view is made again
+    /// (another tab shown) before `Loads::finish` ran, leaving it counted
+    /// in flight for good (specs/StoreRefreshCancel.tla).
     pub fn refresh(&self) {
         let this = *self;
         let dir = self.dir.with(|d| d.clone());
+        let generation = self.loads.with(Loads::start);
         this.loading.set(true);
-        spawn(async move {
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| spawn(async move {
             let result = blocking(move || Snapshot::load(&dir)).await;
+            let (apply, in_flight) = this.loads.with(|l| (l.finish(generation), l.in_flight()));
             batch(|| {
-                match result {
-                    Ok(Ok(snapshot)) => {
-                        this.snapshot.set(snapshot);
-                        this.load_error.set(None);
+                if apply {
+                    match result {
+                        Ok(Ok(snapshot)) => {
+                            this.snapshot.set(snapshot);
+                            this.load_error.set(None);
+                        }
+                        Ok(Err(e)) => this.load_error.set(Some(e.into())),
+                        Err(e) => this.load_error.set(Some(e.to_string().into())),
                     }
-                    Ok(Err(e)) => this.load_error.set(Some(e.into())),
-                    Err(e) => this.load_error.set(Some(e.to_string().into())),
                 }
-                this.loading.set(false);
+                this.loading.set(in_flight);
             });
-        });
+        }));
     }
 
     /// Asks GitHub for the pull requests and issues again.
@@ -378,4 +429,38 @@ impl Store {
 
 pub fn store() -> Store {
     use_context::<Store>().expect("the root provides the store")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Loads;
+
+    /// The trace specs/StoreRefresh.tla found: a load starts, a commit's
+    /// refresh starts after it and finishes first; the first load's older
+    /// read must then be dropped.
+    #[test]
+    fn a_load_finishing_after_a_later_one_is_dropped() {
+        let mut loads = Loads::default();
+        let before_commit = loads.start();
+        let after_commit = loads.start();
+        assert!(loads.finish(after_commit));
+        assert!(loads.in_flight());
+        assert!(!loads.finish(before_commit));
+        assert!(!loads.in_flight());
+    }
+
+    #[test]
+    fn loads_finishing_in_order_are_all_applied() {
+        let mut loads = Loads::default();
+        let first = loads.start();
+        let second = loads.start();
+        assert!(loads.finish(first));
+        assert!(loads.in_flight());
+        assert!(loads.finish(second));
+        assert!(!loads.in_flight());
+        let third = loads.start();
+        assert!(loads.in_flight());
+        assert!(loads.finish(third));
+        assert!(!loads.in_flight());
+    }
 }
