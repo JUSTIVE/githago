@@ -59,15 +59,12 @@ fn rewritten(after: usize) -> String {
 /// Asks for a ref's name (and a message), then acts with them; the name
 /// is checked as it is typed.
 fn ask(store: Store, title: String, confirm: &'static str, fields: Vec<PromptField>, kind: RefName, then: impl Fn(Vec<String>) + 'static) {
-    let check: fn(&str) -> Option<String> = match kind {
-        RefName::Branch => |name| RefName::Branch.check(name).err(),
-        RefName::Tag => |name| RefName::Tag.check(name).err(),
-    };
+    let check: crate::store::Check = Rc::new(move |name: &str| kind.check(name).err());
     store.ask(Prompt { title, confirm, fields, on_confirm: Rc::new(then), note: None, check: Some(check) });
 }
 
 fn field(placeholder: &'static str) -> PromptField {
-    PromptField { placeholder, initial: String::new(), multiline: false }
+    PromptField::line(placeholder, "")
 }
 
 /// How a confirm's button reads: red for what loses work or rewrites
@@ -96,7 +93,7 @@ fn confirm(store: Store, id: String, title: String, description: String, button:
 
 /// A checkout: straight away on a clean tree; with changes, a confirm
 /// first that says git carries them over or refuses.
-fn checkout(store: Store, id: String, target: String, action: CommitAction) {
+pub(super) fn checkout(store: Store, id: String, target: String, action: CommitAction) {
     let changed = store.snapshot.with_untracked(|s| s.staged.len() + s.unstaged.len());
     if changed == 0 {
         store.act(id, action);
@@ -224,8 +221,8 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
                     .unwrap_or(summary);
                 let (subject, body) = crate::git::split_message(&message);
                 let fields = vec![
-                    PromptField { placeholder: "Commit summary", initial: subject, multiline: false },
-                    PromptField { placeholder: "Description", initial: body, multiline: true },
+                    PromptField::line("Commit summary", subject),
+                    PromptField { placeholder: "Description", initial: body, multiline: true, optional: false },
                 ];
                 // The dialog is the confirm: it says what Save rewrites.
                 let act_id = id.clone();
@@ -335,7 +332,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
     }));
     menu.push(MenuItem::new("Create annotated tag here…").on_select(move || {
         let id = id.clone();
-        let fields = vec![field("Tag name"), PromptField { placeholder: "Message", initial: String::new(), multiline: true }];
+        let fields = vec![field("Tag name"), PromptField { placeholder: "Message", initial: String::new(), multiline: true, optional: false }];
         ask(store, format!("New annotated tag at {}", short(&id)), "Create tag", fields, RefName::Tag, move |v| {
             store.act(id.clone(), CommitAction::CreateAnnotatedTag { name: v[0].clone(), message: v[1].clone() });
         });

@@ -12,14 +12,19 @@ use crate::ui::controls::{Size, Variant, after_delay, button, icon_button, segme
 use crate::ui::icons::Icon;
 use crate::ui::theme::{motion, typography::Type};
 
-/// Where the open diff comes from, in a few words.
-fn origin(source: &DiffSource) -> String {
+/// Where the open diff comes from, in a few words; a stash by its place
+/// on the list (`Stash stash@{0}`).
+fn origin(source: &DiffSource, stashes: &[crate::git::Stash]) -> String {
     match source {
         DiffSource::Unstaged(_) => "Unstaged changes".to_owned(),
         DiffSource::Staged(_) => "Staged changes".to_owned(),
         DiffSource::Untracked(_) => "New file".to_owned(),
         DiffSource::Commit { id, .. } => format!("Commit {}", &id[..id.len().min(7)]),
         DiffSource::AgainstWorkTree(id) => format!("Commit {} vs working directory", &id[..id.len().min(7)]),
+        DiffSource::Stash { id, .. } => match stashes.iter().find(|s| &s.id == id) {
+            Some(s) => format!("Stash {}", s.name),
+            None => "Stash".to_owned(),
+        },
     }
 }
 
@@ -156,7 +161,7 @@ fn header(store: Store, close: impl Fn() + 'static) -> impl IntoElement {
                 .child(Type::Body.apply(text(dir)).truncate().min_w(px(0.0)).flex_shrink(1.0).text_color(move || theme().muted_foreground))
                 .child(Type::Heading.apply(text(name)).truncate().flex_shrink_0()),
         )
-        .child(Type::Meta.apply(text(move || store.diff.with(|d| d.as_ref().map(origin).unwrap_or_default()))).flex_shrink_0())
+        .child(Type::Meta.apply(text(move || store.diff.with(|d| d.as_ref().map(|d| store.snapshot.with(|s| origin(d, &s.stashes))).unwrap_or_default()))).flex_shrink_0())
         .child(view().flex_1())
         .child(
             view()

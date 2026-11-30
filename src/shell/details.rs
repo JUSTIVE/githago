@@ -109,7 +109,7 @@ fn commit_file(store: Store, commit: &Commit, file: Memo<Option<FileChange>>) ->
 
 /// What shows while the commit's details load: bars for the message and
 /// three files, after a moment.
-fn loading() -> impl IntoElement {
+pub(super) fn loading() -> impl IntoElement {
     skeleton(
         view()
             .p_4()

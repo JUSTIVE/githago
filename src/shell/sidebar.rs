@@ -1,18 +1,73 @@
 //! The left pane: branches, remotes, tags, worktrees and stashes, under a
 //! filter. A ref selects its commit in the history.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::git::Ref;
 use crate::shell::github;
-use crate::store::{Store, store};
-use crate::ui::controls::{empty_row, field, section, sidebar_row, skeleton, skeleton_bar, with_hint};
+use crate::store::{RowFocus, Store, store};
+use crate::ui::controls::{
+    RowMeta, empty_row, field, section, section_with_header, sidebar_row, sidebar_row_meta, skeleton, skeleton_bar, with_hint,
+};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, size, typography::Type};
 
 fn matches(filter: &str, name: &str) -> bool {
     filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
+}
+
+/// The rows of a list by key (a branch's name, a stash's id), so the
+/// focus can be put on one after an operation (`Focusing::row`). Each
+/// row adds its ref as it is made and takes it out as it goes; a key's
+/// newer row (a branch checked out makes its row again) is not taken out
+/// by the older one going.
+#[derive(Clone, Default)]
+struct RowRefs(Rc<RefCell<Rows>>);
+
+/// [`RowRefs`]' rows: the count of refs made, and each key's newest ref
+/// with its number.
+type Rows = (u64, HashMap<String, (u64, ElementRef)>);
+
+impl RowRefs {
+    /// A ref for the row of `key`, made under the row's owner.
+    fn row(&self, key: String) -> ElementRef {
+        let at = element_ref();
+        let made = {
+            let mut refs = self.0.borrow_mut();
+            refs.0 += 1;
+            let made = refs.0;
+            refs.1.insert(key.clone(), (made, at));
+            made
+        };
+        let refs = self.clone();
+        cleanup(move || {
+            let mut refs = refs.0.borrow_mut();
+            if refs.1.get(&key).is_some_and(|(m, _)| *m == made) {
+                refs.1.remove(&key);
+            }
+        });
+        at
+    }
+
+    /// Focuses the row of `key`, else `fallback` (the section's header).
+    fn focus(&self, key: Option<&str>, fallback: ElementRef) {
+        match key.and_then(|k| self.0.borrow().1.get(k).map(|(_, r)| *r)) {
+            Some(row) => row.focus(),
+            None => fallback.focus(),
+        }
+    }
+}
+
+/// The key of the row now at `at` on a list after one of its rows went:
+/// that place's (the next row), else the last (the previous), else none
+/// (the header).
+fn at_or_last(keys: &[String], at: usize) -> Option<&str> {
+    keys.get(at).or_else(|| keys.last()).map(String::as_str)
 }
 
 /// Two skeleton rows, for a section before the first read.
@@ -66,6 +121,154 @@ fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git:
     )
 }
 
+/// A row with its menu: a right-click, or ⌃↩ on the focused row, opens
+/// it (`open`, at the row's leading bottom corner for the key); ⌘⌫ asks to
+/// remove it (`remove`). The keys are heard on a wrapper that adds nothing
+/// to the row's frame.
+fn with_menu(row: nsh_base::ButtonElement, open: impl Fn(Point<Points>) + Clone + 'static, remove: impl Fn() + 'static) -> View {
+    let at = element_ref();
+    let on_key = open.clone();
+    view()
+        .element_ref(&at)
+        .on_key_down(move |e: &KeyEvent| {
+            let m = e.modifiers;
+            if e.key == "Enter" && m.ctrl && !m.cmd && !m.alt && !m.shift {
+                let open = on_key.clone();
+                spawn(async move {
+                    if let Some(place) = at.measure().await {
+                        open(Point::new(place.page.x, place.page.y + place.frame.size.height));
+                    }
+                });
+            } else if e.key == "Backspace" && m.cmd && !m.ctrl && !m.alt && !m.shift {
+                remove();
+            }
+        })
+        .child(row.on_context_menu(move |e: &ContextMenuEvent| open(e.page_position)))
+}
+
+/// LOCAL: each branch with how far it is from its upstream (`↑2 ↓5`) in
+/// its lane, and its menu (docs/design/everyday-git-1.md, A7).
+fn local_list(store: Store, header: ElementRef) -> impl IntoElement {
+    let items = computed(move || {
+        let filter = store.filter.get();
+        store.snapshot.with(|s| s.local.iter().filter(|r| matches(&filter, &r.name)).cloned().collect::<Vec<_>>())
+    });
+    let refs = RowRefs::default();
+    // After a Rename, the row under its new name; after a Delete, the row
+    // now in its place on the list (the next), else the last, else the
+    // header. Once the rows the read changed are rendered.
+    effect({
+        let refs = refs.clone();
+        move || {
+            let Some(focus) = store.focus().row.get() else { return };
+            let refs = refs.clone();
+            after_answer(move || match focus {
+                RowFocus::Local(name) => refs.focus(Some(&name), header),
+                RowFocus::LocalAt(at) => {
+                    // The row after the deleted one that the filter shows.
+                    let next = store.snapshot.with_untracked(|s| {
+                        let shown = items.with_untracked(|items| items.iter().map(|r| r.name.clone()).collect::<Vec<_>>());
+                        s.local.iter().skip(at).find(|r| shown.contains(&r.name)).map(|r| r.name.clone()).or_else(|| shown.last().cloned())
+                    });
+                    refs.focus(next.as_deref(), header);
+                }
+                RowFocus::Stash(_) => {}
+            });
+        }
+    });
+    loaded(
+        store,
+        view()
+            .child(each(
+                items,
+                // Checking another branch out makes its row (and the old
+                // one's) again: `current` is fixed per row.
+                |r: &Ref| (r.name.clone(), r.is_head),
+                move |r, _| {
+                    let first = r.get_untracked();
+                    let name = first.name.clone();
+                    let meta = move || {
+                        let (shown, spoken) = r.with(|r| r.track.lane());
+                        RowMeta { shown: shown.into(), spoken: spoken.into() }
+                    };
+                    let selected = move || r.with(|r| store.selected.with(|s| s.as_deref() == Some(r.target.as_str())));
+                    let row = sidebar_row_meta(Icon::Branch, name.clone(), first.is_head, meta, selected, move || {
+                        store.select_and_reveal(&r.with(|r| r.target.clone()));
+                    })
+                    .element_ref(&refs.row(name.clone()));
+                    let (open_name, remove_name) = (name.clone(), name);
+                    with_menu(
+                        row,
+                        move |at| super::branch_menu::open(store, &open_name, at),
+                        move || super::branch_menu::confirm_delete(store, remove_name.clone()),
+                    )
+                },
+            ))
+            .child(when(move || items.with(Vec::is_empty), move || empty_row("No branches"))),
+    )
+}
+
+/// STASHES: each stash's message and age; a press selects it (the stash
+/// pane, its diff), and its menu pops, applies or drops it (A12).
+fn stash_list(store: Store, header: ElementRef) -> impl IntoElement {
+    let stashes = computed(move || store.snapshot.with(|s| s.stashes.clone()));
+    let refs = RowRefs::default();
+    // After a Pop or Drop, the row now in its place (the next), else the
+    // last (the previous), else the header.
+    effect({
+        let refs = refs.clone();
+        move || {
+            let Some(RowFocus::Stash(at)) = store.focus().row.get() else { return };
+            let refs = refs.clone();
+            after_answer(move || {
+                let keys = stashes.with_untracked(|s| s.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+                refs.focus(at_or_last(&keys, at), header);
+            });
+        }
+    });
+    // The ages follow the clock, a minute at a time.
+    let now = signal(super::stash::unix_now());
+    set_interval(std::time::Duration::from_secs(60), move || now.set(super::stash::unix_now()));
+    loaded(
+        store,
+        view()
+            .child(each(
+                stashes,
+                |s: &crate::git::Stash| s.id.clone(),
+                move |s, _| {
+                    let first = s.get_untracked();
+                    let id = first.id.clone();
+                    let meta = move || {
+                        let (shown, spoken) = crate::git::age_lane(now.get(), s.with(|s| s.time));
+                        RowMeta { shown: shown.into(), spoken: spoken.into() }
+                    };
+                    let (mine, press) = (id.clone(), id.clone());
+                    let row = sidebar_row_meta(
+                        Icon::Archive,
+                        first.label(),
+                        false,
+                        meta,
+                        move || store.stash().selected.with(|s| s.as_deref() == Some(mine.as_str())),
+                        move || store.select_stash(Some(press.clone())),
+                    )
+                    .element_ref(&refs.row(id.clone()));
+                    let (open_id, drop_id) = (id.clone(), id);
+                    with_menu(
+                        row,
+                        move |at| {
+                            let menu = nsh_core::element::desktop::popup_menu_at(super::stash::menu_items(store, &open_id), at);
+                            spawn(async move {
+                                menu.await;
+                            });
+                        },
+                        move || super::stash::confirm_drop(store, drop_id.clone()),
+                    )
+                },
+            ))
+            .child(when(move || stashes.with(Vec::is_empty), || empty_row("No stashes"))),
+    )
+}
+
 pub fn sidebar() -> impl IntoElement {
     let store = store();
     let local_open = signal(true);
@@ -73,6 +276,7 @@ pub fn sidebar() -> impl IntoElement {
     let tags_open = signal(false);
     let worktrees_open = signal(true);
     let stashes_open = signal(false);
+    let (local_header, stashes_header) = (element_ref(), element_ref());
     let filter = element_ref();
     let prefs = crate::prefs::prefs();
     on_key("alt+mod+f", move |_| {
@@ -84,7 +288,6 @@ pub fn sidebar() -> impl IntoElement {
     let count = move |pick: fn(&crate::git::Snapshot) -> usize| move || store.snapshot.with(pick);
 
     let worktrees = computed(move || store.snapshot.with(|s| s.worktrees.clone()));
-    let stashes = computed(move || store.snapshot.with(|s| s.stashes.clone()));
 
     view()
         .w(px(t::SIDEBAR_W))
@@ -113,11 +316,12 @@ pub fn sidebar() -> impl IntoElement {
             scroll().flex_1().child(
                 view()
                     .pb_3()
-                    .child(section(
+                    .child(section_with_header(
                         "LOCAL",
                         count(|s| s.local.len()),
                         local_open,
-                        ref_list(store, Icon::Branch, "No branches", |s| &s.local),
+                        local_header,
+                        local_list(store, local_header),
                     ))
                     .child(section(
                         "REMOTE",
@@ -148,23 +352,12 @@ pub fn sidebar() -> impl IntoElement {
                             )),
                         ),
                     ))
-                    .child(section(
+                    .child(section_with_header(
                         "STASHES",
                         count(|s| s.stashes.len()),
                         stashes_open,
-                        loaded(
-                            store,
-                            view()
-                                .child(each(
-                                    stashes,
-                                    |s: &crate::git::Stash| s.name.clone(),
-                                    |s, _| {
-                                        let s = s.get_untracked();
-                                        sidebar_row(Icon::Archive, s.message, false, || false, || {})
-                                    },
-                                ))
-                                .child(when(move || stashes.with(Vec::is_empty), || empty_row("No stashes"))),
-                        ),
+                        stashes_header,
+                        stash_list(store, stashes_header),
                     ))
                     .child(github::pull_requests(store))
                     .child(github::issues(store)),

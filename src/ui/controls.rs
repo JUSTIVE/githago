@@ -374,6 +374,21 @@ pub fn section(title: &'static str, count: impl Fn() -> usize + Copy + 'static, 
         .child(view().style_when(move || !open.get(), Styled::hidden).child(body))
 }
 
+/// [`section`] whose header carries `header`, so the focus can be put on
+/// it (the last row of a list gone, docs/design/everyday-git-1.md).
+pub fn section_with_header(
+    title: &'static str,
+    count: impl Fn() -> usize + Copy + 'static,
+    open: Signal<bool>,
+    header: ElementRef,
+    body: impl IntoElement,
+) -> View {
+    view()
+        .pb_2()
+        .child(section_header(title, count, open, false).element_ref(&header))
+        .child(view().style_when(move || !open.get(), Styled::hidden).child(body))
+}
+
 /// A row of the sidebar's lists: a glyph on the 12 pt spine and a name.
 /// `current` (the checked-out branch) is medium with a dot after it, no
 /// fill; `selected` is the `sidebar_accent` fill.
@@ -384,9 +399,50 @@ pub fn sidebar_row(
     selected: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    row_of_sidebar(glyph, label, current, None, selected, on_press)
+}
+
+/// What a sidebar row says at its end, before the current-branch dot: a
+/// branch's ahead / behind ("↑2 ↓5"), a stash's age ("3d"). `shown` is
+/// Meta, tabular; `spoken` is what screen readers hear after the row's
+/// name ("2 ahead, 5 behind"). Both empty: the lane shows nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowMeta {
+    pub shown: SharedString,
+    pub spoken: SharedString,
+}
+
+/// [`sidebar_row`] with a trailing Meta lane that follows `meta`
+/// (docs/design/everyday-git-1.md). The lane is end-aligned in tabular
+/// figures and never shrinks; the name truncates first. Rest, hover,
+/// pressed, focused and selected are as `sidebar_row`'s; the lane keeps
+/// `muted_foreground` on every fill.
+pub fn sidebar_row_meta(
+    glyph: Icon,
+    label: impl Into<SharedString>,
+    current: bool,
+    meta: impl Fn() -> RowMeta + 'static,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let label = label.into();
+    let name = label.clone();
+    row_of_sidebar(glyph, label, current, Some((name, Box::new(meta))), selected, on_press)
+}
+
+#[allow(clippy::type_complexity)]
+fn row_of_sidebar(
+    glyph: Icon,
+    label: impl IntoReactive<SharedString>,
+    current: bool,
+    meta: Option<(SharedString, Box<dyn Fn() -> RowMeta>)>,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     let selected = computed(selected);
     let selected = move || selected.get();
-    base_button()
+    let meta = meta.map(|(name, meta)| (name, computed(meta)));
+    let row = base_button()
         .on_press(on_press)
         .selected(selected)
         .flex_row()
@@ -410,16 +466,33 @@ pub fn sidebar_row(
                 .min_w(px(0.0))
                 .truncate()
                 .when(current, |t| t.font_weight(FontWeight::MEDIUM)),
-        )
-        .child(
-            // The current branch's dot, in a fixed trailing slot.
-            view()
-                .size(px(6.0))
-                .rounded_full()
-                .bg(move || theme().primary)
-                .accessibility_elements_hidden(true)
-                .when(!current, Styled::hidden),
-        )
+        );
+    let row = match meta {
+        // Screen readers hear the name, then the lane's spoken part.
+        Some((name, meta)) => row
+            .accessibility_label(move || {
+                Some(meta.with(|m| if m.spoken.is_empty() { name.clone() } else { SharedString::from(format!("{name}, {}", m.spoken)) }))
+            })
+            .child(
+                Type::Meta
+                    .apply(text(move || meta.with(|m| m.shown.clone())))
+                    .tabular_nums()
+                    .flex_shrink_0()
+                    .number_of_lines(1)
+                    .accessibility_elements_hidden(true)
+                    .style_when(move || meta.with(|m| m.shown.is_empty()), Styled::hidden),
+            ),
+        None => row,
+    };
+    row.child(
+        // The current branch's dot, in a fixed trailing slot.
+        view()
+            .size(px(6.0))
+            .rounded_full()
+            .bg(move || theme().primary)
+            .accessibility_elements_hidden(true)
+            .when(!current, Styled::hidden),
+    )
 }
 
 /// A file of the changes or of a commit: its change glyph on the 12 pt

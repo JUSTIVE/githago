@@ -1,0 +1,264 @@
+//! Stashes (A12, docs/design/everyday-git-1.md): the right pane while one
+//! is selected (its message, branch and age, Pop / Apply / Drop, its
+//! files), and the dialogs the toolbar, the menu bar and the sidebar share.
+
+use std::rc::Rc;
+
+use nsh_base::{alert_dialog, theme};
+use nsh_core::prelude::*;
+
+use crate::git::{self, DiffSource, FileChange, StashOp};
+use crate::shell::details::{file_list, first_files, glyph_of, loading, pane_header, path_of, show_all};
+use crate::store::{Load, Prompt, PromptField, Store, store};
+use crate::ui::controls::{Size, Variant, button, file_row_bound, glyph_button, icon_button};
+use crate::ui::icons::Icon;
+use crate::ui::theme::{self as t, motion, typography::Type};
+
+/// Seconds since the epoch, now.
+pub(super) fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// "1 change", "3 changes".
+fn changes(n: usize) -> String {
+    if n == 1 { "1 change".to_owned() } else { format!("{n} changes") }
+}
+
+/// The toolbar's Stash label: what it would stash now.
+pub fn stash_label(store: Store) -> SharedString {
+    match store.change_count() {
+        0 => "Nothing to stash".into(),
+        n => format!("Stash {}", changes(n)).into(),
+    }
+}
+
+/// The toolbar's Pop label: the newest stash, by its message.
+pub fn pop_label(store: Store) -> SharedString {
+    match store.newest_stash() {
+        Some(s) => format!("Pop “{}”", s.label()).into(),
+        None => "No stashes".into(),
+    }
+}
+
+/// Stash (toolbar, ⌥⌘S): a dialog with an optional message, then every
+/// change goes on the stash list.
+pub fn ask_stash(store: Store) {
+    let n = store.snapshot.with_untracked(|s| s.staged.len() + s.unstaged.len());
+    if n == 0 || store.busy.get_untracked() {
+        return;
+    }
+    let back_to = store.snapshot.with_untracked(|s| {
+        s.head.clone().unwrap_or_else(|| s.commits.iter().find(|c| c.is_head()).map_or_else(|| "HEAD".to_owned(), |c| c.short_id().to_owned()))
+    });
+    store.ask(Prompt {
+        title: format!("Stash {}", changes(n)),
+        confirm: "Stash",
+        fields: vec![PromptField { optional: true, ..PromptField::line("Message (optional)", "") }],
+        on_confirm: Rc::new(move |v: Vec<String>| store.stash_changes(v.first().cloned().unwrap_or_default())),
+        note: Some(format!("Staged, unstaged and new files go on the stash list, and the working copy goes back to {back_to}. Pop brings them back.")),
+        check: None,
+    });
+}
+
+/// Pop (toolbar, ⇧⌥⌘S): the newest stash, at once (git keeps it on a
+/// conflict).
+pub fn pop_newest(store: Store) {
+    store.pop_newest_stash();
+}
+
+/// Drop (the pane, the row's menu, ⌘⌫ on its row): a red alert that says
+/// it can't be undone, then the stash goes.
+pub fn confirm_drop(store: Store, id: String) {
+    // As Delete branch: no alert while an operation runs, whose answer
+    // the busy gate would then ignore.
+    if store.busy.get_untracked() {
+        return;
+    }
+    let Some(stash) = store.snapshot.with_untracked(|s| s.stashes.iter().find(|s| s.id == id).cloned()) else { return };
+    let root = store.snapshot.with_untracked(|s| s.root.clone());
+    spawn(async move {
+        let lookup = id.clone();
+        let files = blocking(move || git::stash_files(&root, &lookup).map(|f| f.len())).await.ok().and_then(Result::ok);
+        let held = match files {
+            Some(1) => "Its 1 changed file leaves".to_owned(),
+            Some(n) => format!("Its {n} changed files leave"),
+            None => "Its changes leave".to_owned(),
+        };
+        let answer = alert_dialog()
+            .title(format!("Drop stash “{}”?", stash.label()))
+            .description(format!("{held} the stash list. This can't be undone."))
+            .cancel("cancel", "Cancel")
+            .destructive("ok", "Drop")
+            .show()
+            .await;
+        if matches!(answer, Ok(r) if r.action.as_deref() == Some("ok")) {
+            store.stash_op(id, StashOp::Drop);
+        }
+    });
+}
+
+/// A stash's row menu: the pane's actions.
+pub fn menu_items(store: Store, id: &str) -> Vec<nsh_core::element::desktop::MenuItem> {
+    use nsh_core::element::desktop::MenuItem;
+    let busy = store.busy.get_untracked();
+    let op = |op: StashOp| {
+        let id = id.to_owned();
+        move || store.stash_op(id.clone(), op)
+    };
+    let drop_id = id.to_owned();
+    vec![
+        MenuItem::new("Pop").disabled(busy).on_select(op(StashOp::Pop)),
+        MenuItem::new("Apply").disabled(busy).on_select(op(StashOp::Apply)),
+        MenuItem::separator(),
+        MenuItem::new("Drop…").disabled(busy).on_select(move || confirm_drop(store, drop_id.clone())),
+    ]
+}
+
+fn stash_file(store: Store, id: String, file: Memo<Option<FileChange>>) -> nsh_base::ButtonElement {
+    let source = computed(move || file.with(|f| f.as_ref().map(|f| DiffSource::Stash { id: id.clone(), path: Some(f.path.clone()) })));
+    let (glyph, tone) = glyph_of(file);
+    file_row_bound(
+        glyph,
+        tone,
+        path_of(file),
+        move || source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
+        move || {
+            if let Some(source) = source.get_untracked() {
+                store.open_diff(source);
+            }
+        },
+        Vec::new(),
+    )
+}
+
+/// The pane's body for stash `id`: made again for each stash, rising in.
+fn body(store: Store, id: String) -> impl IntoElement {
+    let stash = {
+        let id = id.clone();
+        computed(move || store.snapshot.with(|s| s.stashes.iter().find(|x| x.id == id).cloned()))
+    };
+    let label = move || stash.with(|s| s.as_ref().map(git::Stash::label).unwrap_or_default());
+    // The age in words follows the clock, a minute at a time.
+    let now = signal(unix_now());
+    set_interval(std::time::Duration::from_secs(60), move || now.set(unix_now()));
+    let meta = move || {
+        stash.with(|s| {
+            let Some(s) = s else { return String::new() };
+            let age = git::age_words(now.get(), s.time);
+            match s.branch() {
+                Some(branch) => format!("on {branch} · {age}"),
+                None => age,
+            }
+        })
+    };
+    let files = computed(move || match store.stash().files.get() {
+        Load::Ready(f) => f,
+        _ => Vec::new(),
+    });
+    let all_files = signal(false);
+    let ready = move || matches!(store.stash().files.get(), Load::Ready(_));
+    let failed = move || match store.stash().files.get() {
+        Load::Failed(e) => Some(e),
+        _ => None,
+    };
+    let busy = move || store.busy.get();
+    let named = move |verb: &str| SharedString::from(format!("{verb} “{}”", label()));
+    let (pop_id, apply_id, drop_id, all_id, row_id) = (id.clone(), id.clone(), id.clone(), id.clone(), id);
+    let arrive = motion().entering(motion::rise());
+    // One scroll for the message, the actions and the files, as a commit's.
+    scroll().flex_1().bind_motion(&arrive).child(
+        view()
+            .child(
+                view()
+                    .p_4()
+                    .child(Type::Title.apply(text(move || SharedString::from(label()))).selectable(true))
+                    .child(Type::Meta.apply(text(move || SharedString::from(meta()))).mt_1())
+                    .child(
+                        view()
+                            .mt_4()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                button("Pop", Variant::Primary, Size::Md, move || store.stash_op(pop_id.clone(), StashOp::Pop))
+                                    .accessibility_label(move || Some(named("Pop")))
+                                    .disabled(busy),
+                            )
+                            .child(
+                                button("Apply", Variant::Default, Size::Md, move || store.stash_op(apply_id.clone(), StashOp::Apply))
+                                    .accessibility_label(move || Some(named("Apply")))
+                                    .disabled(busy),
+                            )
+                            .child(view().flex_1())
+                            .child(
+                                glyph_button(Some(Icon::Trash), "Drop", Variant::Ghost, Size::Md, move || confirm_drop(store, drop_id.clone()))
+                                    .accessibility_label(move || Some(named("Drop")))
+                                    .disabled(busy),
+                            ),
+                    ),
+            )
+            .child(when(move || matches!(store.stash().files.get(), Load::Loading), loading))
+            .child(when(
+                move || failed().is_some(),
+                move || {
+                    view()
+                        .p_4()
+                        .gap_2()
+                        .items_start()
+                        .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
+                        .child(button("Try again", Variant::Ghost, Size::Sm, move || store.stash().retry.update(|n| *n += 1)))
+                },
+            ))
+            .child(
+                view()
+                    .style_when(move || !ready(), Styled::hidden)
+                    .child(
+                        pane_header(false)
+                            .label(move || SharedString::from(format!("Changed files ({})", files.with(Vec::len))))
+                            .gap(px(6.0))
+                            .child(Type::Eyebrow.apply(text("CHANGED FILES")))
+                            .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
+                            .child(view().flex_1())
+                            .child(button("View all changes", Variant::Ghost, Size::Sm, move || {
+                                store.open_diff(DiffSource::Stash { id: all_id.clone(), path: None });
+                            })),
+                    )
+                    .child(
+                        view()
+                            .pb_2()
+                            .child(file_list(first_files(files, all_files), move |f| stash_file(store, row_id.clone(), f)))
+                            .child(show_all(files, all_files)),
+                    ),
+            ),
+    )
+}
+
+/// The right pane while a stash is selected, in place of the changes.
+pub fn stash_pane() -> impl IntoElement {
+    let store = store();
+    let name = move || {
+        let id = store.stash().selected.get();
+        store.snapshot.with(|s| s.stashes.iter().find(|x| Some(&x.id) == id.as_ref()).map(|x| SharedString::from(x.name.clone())).unwrap_or_default())
+    };
+    // Coming in from the changes or a commit's details: a cross-fade.
+    let arrive = motion().entering(motion::fade());
+    view()
+        .w(px(t::CHANGES_W))
+        .flex_1()
+        .bind_motion(&arrive)
+        .bg(move || theme().background)
+        .border_l_1()
+        .border_color(move || theme().border)
+        .child(
+            pane_header(false)
+                .child(icon_button(Icon::Close, "Back to work in progress", move || store.select_stash(None)))
+                .child(Type::Heading.apply(text("Stash")).ml_1())
+                .child(view().flex_1())
+                .child(Type::Mono.apply(text(name)).selectable(true)),
+        )
+        // The body is made again for each stash: its texts are the stash's.
+        .child(dynamic(move || match store.stash().selected.get() {
+            Some(id) => untracked(|| body(store, id)).into_element(),
+            None => view().into_element(),
+        }))
+}

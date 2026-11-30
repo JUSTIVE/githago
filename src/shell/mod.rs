@@ -1,6 +1,7 @@
 //! The window: the repository tabs, then the open repository's toolbar
 //! and its three panes.
 
+mod branch_menu;
 mod changes;
 mod commit_menu;
 mod details;
@@ -14,6 +15,7 @@ mod rail;
 mod scene;
 mod settings;
 mod sidebar;
+mod stash;
 mod toolbar;
 
 use std::time::Duration;
@@ -215,6 +217,9 @@ fn repository() -> impl IntoElement {
     let store = store();
     #[cfg(debug_assertions)]
     scene::apply(store);
+    // The tab shown is watched while this view lives (A2): never a hidden,
+    // never-shown or closed one.
+    store.watch();
     let refresh = element_ref();
     let diff_moves = diff::DiffMotion::new();
     let prompt_moves = prompt::PromptMotion::new();
@@ -270,7 +275,21 @@ fn repository() -> impl IntoElement {
                 .child(
                     view()
                         .flex_shrink_0()
-                        .child(when(move || store.selected.get().is_some(), details::details).otherwise(changes::changes)),
+                        .child(dynamic(move || {
+                            // The stash pane, a commit's details, or the changes.
+                            let pane = if store.stash().selected.with(Option::is_some) {
+                                0
+                            } else if store.selected.with(Option::is_some) {
+                                1
+                            } else {
+                                2
+                            };
+                            untracked(|| match pane {
+                                0 => stash::stash_pane().into_element(),
+                                1 => details::details().into_element(),
+                                _ => changes::changes().into_element(),
+                            })
+                        })),
                 ),
         )
         .child(prompt::prompt_layer(prompt_moves))

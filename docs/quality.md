@@ -15,17 +15,17 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 | ID | Item | Check | Status | Evidence |
 |---|---|---|---|---|
 | A1 | Open, clone and init a repository | clone from URL with progress; init a folder; open by drag onto the window or `githago <path>` | 🟡 | Open a folder with ⌘O (workspace.rs) or `githago <path>` (lib.rs). Gap: No clone with progress, no init, no drag onto the window. |
-| A2 | Status of the work tree, always current | external edits show without pressing refresh (file-system watching) | ❌ | Status is reread only on refresh, after an operation, or on a tab switch; no file-watch crate. Gap: No file-system watching. |
+| A2 | Status of the work tree, always current | external edits show without pressing refresh (file-system watching) | ✅ | The shown tab polls the stat data of `HEAD`, `index`, refs, `packed-refs`, `config` and the changed files, and `git status` every 2 s; a change reads the repository again after it settles, never during an operation, never for a hidden or closed tab (specs Watcher*, WatcherFirstRead, IndexLock). tests/watcher.rs (a terminal commit shows), watcher_files.rs, watcher_first_read.rs, index_lock.rs. Gap: polling, not FSEvents; the 2 s status read scales with the work tree. |
 | A3 | Stage and unstage files | per file and all, by click and keyboard | 🟡 | Per-file and all stage/unstage buttons (changes.rs) on Op::Stage/Unstage; covered by tests. Gap: No stage key on a selected file. |
 | A4 | Stage and unstage hunks and lines | from the diff | ❌ | diff_view gets only `.patch()` and `.layout()`; no `git apply --cached`. Gap: Hunk and line staging missing. |
 | A5 | Discard changes | per file, hunk and all, with a confirm and a way back | 🟡 | Per file (an unstaged row's hover action, the diff header) and Discard all (changes.rs, diff.rs): a confirm naming the files, then `git::Discard` puts a copy on the stash list (`git::snapshot`: a stash commit made through a temporary index, `git stash store`) before `git restore --worktree` / `git clean` (all: `reset --hard`); tests/discard.rs, `git::tests::discard_keeps_a_copy`. Gap: No hunk discard. |
 | A6 | Commit | summary + body, amend, sign-off, GPG/SSH signing honoured, hooks run and their output shown | 🟡 | Summary and body through `--file -`, amend with the HEAD message, ⌘↩; hooks and signing honoured (no --no-verify). Gap: No sign-off; "Commit options" is inert; hook output shown only on failure. |
-| A7 | Branches | create, rename, delete (with unmerged warning), checkout, set upstream, ahead/behind counts | 🟡 | Create at a commit, checkout branch or detached; push sets upstream for a new branch. Gap: No rename, delete, set-upstream or ahead/behind; sidebar branch rows do nothing. |
+| A7 | Branches | create, rename, delete (with unmerged warning), checkout, set upstream, ahead/behind counts | ✅ | Toolbar Branch, rename, delete with a confirm and a second one naming the unmerged commits (specs BranchDelete), set/unset upstream, ↑/↓ and `gone` on each LOCAL row; counts cached by (tip, upstream tip): 284 tracking branches load in 81 ms warm (161 ms counted every load). tests/branches.rs, git::tests::ahead_behind_follows_the_tips_and_says_gone. Gap: not checked on screen. |
 | A8 | Merge | merge a branch into the current one, fast-forward or not | ❌ | No `git merge` anywhere in src. Gap: Merge missing. |
 | A9 | Rebase | onto a commit; interactive (reorder, squash, fixup, reword, drop) with a UI | 🟡 | Rebase onto; reword, drop and move by a scripted `rebase -i`; tested. Gap: No squash or fixup, no interactive rebase UI, merges refused. |
 | A10 | Cherry-pick, revert, reset | from the history | ✅ | Cherry-pick, revert (merge `-m 1`), reset soft/mixed/hard (hard confirms); abort on conflict; tested. |
 | A11 | Conflicts | list conflicted files, pick ours/theirs per hunk, mark resolved, continue or abort | 🟡 | Conflicted files parsed (UU/AA/DD) and listed; staging marks resolved. Gap: No ours/theirs, continue or abort UI; app actions abort instead. |
-| A12 | Stash | create (with message, include untracked), apply, pop, drop, show its diff | 🟡 | Stashes listed in the sidebar. Gap: Create, apply, pop, drop, show all missing (Stash/Pop buttons are no-ops). |
+| A12 | Stash | create (with message, include untracked), apply, pop, drop, show its diff | ✅ | Stash (message optional, untracked included), Apply, Pop (a conflict keeps the stash and says so), Drop with a confirm, the stash's diff when selected; toolbar Stash and Pop live. tests/stash.rs. Gap: not checked on screen. |
 | A13 | Tags | create (light and annotated), delete, push | 🟡 | Light and annotated tags from the context menu; tested. Gap: No tag delete or push. |
 | A14 | Remotes | add, remove, fetch, pull (ff / rebase / merge), push, force-with-lease with a confirm | 🟡 | Fetch (`--all --prune`), push; pull fast-forward only, merge or rebase from Settings; nothing runs on a tab not yet read (tests/unread_repository.rs). Gap: No remote add/remove or force-with-lease. |
 | A15 | Undo | undo the last operation (reflog-based), as the toolbar promises | ✅ | `src/undo.rs`: `Store::run_recorded` reads HEAD before and after each op that moves it (commit, amend, reset, rewrites, cherry-pick, revert, checkout, pull); Undo/Redo (toolbar, ⌘Z / ⇧⌘Z outside text fields) move back with `reset --soft` / `--mixed` / `--keep` or a checkout, refusing when HEAD moved since or git would overwrite changes; the tooltip names the step. Unit tests on real repositories (commit, resets, drop, checkout), tests/menu.rs; specs/UndoRun.tla. |
@@ -140,9 +140,10 @@ re-checked here when it lands.
    first history 140 → 67 ms with three open-webui tabs, a refresh 86 → 55 ms,
    `scripts/startup.sh` to measure again; open: merged git reads, the sidebar's
    lists, a screen check.
-5. **Everyday git gaps**: file-system watching (A2); hunk and line staging (A4);
-   stash actions (A12); branch rename/delete/upstream/ahead-behind (A7); merge (A8);
-   pull modes and force-with-lease (A14); conflict resolution (A11).
+5. **Everyday git gaps**: part 1 landed 2026-12-01: watching (A2), stash (A12),
+   branches (A7); fixed after the run: ahead/behind cached by tip pair (it was
+   counted for every tracking branch on every load). Open: hunk and line
+   staging (A4); merge (A8); force-with-lease (A14); conflict resolution (A11).
 6. **Finding things**: ⌘K command palette and arrow-key history (G6, C4); search,
    filters, file history and blame (A16, C5).
 7. **Engineering, done directly**: LICENSE (H7), README (H6), CI running build,

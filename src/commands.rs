@@ -37,6 +37,12 @@ pub enum Command {
     Fetch,
     Pull,
     Push,
+    /// The toolbar's Branch: a new branch at HEAD, checked out.
+    NewBranch,
+    /// The toolbar's Stash: every change on the stash list.
+    StashChanges,
+    /// The toolbar's Pop: the newest stash.
+    PopStash,
     /// Shows the `n`th tab (from 0).
     ShowTab(usize),
     GitDocs,
@@ -85,6 +91,10 @@ pub struct MenuState {
     /// The tabs' names, and whether each is the one shown.
     pub tabs: Vec<(String, bool)>,
     pub pull: PullStrategy,
+    /// The shown repository's changed files (staged and unstaged).
+    pub changes: usize,
+    /// The newest stash's message, as its row shows it.
+    pub newest_stash: Option<String>,
 }
 
 fn action(label: impl Into<String>, shortcut: Option<&'static str>, command: Command, enabled: bool) -> Item {
@@ -173,6 +183,16 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
                 action("Fetch", Some("mod+shift+f"), Command::Fetch, remote),
                 action(format!("Pull{}", state.pull.suffix()), Some("mod+shift+p"), Command::Pull, remote),
                 action("Push", Some("mod+p"), Command::Push, remote),
+                Item::Separator,
+                action("New Branch…", Some("mod+shift+n"), Command::NewBranch, remote),
+                Item::Separator,
+                action("Stash Changes…", Some("mod+alt+s"), Command::StashChanges, remote && state.changes > 0),
+                action(
+                    state.newest_stash.as_ref().map_or_else(|| "Pop Stash".to_owned(), |m| format!("Pop “{m}”")),
+                    Some("mod+alt+shift+s"),
+                    Command::PopStash,
+                    remote && state.newest_stash.is_some(),
+                ),
             ],
         },
         Menu { title: "Window", items: window },
@@ -244,6 +264,9 @@ mod tests {
             ("mod+shift+f", Command::Fetch),
             ("mod+shift+p", Command::Pull),
             ("mod+p", Command::Push),
+            ("mod+shift+n", Command::NewBranch),
+            ("mod+alt+s", Command::StashChanges),
+            ("mod+alt+shift+s", Command::PopStash),
             ("mod+1", Command::ShowTab(0)),
             ("mod+2", Command::ShowTab(1)),
         ] {
@@ -257,6 +280,34 @@ mod tests {
         assert!(find(&menus, "githago", "Settings…").is_some());
         assert!(find(&menus, "File", "Open Repository…").is_some());
         assert!(matches!(find(&menus, "Window", "Show open-webui"), Some(Item::Action { checked: Some(true), .. })));
+    }
+
+    /// No two items share a shortcut, nor does one take the sidebar
+    /// filter's ⌥⌘F (bound in the window).
+    #[test]
+    fn no_shortcut_clashes() {
+        let all = MenuState { tabs: vec![(String::new(), false); 9], ..shown() };
+        let keys: Vec<&str> = shortcuts(&menu_bar(&all)).into_iter().map(|(k, ..)| k).collect();
+        for (i, k) in keys.iter().enumerate() {
+            assert!(!keys[i + 1..].contains(k), "{k} twice in {keys:?}");
+        }
+        assert!(!keys.contains(&"mod+alt+f"));
+    }
+
+    #[test]
+    fn branch_stash_and_pop_follow_the_repository() {
+        let menus = menu_bar(&shown());
+        assert!(enabled(&menus, "Repository", "New Branch…"));
+        assert!(!enabled(&menus, "Repository", "Stash Changes…"), "nothing to stash");
+        assert!(!enabled(&menus, "Repository", "Pop Stash"), "no stashes");
+        let state = MenuState { changes: 3, newest_stash: Some("try the cache".into()), ..shown() };
+        let menus = menu_bar(&state);
+        assert!(enabled(&menus, "Repository", "Stash Changes…"));
+        assert!(enabled(&menus, "Repository", "Pop “try the cache”"));
+        let busy = menu_bar(&MenuState { busy: true, ..state });
+        for item in ["New Branch…", "Stash Changes…", "Pop “try the cache”"] {
+            assert!(!enabled(&busy, "Repository", item), "{item} while busy");
+        }
     }
 
     #[test]

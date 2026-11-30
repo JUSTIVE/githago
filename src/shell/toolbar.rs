@@ -125,16 +125,36 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
                     ),
                     tool(Icon::Push, "Push", "Push (⌘P)", Box::new(move || store.sync(Remote::Push)), Box::new(busy)),
                 ]))
-                .child(group([later(Icon::Branch, "Branch"), later(Icon::Stash, "Stash"), later(Icon::Pop, "Pop")]))
+                .child(group([
+                    // ⇧⌘N, ⌥⌘S and ⇧⌥⌘S are the menu bar's (shell::menu_bar).
+                    tool_button_bound(Icon::Branch, || SharedString::from("New branch"), "⇧⌘N", busy, move || {
+                        super::branch_menu::ask_new_branch(store);
+                    }),
+                    tool_button_bound(
+                        Icon::Stash,
+                        move || super::stash::stash_label(store),
+                        "⌥⌘S",
+                        move || busy() || store.change_count() == 0,
+                        move || super::stash::ask_stash(store),
+                    ),
+                    tool_button_bound(
+                        Icon::Pop,
+                        move || super::stash::pop_label(store),
+                        "⇧⌥⌘S",
+                        move || busy() || store.newest_stash().is_none(),
+                        move || super::stash::pop_newest(store),
+                    ),
+                ]))
                 .child(group([
                     later(Icon::Terminal, "Terminal"),
                     tool(Icon::Github, "GitHub", "GitHub", Box::new(move || store.browse_github()), Box::new(|| false)),
                 ])),
         )
         .child(group([
-            // Turns while the repository is read (`Store.loading`).
+            // Turns while a read the user or an operation started is in
+            // flight (`Store.refreshing`): a watcher read plays nothing (A2).
             with_hint(
-                busy_icon_button(Icon::Fetch, "Refresh", "Refreshing", IconSize::Md, move || store.loading.get(), do_refresh)
+                busy_icon_button(Icon::Fetch, "Refresh", "Refreshing", IconSize::Md, move || store.refreshing.get(), do_refresh)
                     .element_ref(&refresh),
                 "Refresh (⌘R)",
             ),

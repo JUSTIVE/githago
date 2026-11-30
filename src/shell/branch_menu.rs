@@ -1,0 +1,238 @@
+//! A LOCAL branch's menu (right-click or ⌃↩ on its row) and the branch
+//! dialogs it shares with the toolbar's Branch (A7,
+//! docs/design/everyday-git-1.md): checkout, new branch, rename, delete
+//! (a second, red confirm when commits would be lost), upstream.
+
+use std::rc::Rc;
+
+use nsh_base::alert_dialog;
+use nsh_core::{
+    element::desktop::{MenuItem, popup_menu_at},
+    prelude::*,
+};
+
+use crate::actions::CommitAction;
+use crate::git::{self, BranchOp, Ref, RefName};
+use crate::store::{Check, Prompt, PromptField, Store};
+
+/// "1 commit", "3 commits".
+fn commits(n: usize) -> String {
+    if n == 1 { "1 commit".to_owned() } else { format!("{n} commits") }
+}
+
+/// The branch dialogs' check: git's rules (F7), then a name already
+/// taken; `keep` (a rename's own name) is refused too, quietly.
+fn branch_check(store: Store, keep: Option<String>) -> Check {
+    let taken: Vec<String> = store.snapshot.with_untracked(|s| s.local.iter().map(|r| r.name.clone()).collect());
+    Rc::new(move |name: &str| {
+        let name = match RefName::Branch.check(name) {
+            Ok(name) => name,
+            Err(why) => return Some(why),
+        };
+        if keep.as_deref() == Some(name.as_str()) {
+            return Some("That is its name now.".to_owned());
+        }
+        taken.contains(&name).then(|| format!("A branch named {name} already exists."))
+    })
+}
+
+/// The local branch `name`, as last read.
+fn local(store: Store, name: &str) -> Option<Ref> {
+    store.snapshot.with_untracked(|s| s.local.iter().find(|r| r.name == name).cloned())
+}
+
+/// The toolbar's Branch (⇧⌘N): a branch at HEAD, checked out.
+pub fn ask_new_branch(store: Store) {
+    if store.busy.get_untracked() || !store.loaded.get_untracked() {
+        return;
+    }
+    let title = store.snapshot.with_untracked(|s| match &s.head {
+        Some(head) => format!("New branch from {head}"),
+        None => format!("New branch at {}", s.commits.iter().find(|c| c.is_head()).map_or("HEAD", |c| c.short_id())),
+    });
+    store.ask(Prompt {
+        title,
+        confirm: "Create branch",
+        fields: vec![PromptField::line("Branch name", "")],
+        on_confirm: Rc::new(move |v: Vec<String>| store.new_branch(v[0].clone())),
+        note: Some("It is checked out, and your changes come along.".to_owned()),
+        check: Some(branch_check(store, None)),
+    });
+}
+
+/// New branch from `from` (a row's menu): created, not checked out.
+fn ask_branch_from(store: Store, from: String) {
+    store.ask(Prompt {
+        title: format!("New branch from {from}"),
+        confirm: "Create branch",
+        fields: vec![PromptField::line("Branch name", "")],
+        on_confirm: Rc::new(move |v: Vec<String>| store.branch_op(BranchOp::Create { name: v[0].clone(), from: from.clone(), switch: false })),
+        note: None,
+        check: Some(branch_check(store, None)),
+    });
+}
+
+fn ask_rename(store: Store, name: String) {
+    let upstream = local(store, &name).and_then(|r| r.upstream);
+    store.ask(Prompt {
+        title: format!("Rename {name}"),
+        confirm: "Rename",
+        fields: vec![PromptField::line("Branch name", name.clone())],
+        on_confirm: Rc::new({
+            let name = name.clone();
+            move |v: Vec<String>| store.branch_op(BranchOp::Rename { from: name.clone(), to: v[0].clone() })
+        }),
+        note: upstream.map(|u| format!("Its upstream stays {u}.")),
+        check: Some(branch_check(store, Some(name))),
+    });
+}
+
+/// Whether a native alert was answered with its "ok" button.
+async fn confirmed(alert: nsh_base::AlertDialogOptions) -> bool {
+    matches!(alert.show().await, Ok(r) if r.action.as_deref() == Some("ok"))
+}
+
+/// Delete (the menu, ⌘⌫ on the row): first the commits only this branch
+/// has are counted, at the commits the branch, HEAD and the upstream are
+/// on (`git::merged_at`). None: one plain alert naming where they are
+/// (HEAD's branch, else the upstream, else both), then the delete: the
+/// count proves nothing is lost, and `-d` would refuse a branch merged
+/// into HEAD but not pushed to its upstream (it checks only the
+/// upstream). Some: the first alert says how many and continues to a
+/// second, red one naming them; only its "Delete anyway" deletes with
+/// `force`. Either delete is refused when any of the three commits moved
+/// while the alerts were open, and removes the ref only at the tip
+/// counted (`git::Confirmed`).
+pub fn confirm_delete(store: Store, name: String) {
+    let Some(branch) = local(store, &name) else { return };
+    if branch.is_head || store.busy.get_untracked() {
+        return;
+    }
+    let upstream = branch.upstream.clone().filter(|_| !branch.track.gone);
+    let (root, head, remote) = store.snapshot.with_untracked(|s| {
+        let remote = upstream.as_ref().is_some_and(|u| s.remote.iter().any(|r| &r.name == u));
+        (s.root.clone(), s.head.clone().unwrap_or_else(|| "HEAD".to_owned()), remote)
+    });
+    spawn(async move {
+        let (count_name, count_upstream) = (name.clone(), upstream.clone());
+        let counted = blocking(move || git::merged_at(&root, &count_name, count_upstream.as_deref())).await.unwrap_or_else(|e| Err(e.to_string()));
+        let (merged, tips) = match counted {
+            Ok(m) => m,
+            Err(e) => {
+                store.error.set(Some(format!("Couldn't delete {name}.\n\n{e}").into()));
+                return;
+            }
+        };
+        let count = merged.count;
+        let on = match (&upstream, count == 0) {
+            (_, true) if merged.on_head => head,
+            (Some(u), true) if merged.on_upstream => u.clone(),
+            (Some(u), true) => format!("{head} and {u}"),
+            (Some(u), false) => u.clone(),
+            (None, _) => head,
+        };
+        let stays = match (&upstream, remote) {
+            (Some(u), true) => format!(" The remote branch {u} stays."),
+            _ => String::new(),
+        };
+        let (description, button) = if count == 0 {
+            (format!("Its commits are all on {on}, so nothing is lost.{stays}"), "Delete")
+        } else {
+            (format!("It has {} that {} not on {on}.{stays}", commits(count), if count == 1 { "is" } else { "are" }), "Continue…")
+        };
+        let first = alert_dialog().title(format!("Delete branch {name}?")).description(description).cancel("cancel", "Cancel").action("ok", button);
+        if !confirmed(first).await {
+            return;
+        }
+        // The delete checks that the branch, HEAD and the upstream are
+        // still the commits counted, so the count the alerts named is
+        // still the truth (specs/BranchDelete.tla, `Recheck`).
+        let expect = Some(git::Confirmed { count, tips });
+        if count == 0 {
+            store.branch_op(BranchOp::Delete { name, force: false, expect });
+            return;
+        }
+        let lost = if count == 1 {
+            "This commit is on no other branch. It is left unreachable, and git deletes it in time. Undo can't bring it back.".to_owned()
+        } else {
+            format!("These {count} commits are on no other branch. They are left unreachable, and git deletes them in time. Undo can't bring them back.")
+        };
+        let second = alert_dialog()
+            .title(format!("Delete {name} and its {} unmerged {}?", count, if count == 1 { "commit" } else { "commits" }))
+            .description(lost)
+            .cancel("cancel", "Cancel")
+            .destructive("ok", "Delete anyway");
+        if confirmed(second).await {
+            store.branch_op(BranchOp::Delete { name, force: true, expect });
+        }
+    });
+}
+
+/// The Upstream submenu: the remote branches of the same name first, then
+/// the rest alphabetically, then Unset.
+fn upstream_items(store: Store, branch: &Ref, busy: bool) -> Vec<MenuItem> {
+    let mut remotes: Vec<String> = store.snapshot.with_untracked(|s| s.remote.iter().map(|r| r.name.clone()).collect());
+    if remotes.is_empty() {
+        return vec![MenuItem::new("No remote branches").disabled(true)];
+    }
+    remotes.sort();
+    let same = |r: &String| r.split_once('/').is_some_and(|(_, n)| n == branch.name);
+    let (first, rest): (Vec<String>, Vec<String>) = remotes.into_iter().partition(same);
+    let set = branch.upstream.clone().filter(|_| !branch.track.gone);
+    let item = |upstream: String| {
+        let name = branch.name.clone();
+        MenuItem::new(upstream.clone())
+            .checked(set.as_deref() == Some(upstream.as_str()))
+            .disabled(busy)
+            .on_select(move || store.branch_op(BranchOp::SetUpstream { name: name.clone(), upstream: upstream.clone() }))
+    };
+    let mut items: Vec<MenuItem> = first.into_iter().map(item).collect();
+    if !items.is_empty() && !rest.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.extend(rest.into_iter().map(item));
+    items.push(MenuItem::separator());
+    let name = branch.name.clone();
+    items.push(
+        MenuItem::new("Unset upstream")
+            .disabled(busy || branch.upstream.is_none())
+            .on_select(move || store.branch_op(BranchOp::UnsetUpstream { name: name.clone() })),
+    );
+    items
+}
+
+/// The menu of LOCAL branch `name`. It opens while busy, its items
+/// disabled.
+fn items(store: Store, branch: &Ref) -> Vec<MenuItem> {
+    let busy = store.busy.get_untracked();
+    let name = branch.name.clone();
+    let current = branch.is_head;
+    let mut menu = vec![MenuItem::new(format!("Checkout {name}")).disabled(busy || current).on_select({
+        let (name, target) = (name.clone(), branch.target.clone());
+        move || super::commit_menu::checkout(store, target.clone(), name.clone(), CommitAction::CheckoutBranch(name.clone()))
+    })];
+    menu.push(MenuItem::separator());
+    menu.push(MenuItem::new(format!("New branch from {name}…")).disabled(busy).on_select({
+        let name = name.clone();
+        move || ask_branch_from(store, name.clone())
+    }));
+    menu.push(MenuItem::new(format!("Rename {name}…")).disabled(busy).on_select({
+        let name = name.clone();
+        move || ask_rename(store, name.clone())
+    }));
+    menu.push(MenuItem::new(format!("Delete {name}…")).disabled(busy || current).on_select(move || confirm_delete(store, name.clone())));
+    menu.push(MenuItem::separator());
+    menu.push(MenuItem::submenu("Upstream", upstream_items(store, branch, busy)));
+    menu
+}
+
+/// Opens branch `name`'s menu at `at` (the window's coordinates).
+pub fn open(store: Store, name: &str, at: Point<Points>) {
+    if let Some(branch) = local(store, name) {
+        // Nothing waits for the menu to close.
+        let menu = popup_menu_at(items(store, &branch), at);
+        spawn(async move {
+            menu.await;
+        });
+    }
+}

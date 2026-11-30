@@ -65,13 +65,16 @@ fn is_open(store: Store, prompt: &Prompt) -> bool {
 fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
     let values: Vec<Signal<String>> = prompt.fields.iter().map(|f| signal(f.initial.clone())).collect();
     let first = values.first().copied();
-    let blank = move || first.is_some_and(|v| v.with(|v| v.trim().is_empty()));
+    // A blank first field disables the confirm, unless it is optional (a
+    // stash's message).
+    let optional = prompt.fields.first().is_some_and(|f| f.optional);
+    let blank = move || !optional && first.is_some_and(|v| v.with(|v| v.trim().is_empty()));
     // Why the first field's value would be refused (a branch name git
     // cannot take): said under the fields, the confirm disabled. A blank
     // field only disables it.
-    let check = prompt.check;
+    let check = prompt.check.clone();
     let problem = computed(move || {
-        let (check, first) = (check?, first?);
+        let (check, first) = (check.as_ref()?, first?);
         first.with(|v| if v.trim().is_empty() { None } else { check(v) })
     });
     let problem = move || problem.get();
@@ -89,7 +92,7 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
                 return;
             }
             let got: Vec<String> = values.iter().map(|v| v.get_untracked()).collect();
-            if got.first().is_some_and(|v| v.trim().is_empty()) || problem().is_some() {
+            if blank() || problem().is_some() {
                 return;
             }
             // Gone before it acts, and acting once: a second Confirm

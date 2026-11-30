@@ -314,7 +314,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
     // The first read's first rows come in as a wave; a commit the user
     // just made drops out of the work in progress. Nothing else moves.
     let index = untracked(|| at.index());
-    let arrive = if store.wave.get() && index < motion::STAGGER_ROWS {
+    let arrive = if store.wave() && index < motion::STAGGER_ROWS {
         motion().entering(
             motion::enter(motion::BASE, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, motion::RISE)])
                 .timing(|t| t.delay(motion::STAGGER * index as f32)),
@@ -442,7 +442,7 @@ fn commit_list(store: Store) -> impl IntoElement {
     // The rows in full view, to scroll only when the selection leaves them.
     let visible = stored(None::<(usize, usize)>);
     effect(move || {
-        let Some(id) = store.reveal.get() else { return };
+        let Some(id) = store.focus().reveal.get() else { return };
         let Some(row) = store.row_of(&id) else { return };
         let shown = visible.with(|v| v.is_some_and(|(a, b)| (a..=b).contains(&row)));
         if !shown {
@@ -541,7 +541,7 @@ pub fn history() -> impl IntoElement {
             set_timeout(
                 Duration::from_millis((motion::STAGGER * motion::STAGGER_ROWS as f32 + motion::SLOWER) as u64),
                 move || {
-                    store.wave.replace(false);
+                    store.end_wave();
                 },
             );
         }

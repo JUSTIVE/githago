@@ -129,12 +129,145 @@ pub struct Ref {
     pub name: String,
     pub target: String,
     pub is_head: bool,
+    /// A local branch's upstream (`origin/main`), when one is set.
+    pub upstream: Option<String>,
+    /// How far a local branch is from its upstream.
+    pub track: Track,
 }
 
+/// How far a local branch is from its upstream: commits only it has
+/// (`ahead`), commits only the upstream has (`behind`), or `gone` when the
+/// upstream is set but no longer exists (deleted on the remote).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Track {
+    pub ahead: usize,
+    pub behind: usize,
+    pub gone: bool,
+}
+
+/// The most a lane counts before it says `999+`.
+const LANE_MAX: usize = 999;
+
+impl Track {
+    /// `%(upstream:track)` as git writes it in the C locale: `[ahead 2,
+    /// behind 5]`, `[ahead 2]`, `[behind 5]`, `[gone]`, or empty.
+    pub fn parse(field: &str) -> Self {
+        let inner = field.trim().trim_start_matches('[').trim_end_matches(']');
+        let mut track = Self::default();
+        for part in inner.split(',').map(str::trim) {
+            if part == "gone" {
+                track.gone = true;
+            } else if let Some(n) = part.strip_prefix("ahead ") {
+                track.ahead = n.trim().parse().unwrap_or(0);
+            } else if let Some(n) = part.strip_prefix("behind ") {
+                track.behind = n.trim().parse().unwrap_or(0);
+            }
+        }
+        track
+    }
+
+    /// What a LOCAL row says at its end (docs/design/everyday-git-1.md,
+    /// section 2), and what screen readers hear: (shown, spoken).
+    /// `↑2`, `↓5`, `↑2 ↓5` (a thin space between an arrow and its number),
+    /// `999+` past 999 (spoken exactly), `gone`, or nothing when in step
+    /// or with no upstream.
+    pub fn lane(self) -> (String, String) {
+        if self.gone {
+            return ("gone".to_owned(), "upstream gone".to_owned());
+        }
+        let count = |n: usize| if n > LANE_MAX { format!("{LANE_MAX}+") } else { n.to_string() };
+        let mut shown = Vec::new();
+        let mut spoken = Vec::new();
+        if self.ahead > 0 {
+            shown.push(format!("↑\u{2009}{}", count(self.ahead)));
+            spoken.push(format!("{} ahead", self.ahead));
+        }
+        if self.behind > 0 {
+            shown.push(format!("↓\u{2009}{}", count(self.behind)));
+            spoken.push(format!("{} behind", self.behind));
+        }
+        (shown.join(" "), spoken.join(", "))
+    }
+}
+
+/// A stash's age at the end of its row, and as screen readers hear it:
+/// (shown, spoken). `now` under a minute, then `5m`, `3h`, `2d`, `3w`, then
+/// the date as the history writes it (`2026-03-04`) from 30 days on.
+pub fn age_lane(now: i64, time: i64) -> (String, String) {
+    let secs = (now - time).max(0);
+    let plural = |n: i64, unit: &str| if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") };
+    match secs {
+        s if s < 60 => ("now".to_owned(), "just now".to_owned()),
+        s if s < 3_600 => (format!("{}m", s / 60), plural(s / 60, "minute")),
+        s if s < 86_400 => (format!("{}h", s / 3_600), plural(s / 3_600, "hour")),
+        s if s < 7 * 86_400 => (format!("{}d", s / 86_400), plural(s / 86_400, "day")),
+        s if s < 30 * 86_400 => (format!("{}w", s / (7 * 86_400)), plural(s / (7 * 86_400), "week")),
+        _ => (date(time), date(time)),
+    }
+}
+
+/// A stash's age in words, for its pane's Meta line: `just now`, `5
+/// minutes ago`, `3 hours ago`, `yesterday`, `4 days ago`, then the date
+/// from a week on.
+pub fn age_words(now: i64, time: i64) -> String {
+    let secs = (now - time).max(0);
+    match secs {
+        s if s < 86_400 => age_lane(now, time).1,
+        s if s < 2 * 86_400 => "yesterday".to_owned(),
+        s if s < 7 * 86_400 => format!("{} days ago", s / 86_400),
+        _ => date(time),
+    }
+}
+
+/// `secs` since the epoch as a date, `2026-03-04` (UTC).
+pub fn date(secs: i64) -> String {
+    // Howard Hinnant's days-to-civil.
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// An entry of the stash list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stash {
+    /// `stash@{0}`: where it was on the list when read. It shifts as
+    /// stashes are pushed and dropped, so operations go by `id`.
     pub name: String,
+    /// The stash's commit id: what selects it and what its operations
+    /// look its place up from ([`stash_ref`]).
+    pub id: String,
+    /// When it was made, seconds since the epoch.
+    pub time: i64,
+    /// Git's subject: `On main: try the cache`, `WIP on main: 1a2b3c4 Fix it`.
     pub message: String,
+}
+
+impl Stash {
+    /// The message without git's prefix: `try the cache` for `On main: try
+    /// the cache`, `Fix it` for `WIP on main: 1a2b3c4 Fix it`. A message
+    /// stored with no prefix (githago's discard copies) is kept whole.
+    pub fn label(&self) -> String {
+        if let Some(rest) = self.message.strip_prefix("WIP on ").and_then(|r| r.split_once(": ")).map(|(_, r)| r) {
+            return rest.split_once(' ').map_or(rest, |(_, subject)| subject).to_owned();
+        }
+        match self.message.strip_prefix("On ").and_then(|r| r.split_once(": ")) {
+            Some((_, rest)) => rest.to_owned(),
+            None => self.message.clone(),
+        }
+    }
+
+    /// The branch it was made on, from git's prefix.
+    pub fn branch(&self) -> Option<String> {
+        let rest = self.message.strip_prefix("WIP on ").or_else(|| self.message.strip_prefix("On "))?;
+        rest.split_once(": ").map(|(b, _)| b.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +280,11 @@ pub struct Worktree {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Snapshot {
     pub root: PathBuf,
+    /// The work tree's git directory (`.git`, or a worktree's own) and
+    /// the repository's common one (refs, packed-refs): what the watcher
+    /// looks at ([`signature`]).
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
     pub name: String,
     /// The checked-out branch, or `None` when HEAD is detached.
     pub head: Option<String>,
@@ -156,6 +294,11 @@ pub struct Snapshot {
     pub more: bool,
     pub unstaged: Vec<FileChange>,
     pub staged: Vec<FileChange>,
+    /// The size and modification time of the `unstaged` files as read
+    /// ([`files_signature`]): saving a file that is already Modified
+    /// changes no status, so the watcher compares this too (A2). `None`
+    /// when one was written while the status was read.
+    pub files: Option<u64>,
     pub local: Vec<Ref>,
     pub remote: Vec<Ref>,
     pub tags: Vec<Ref>,
@@ -184,9 +327,36 @@ impl Snapshot {
     /// git's reason when `dir` is not in a work tree, or its status or
     /// refs cannot be read.
     pub fn load_upto(dir: &Path, limit: usize) -> Result<Self, String> {
+        Self::load_signed(dir, limit).0
+    }
+
+    /// [`Snapshot::load_upto`], and the `.git` [`signature`] it read
+    /// under (A2, specs/WatcherFirstRead.tla). Once the git directories
+    /// are known the signature is taken, then the six reads run, so the
+    /// signature comes before anything is read, the first load too. No
+    /// read writes the index or takes `index.lock` (`GIT_OPTIONAL_LOCKS=0`):
+    /// an operation the user starts, or a git run in a terminal, never
+    /// finds githago's read holding it (specs/IndexLock.tla). A stale
+    /// index is repaired by the idle watcher instead ([`repair_index`]).
+    /// `None` when the directories could not be resolved or another git
+    /// was writing the index.
+    pub fn load_signed(dir: &Path, limit: usize) -> (Result<Self, String>, Option<u64>) {
         #[cfg(debug_assertions)]
         probe::loaded(dir);
-        let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim());
+        let top = match git(dir, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]) {
+            Ok(top) => top,
+            Err(e) => return (Err(e), None),
+        };
+        let mut lines = top.lines().map(|l| PathBuf::from(l.trim()));
+        let root = lines.next().unwrap_or_default();
+        let git_dir = lines.next().unwrap_or_else(|| root.join(".git"));
+        let common_dir = lines.next().unwrap_or_else(|| git_dir.clone());
+        let signature = signature(&git_dir, &common_dir);
+        (Self::read(root, git_dir, common_dir, limit), signature)
+    }
+
+    /// The six reads of [`Snapshot::load_signed`], at once.
+    fn read(root: PathBuf, git_dir: PathBuf, common_dir: PathBuf, limit: usize) -> Result<Self, String> {
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let n = limit.max(1).to_string();
         let at = root.as_path();
@@ -209,24 +379,539 @@ impl Snapshot {
                 )
                 .map(|out| parse_log(&out))
             });
-            let status = s.spawn(|| git(at, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).map(|out| parse_status(&out)));
-            let refs = s.spawn(|| {
-                git(at, &["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(HEAD)", "refs/heads", "refs/remotes", "refs/tags"])
-                    .map(|out| parse_refs(&out))
+            let status = s.spawn(|| {
+                // The changed files' stat data, taken after the status
+                // that listed them but bounded by its start: a write
+                // during the read is never folded in as seen.
+                let since = std::time::SystemTime::now();
+                status(at).map(|(staged, unstaged)| {
+                    let files = files_signature(at, &unstaged, Some(since));
+                    (staged, unstaged, files)
+                })
             });
-            let stashes = s.spawn(|| git(at, &["stash", "list", "--format=%gd%x1f%s"]).map(|out| parse_stashes(&out)));
+            let refs = s.spawn(|| {
+                let out = git(at, &["for-each-ref", REFS_FORMAT, "refs/heads", "refs/remotes", "refs/tags"])?;
+                let (mut local, remote, tags) = parse_refs(&out);
+                tracks(at, &out, &mut local);
+                Ok::<_, String>((local, remote, tags))
+            });
+            let stashes = s.spawn(|| git(at, &["stash", "list", STASH_FORMAT]).map(|out| parse_stashes(&out)));
             let worktrees = s.spawn(|| git(at, &["worktree", "list", "--porcelain"]).map(|out| parse_worktrees(&out)));
             (joined(head), joined(log), joined(status), joined(refs), joined(stashes), joined(worktrees))
         });
         let head = head.ok().map(|s| s.trim().to_owned());
         // A repository with no commits has no history yet; that is not an error.
         let commits = commits.unwrap_or_default();
-        let (staged, unstaged) = status?;
+        let (staged, unstaged, files) = status?;
         let (local, remote, tags) = refs?;
         let stashes = stashes.unwrap_or_default();
         let worktrees = worktrees.unwrap_or_default();
         let more = commits.len() >= limit;
-        Ok(Self { root, name, head, commits, more, unstaged, staged, local, remote, tags, stashes, worktrees })
+        Ok(Self { root, git_dir, common_dir, name, head, commits, more, unstaged, staged, files, local, remote, tags, stashes, worktrees })
+    }
+}
+
+/// How the refs are read: name, target, HEAD mark, upstream, an empty
+/// field where a track would go, and the upstream's full name. Ahead /
+/// behind is not read here: git walks history for each tracking branch,
+/// on every load (see [`tracks`]).
+const REFS_FORMAT: &str = "--format=%(refname)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%1f%(upstream)";
+
+/// Ahead / behind for each local branch with an upstream, from a cache
+/// keyed by (branch tip, upstream tip): a pair is counted once, and only
+/// branches whose tip or upstream moved since are counted again, in one
+/// `for-each-ref … %(upstream:track)` over just those branches. With 277
+/// tracking branches the track read alone took 0.15 s, on every refresh.
+fn tracks(at: &Path, out: &str, local: &mut [Ref]) {
+    use std::collections::HashMap;
+    type Pair = (String, String);
+    static CACHE: std::sync::Mutex<Option<HashMap<Pair, Track>>> = std::sync::Mutex::new(None);
+    let tips: HashMap<&str, &str> = out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\x1f');
+            Some((f.next()?, f.next()?))
+        })
+        .collect();
+    let full: HashMap<&str, &str> = out
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\x1f').collect();
+            Some((f.first()?.strip_prefix("refs/heads/")?, *f.get(5)?))
+        })
+        .collect();
+    let pair = |r: &Ref| -> Option<Result<Pair, ()>> {
+        r.upstream.as_ref()?;
+        let upstream = full.get(r.name.as_str()).copied().filter(|u| !u.is_empty())?;
+        Some(tips.get(upstream).map(|tip| (r.target.clone(), (*tip).to_owned())).ok_or(()))
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cache = cache.get_or_insert_with(HashMap::new);
+    let mut missing = Vec::new();
+    for r in local.iter_mut() {
+        match pair(r) {
+            None => {}
+            // The upstream is set but its ref is not there: deleted on the remote.
+            Some(Err(())) => r.track = Track { gone: true, ..Track::default() },
+            Some(Ok(key)) => match cache.get(&key) {
+                Some(track) => r.track = *track,
+                None => missing.push(format!("refs/heads/{}", r.name)),
+            },
+        }
+    }
+    if missing.is_empty() {
+        return;
+    }
+    if cache.len() > 10_000 {
+        cache.clear();
+    }
+    for chunk in missing.chunks(256) {
+        let mut args = vec!["for-each-ref", "--format=%(refname)%1f%(upstream:track)"];
+        args.extend(chunk.iter().map(String::as_str));
+        // The C locale: `%(upstream:track)` is translated otherwise.
+        let Ok(counted) = git_c(at, &args) else { continue };
+        for line in counted.lines() {
+            let Some((name, track)) = line.split_once('\x1f') else { continue };
+            let Some(r) = name.strip_prefix("refs/heads/").and_then(|n| local.iter_mut().find(|r| r.name == n)) else { continue };
+            let track = Track::parse(track);
+            r.track = track;
+            if let Some(Ok(key)) = pair(r) {
+                cache.insert(key, track);
+            }
+        }
+    }
+}
+
+/// How the stash list is read: `stash@{0}`, commit id, time, subject.
+const STASH_FORMAT: &str = "--format=%gd%x1f%H%x1f%ct%x1f%s";
+
+/// The work tree's status as [`Snapshot`] reads it: (staged, unstaged).
+///
+/// # Errors
+///
+/// git's reason.
+pub fn status(root: &Path) -> Result<(Vec<FileChange>, Vec<FileChange>), String> {
+    git(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).map(|out| parse_status(&out))
+}
+
+/// What the watcher compares (A2): the size and modification time of
+/// `HEAD` and `index` in `git_dir`, and of `packed-refs`, `config` (the
+/// upstreams), every file under `refs/` and `logs/refs/stash` in
+/// `common_dir`, hashed. Metadata only, no
+/// git process. `None` while `index.lock` exists (another git is writing:
+/// wait for it), so lock churn alone never shows as a change.
+pub fn signature(git_dir: &Path, common_dir: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    if git_dir.join("index.lock").exists() {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut stat = |path: &Path| {
+        path.hash(&mut hasher);
+        if let Ok(meta) = std::fs::metadata(path) {
+            meta.len().hash(&mut hasher);
+            meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(&mut hasher);
+        }
+    };
+    stat(&git_dir.join("HEAD"));
+    stat(&git_dir.join("index"));
+    stat(&common_dir.join("packed-refs"));
+    stat(&common_dir.join("logs/refs/stash"));
+    // A branch's upstream lives in the config.
+    stat(&common_dir.join("config"));
+    let mut dirs = vec![common_dir.join("refs")];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => dirs.push(path),
+                Ok(_) if path.extension().is_some_and(|e| e == "lock") => {}
+                Ok(_) => files.push(path),
+                Err(_) => {}
+            }
+        }
+    }
+    files.sort();
+    for file in &files {
+        stat(file);
+    }
+    Some(hasher.finish())
+}
+
+/// The size and modification time of each of `files` in the work tree
+/// at `root`, hashed: what the watcher compares besides the status, as a
+/// file saved again while already Modified (or Untracked) changes no
+/// status line (A2). With `since`, `None` when a file was modified at or
+/// after it (and not in the future): written while the status that
+/// listed it was read, so the stat data may be newer than the content
+/// shown.
+pub fn files_signature(root: &Path, files: &[FileChange], since: Option<std::time::SystemTime>) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for file in files {
+        file.path.hash(&mut hasher);
+        // A deleted file has nothing to stat; a missing one hashes as such.
+        let Ok(meta) = std::fs::symlink_metadata(root.join(&file.path)) else {
+            0u8.hash(&mut hasher);
+            continue;
+        };
+        let modified = meta.modified().ok();
+        // A file dated in the future (a clock skew) is no write of now:
+        // it would otherwise never settle.
+        if since.is_some_and(|since| modified.is_some_and(|m| m >= since && m <= std::time::SystemTime::now())) {
+            return None;
+        }
+        meta.len().hash(&mut hasher);
+        modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(&mut hasher);
+    }
+    Some(hasher.finish())
+}
+
+/// githago's own writers of the index of the work tree at `root`, one at
+/// a time: an operation's git ([`index_writer`]) and the watcher's repair
+/// ([`repair_index`]). git takes `index.lock` with `O_EXCL` and gives up
+/// at once when it is there, so without this an operation could fail on
+/// githago's own repair (specs/IndexLock.tla, `Mutex`).
+fn index_mutex(root: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.entry(root.to_path_buf()).or_default().clone()
+}
+
+/// Runs `work`, an operation on the repository at `root` that may write
+/// its index, while the watcher's [`repair_index`] cannot run: it waits
+/// for one that is running (about 10 ms) to let go.
+pub fn index_writer<T>(root: &Path, work: impl FnOnce() -> T) -> T {
+    let lock = index_mutex(root);
+    let _held = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    work()
+}
+
+/// The paths whose index stat data is stale: listed by `git diff-files`
+/// (the index against the work tree by stat data, no content read) but
+/// not changed by content in `unstaged` (the status that hashed them).
+/// Files touched with the same content (a formatter, a build, an editor
+/// saving again) make every status hash them again until the index is
+/// refreshed.
+///
+/// # Errors
+///
+/// git's reason.
+pub fn stale_index(root: &Path, unstaged: &[FileChange]) -> Result<bool, String> {
+    let out = git(root, &["diff-files", "--name-only", "-z"])?;
+    let changed: std::collections::HashSet<&str> =
+        unstaged.iter().filter(|f| f.change != Change::Untracked).map(|f| f.path.as_str()).collect();
+    Ok(out.split('\0').filter(|p| !p.is_empty()).any(|p| !changed.contains(p)))
+}
+
+/// Brings the index's stat data up to date (`git update-index -q
+/// --refresh`), the one index write githago makes on its own. Only the
+/// idle watcher calls it, and only when [`stale_index`] says so, so a git
+/// the user runs in a terminal meets the lock rarely, for about 10 ms.
+/// Skipped (false) when one of githago's operations is writing the index
+/// ([`index_writer`]) or another git holds `index.lock`.
+pub fn repair_index(root: &Path, git_dir: &Path) -> bool {
+    let lock = index_mutex(root);
+    let Ok(_held) = lock.try_lock() else { return false };
+    if git_dir.join("index.lock").exists() {
+        return false;
+    }
+    #[cfg(debug_assertions)]
+    probe::repaired(root);
+    // It exits 1 when a file's content changed: still a repair.
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(root)
+        .args(["update-index", "-q", "--refresh"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command.status().is_ok_and(|s| s.success() || s.code() == Some(1))
+}
+
+/// What a stash operation says when the stash it was asked about has left
+/// the stash list (dropped or popped elsewhere).
+pub const STASH_GONE: &str = "That stash is no longer on the stash list.";
+
+/// Where stash `id` (its commit) is on the stash list now: `stash@{n}`.
+///
+/// # Errors
+///
+/// [`STASH_GONE`] when it is no longer listed.
+pub fn stash_ref(root: &Path, id: &str) -> Result<String, String> {
+    let list = parse_stashes(&git(root, &["stash", "list", STASH_FORMAT])?);
+    list.into_iter().find(|s| s.id == id).map(|s| s.name).ok_or_else(|| STASH_GONE.to_owned())
+}
+
+/// Puts every change (staged, unstaged and new files) on the stash list,
+/// with `message` when it is not blank, and makes the work tree clean.
+///
+/// # Errors
+///
+/// git's reason.
+pub fn stash_push(root: &Path, message: &str) -> Result<(), String> {
+    let message = message.trim();
+    let mut args = vec!["stash", "push", "--quiet", "--include-untracked"];
+    if !message.is_empty() {
+        // One argument: the message is never read as an option.
+        args.extend(["--message", message]);
+    }
+    git(root, &args).map(drop)
+}
+
+/// What can be done with a stash on the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StashOp {
+    /// Bring the changes back and drop the stash (git keeps it on a conflict).
+    Pop,
+    /// Bring the changes back and keep the stash.
+    Apply,
+    /// Throw the stash away.
+    Drop,
+}
+
+impl StashOp {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Pop => "pop",
+            Self::Apply => "apply",
+            Self::Drop => "drop",
+        }
+    }
+
+    /// Runs on stash `id` (its commit), whose place on the list is looked
+    /// up now; `label` names it in what the error bar says.
+    ///
+    /// # Errors
+    ///
+    /// [`STASH_GONE`]; on a conflict, a sentence saying the stash is kept;
+    /// when git refuses (changes in the way), a sentence saying so. git's
+    /// own output follows.
+    pub fn run(self, root: &Path, id: &str, label: &str) -> Result<(), String> {
+        let at = stash_ref(root, id)?;
+        let verb = self.verb();
+        let Err(error) = git(root, &["stash", verb, "--quiet", &at]) else { return Ok(()) };
+        if self == Self::Drop {
+            return Err(format!("Couldn't drop “{label}”.\n\n{error}"));
+        }
+        let conflicted = status(root).map_or(0, |(_, unstaged)| unstaged.iter().filter(|f| f.change == Change::Conflicted).count());
+        let files = if conflicted == 1 { "1 file".to_owned() } else { format!("{conflicted} files") };
+        Err(match (self, conflicted) {
+            (Self::Pop, 1..) => {
+                format!("Pop stopped on conflicts in {files}, so the stash is kept. Resolve the files, then drop the stash.\n\n{error}")
+            }
+            (_, 1..) => format!("Apply stopped on conflicts in {files}. Resolve them; the stash is kept.\n\n{error}"),
+            _ => format!(
+                "Couldn't {verb} “{label}”: your uncommitted changes to these files are in the way. Commit or stash them first.\n\n{error}"
+            ),
+        })
+    }
+}
+
+/// The files stash `id` holds: its index and work-tree changes against
+/// the commit it was made on, and the new files it keeps (as Added).
+///
+/// # Errors
+///
+/// git's reason.
+pub fn stash_files(root: &Path, id: &str) -> Result<Vec<FileChange>, String> {
+    let out = git(root, &["stash", "show", "--name-status", "-z", "-M", "--include-untracked", id])
+        .or_else(|_| git(root, &["stash", "show", "--name-status", "-z", "-M", id]))?;
+    Ok(parse_name_status(&out))
+}
+
+/// What can be done with a local branch from its row's menu or the
+/// toolbar's Branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchOp {
+    /// A new branch `name` at `from` (a branch or commit); with `switch`,
+    /// checked out (`git switch -c`), carrying the changes along.
+    Create { name: String, from: String, switch: bool },
+    Rename { from: String, to: String },
+    /// `git branch -d`, or with `force` `-D` (commits only it has are
+    /// lost). With `expect` (a delete the user confirmed), neither: the
+    /// count is checked again against what was confirmed and the ref is
+    /// removed by compare-and-delete ([`Confirmed`]); `force` is then
+    /// needed only for a count above 0.
+    Delete { name: String, force: bool, expect: Option<Confirmed> },
+    SetUpstream { name: String, upstream: String },
+    UnsetUpstream { name: String },
+}
+
+impl BranchOp {
+    /// # Errors
+    ///
+    /// Why the name was refused, or a plain sentence and git's message.
+    pub fn run(&self, root: &Path) -> Result<(), String> {
+        match self {
+            Self::Create { name, from, switch } => {
+                let name = RefName::Branch.verify(root, name)?;
+                if *switch {
+                    git(root, &["switch", "--quiet", "-c", &name, from]).map(drop)
+                } else {
+                    git(root, &["branch", "--", &name, from]).map(drop)
+                }
+            }
+            Self::Rename { from, to } => {
+                let to = RefName::Branch.verify(root, to)?;
+                git(root, &["branch", "-m", "--", from, &to]).map(drop).map_err(|e| format!("Couldn't rename {from} to {to}.\n\n{e}"))
+            }
+            Self::Delete { name, force, expect: Some(confirmed) } => confirmed.delete(root, name, *force),
+            Self::Delete { name, force, expect: None } => {
+                git(root, &["branch", if *force { "-D" } else { "-d" }, "--", name]).map(drop).map_err(|e| {
+                    let elsewhere = git(root, &["worktree", "list", "--porcelain"])
+                        .is_ok_and(|out| parse_worktrees(&out).iter().any(|w| w.branch.as_deref() == Some(name.as_str())));
+                    if elsewhere {
+                        format!("Couldn't delete {name}: it is checked out in another worktree.\n\n{e}")
+                    } else {
+                        format!("Couldn't delete {name}.\n\n{e}")
+                    }
+                })
+            }
+            Self::SetUpstream { name, upstream } => {
+                git(root, &["branch", &format!("--set-upstream-to={upstream}"), "--", name]).map(drop)
+            }
+            Self::UnsetUpstream { name } => git(root, &["branch", "--unset-upstream", "--", name]).map(drop),
+        }
+    }
+}
+
+/// How many commits only branch `name` has: not in HEAD, nor in its
+/// upstream when that exists. What a delete would leave unreachable.
+///
+/// # Errors
+///
+/// git's reason.
+pub fn unmerged(root: &Path, name: &str, upstream: Option<&str>) -> Result<usize, String> {
+    let upstream = upstream.filter(|u| git(root, &["rev-parse", "--verify", "--quiet", &format!("{u}^{{commit}}")]).is_ok());
+    not_on(root, name, &[Some("HEAD"), upstream])
+}
+
+/// How many commits of branch `name` are on none of `others`.
+fn not_on(root: &Path, name: &str, others: &[Option<&str>]) -> Result<usize, String> {
+    not_on_rev(root, &format!("refs/heads/{name}"), others)
+}
+
+/// How many commits of `rev` are on none of `others`.
+fn not_on_rev(root: &Path, rev: &str, others: &[Option<&str>]) -> Result<usize, String> {
+    let mut args = vec!["rev-list", "--count", rev, "--not"];
+    args.extend(others.iter().flatten());
+    args.push("--");
+    git(root, &args)?.trim().parse().map_err(|e| format!("git rev-list: {e}"))
+}
+
+/// What deleting branch `name` would lose, and where its commits are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Merged {
+    /// [`unmerged`]: the commits only this branch has.
+    pub count: usize,
+    /// All its commits are on HEAD.
+    pub on_head: bool,
+    /// All its commits are on its upstream (one that exists).
+    pub on_upstream: bool,
+}
+
+/// The commits a [`Merged`] was counted at: the branch's tip, HEAD's
+/// (none while HEAD is unborn) and the upstream's (with its name; none
+/// when it has none or it is gone). The count is a function of these
+/// three, so the same three mean the same count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tips {
+    pub tip: String,
+    pub head: Option<String>,
+    pub upstream: Option<(String, String)>,
+}
+
+impl Tips {
+    /// Branch `name`'s tip, HEAD's and `upstream`'s, now.
+    ///
+    /// # Errors
+    ///
+    /// git's reason when the branch is not there.
+    pub fn read(root: &Path, name: &str, upstream: Option<&str>) -> Result<Self, String> {
+        let commit = |rev: &str| {
+            git(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).ok().map(|s| s.trim().to_owned())
+        };
+        let tip = commit(&format!("refs/heads/{name}")).ok_or_else(|| format!("There is no branch {name}."))?;
+        let upstream = upstream.and_then(|u| commit(u).map(|at| (u.to_owned(), at)));
+        Ok(Self { tip, head: commit("HEAD"), upstream })
+    }
+}
+
+/// [`unmerged`], and which of HEAD and the upstream hold the branch's
+/// commits. With a count of 0 nothing becomes unreachable, though `git
+/// branch -d` may still refuse (it checks only the upstream when one is
+/// set), so such a delete goes by [`BranchOp::Delete`]'s `expect`.
+///
+/// # Errors
+///
+/// git's reason.
+pub fn merged(root: &Path, name: &str, upstream: Option<&str>) -> Result<Merged, String> {
+    merged_at(root, name, upstream).map(|(merged, _)| merged)
+}
+
+/// [`merged`], and the [`Tips`] it counted at: the commits are resolved
+/// first and counted by id, so the count is exactly theirs. A delete the
+/// user confirms passes them back ([`BranchOp::Delete`]), and is refused
+/// when any moved meanwhile (specs/BranchDelete.tla, `Recheck`).
+///
+/// # Errors
+///
+/// git's reason.
+pub fn merged_at(root: &Path, name: &str, upstream: Option<&str>) -> Result<(Merged, Tips), String> {
+    let tips = Tips::read(root, name, upstream)?;
+    let head = tips.head.as_deref();
+    let upstream = tips.upstream.as_ref().map(|(_, at)| at.as_str());
+    let count = not_on_rev(root, &tips.tip, &[head, upstream])?;
+    if count > 0 {
+        return Ok((Merged { count, on_head: false, on_upstream: false }, tips));
+    }
+    let on_head = head.is_some() && not_on_rev(root, &tips.tip, &[head])? == 0;
+    let on_upstream = upstream.is_some() && not_on_rev(root, &tips.tip, &[upstream])? == 0;
+    Ok((Merged { count, on_head, on_upstream }, tips))
+}
+
+/// What the user confirmed deleting: the count the alert named and the
+/// [`Tips`] it was counted at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirmed {
+    pub count: usize,
+    pub tips: Tips,
+}
+
+impl Confirmed {
+    /// Deletes branch `name` only as confirmed: when its tip, HEAD and
+    /// the upstream are still the commits counted (so the count is still
+    /// the one named), the branch is not checked out in any worktree, and
+    /// `force` was given for a count above 0. The ref is removed by
+    /// compare-and-delete at the tip counted (`git update-ref -d`), so a
+    /// commit made on it after the check still makes the delete fail;
+    /// then its config section (upstream) goes.
+    fn delete(&self, root: &Path, name: &str, force: bool) -> Result<(), String> {
+        let upstream = self.tips.upstream.as_ref().map(|(u, _)| u.as_str());
+        let now = Tips::read(root, name, upstream)?;
+        if now != self.tips {
+            return Err(format!("{name} changed since you confirmed; try again."));
+        }
+        if self.count > 0 && !force {
+            return Err(format!("Couldn't delete {name}: it has commits on no other branch."));
+        }
+        let worktrees = git(root, &["worktree", "list", "--porcelain"]).map(|out| parse_worktrees(&out))?;
+        if worktrees.iter().any(|w| w.branch.as_deref() == Some(name)) {
+            return Err(format!("Couldn't delete {name}: it is checked out in a worktree."));
+        }
+        let branch = format!("refs/heads/{name}");
+        git(root, &["update-ref", "-d", &branch, &self.tips.tip])
+            .map_err(|e| format!("{name} changed since you confirmed; try again.\n\n{e}"))?;
+        // No section (no upstream ever set) is not an error.
+        let _ = git(root, &["config", "--remove-section", &format!("branch.{name}")]);
+        Ok(())
     }
 }
 
@@ -457,6 +1142,9 @@ pub enum DiffSource {
     Commit { id: String, parent: Option<String>, path: Option<String> },
     /// Everything between a commit and the work tree.
     AgainstWorkTree(String),
+    /// What a stash (its commit) holds, in one file or all: its index and
+    /// work-tree changes and the new files it keeps.
+    Stash { id: String, path: Option<String> },
 }
 
 impl DiffSource {
@@ -473,7 +1161,7 @@ impl DiffSource {
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::Unstaged(p) | Self::Staged(p) | Self::Untracked(p) => Some(p),
-            Self::Commit { path, .. } => path.as_deref(),
+            Self::Commit { path, .. } | Self::Stash { path, .. } => path.as_deref(),
             Self::AgainstWorkTree(_) => None,
         }
     }
@@ -486,6 +1174,19 @@ impl DiffSource {
             // `--no-index` exits 1 when the files differ, which they do.
             Self::Untracked(p) => git_allowing(root, &["diff", "--no-index", "--", "/dev/null", p], 1),
             Self::AgainstWorkTree(id) => git(root, &["diff", "-M", id]),
+            Self::Stash { id, path: None } => git(root, &["stash", "show", "-p", "-M", "--include-untracked", id])
+                .or_else(|_| git(root, &["stash", "show", "-p", "-M", id])),
+            // `stash show` takes no path: the stash against its base, then
+            // its untracked part (a root commit, `^3`) for a new file.
+            Self::Stash { id, path: Some(p) } => {
+                let base = format!("{id}^1");
+                let tracked = git(root, &[LITERAL, "diff", "-M", &base, id, "--", p])?;
+                let untracked = format!("{id}^3");
+                if !tracked.trim().is_empty() || git(root, &["rev-parse", "--verify", "--quiet", &untracked]).is_err() {
+                    return Ok(tracked);
+                }
+                git(root, &[LITERAL, "show", "--format=", "--patch", &untracked, "--", p])
+            }
             Self::Commit { id, parent, path } => {
                 let mut args = match parent {
                     Some(parent) => vec!["diff", "-M", parent.as_str(), id.as_str()],
@@ -743,6 +1444,7 @@ pub(crate) fn git_stoppable(dir: &Path, args: &[&str], stop: &Stop) -> Result<St
             .arg(dir)
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .env_remove("GIT_GLOB_PATHSPECS")
             .env_remove("GIT_NOGLOB_PATHSPECS")
             .env_remove("GIT_ICASE_PATHSPECS")
@@ -873,13 +1575,30 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// `git` that also accepts exit code `ok` (besides 0) as success. It never
 /// asks for credentials on a terminal: there is none.
 pub(crate) fn git_allowing(dir: &Path, args: &[&str], ok: i32) -> Result<String, String> {
+    run_git(dir, args, ok, false)
+}
+
+/// [`git`] in the C locale, for output githago parses that git translates.
+fn git_c(dir: &Path, args: &[&str]) -> Result<String, String> {
+    run_git(dir, args, 0, true)
+}
+
+fn run_git(dir: &Path, args: &[&str], ok: i32, c_locale: bool) -> Result<String, String> {
     #[cfg(debug_assertions)]
     probe::ran(dir);
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    if c_locale {
+        command.env("LC_ALL", "C");
+    }
+    let out = command
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Reads never write the index back (`git status` refreshing its
+        // stat data would): githago's own reads must not look like a
+        // change to the watcher (A2).
+        .env("GIT_OPTIONAL_LOCKS", "0")
         // `--literal-pathspecs` cannot be combined with these, so a user's
         // own settings would make every staging and discard fail.
         .env_remove("GIT_GLOB_PATHSPECS")
@@ -959,7 +1678,9 @@ pub fn parse_refs(out: &str) -> (Vec<Ref>, Vec<Ref>, Vec<Ref>) {
         if f.len() < 3 {
             continue;
         }
-        let r = |name: &str| Ref { name: name.to_owned(), target: f[1].to_owned(), is_head: f[2] == "*" };
+        let upstream = f.get(3).map(|u| u.trim()).filter(|u| !u.is_empty()).map(str::to_owned);
+        let track = f.get(4).map_or_else(Track::default, |t| Track::parse(t));
+        let r = |name: &str| Ref { name: name.to_owned(), target: f[1].to_owned(), is_head: f[2] == "*", upstream: upstream.clone(), track };
         if let Some(name) = f[0].strip_prefix("refs/heads/") {
             local.push(r(name));
         } else if let Some(name) = f[0].strip_prefix("refs/remotes/") {
@@ -973,10 +1694,14 @@ pub fn parse_refs(out: &str) -> (Vec<Ref>, Vec<Ref>, Vec<Ref>) {
     (local, remote, tags)
 }
 
+/// `git stash list` in [`STASH_FORMAT`]: `stash@{0}`, id, time, subject.
 pub fn parse_stashes(out: &str) -> Vec<Stash> {
     out.lines()
-        .filter_map(|l| l.split_once('\x1f'))
-        .map(|(name, message)| Stash { name: name.to_owned(), message: message.to_owned() })
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\x1f');
+            let (name, id, time, message) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            Some(Stash { name: name.to_owned(), id: id.to_owned(), time: time.parse().unwrap_or(0), message: message.to_owned() })
+        })
         .collect()
 }
 
@@ -1013,6 +1738,8 @@ pub mod probe {
     struct Count {
         runs: usize,
         loads: usize,
+        watched: usize,
+        repaired: usize,
     }
 
     static COUNTS: Mutex<BTreeMap<PathBuf, Count>> = Mutex::new(BTreeMap::new());
@@ -1039,6 +1766,26 @@ pub mod probe {
     /// The repository at `dir` is read (`Snapshot::load_upto`).
     pub(crate) fn loaded(dir: &Path) {
         count(dir, |c| c.loads += 1);
+    }
+
+    /// The watcher started a load of the repository at `dir` (A2).
+    pub fn watched(dir: &Path) {
+        count(dir, |c| c.watched += 1);
+    }
+
+    /// The watcher repaired the index of the repository at `dir`.
+    pub(crate) fn repaired(dir: &Path) {
+        count(dir, |c| c.repaired += 1);
+    }
+
+    /// The index repairs the watcher made in `dir` so far.
+    pub fn repairs_of(dir: &Path) -> usize {
+        read(dir).repaired
+    }
+
+    /// The loads the watcher started for the repository at `dir` so far.
+    pub fn watcher_loads_of(dir: &Path) -> usize {
+        read(dir).watched
     }
 
     /// The git and gh processes started in `dir` so far.
@@ -1109,6 +1856,24 @@ mod tests {
         assert!(shown.remote != remote || shown.tags != tags, "the shown snapshot is stale");
         let now = Snapshot::load(&mine).unwrap();
         assert_eq!((now.remote, now.tags), (remote, tags), "read again, the same refs");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ahead_behind_follows_the_tips_and_says_gone() {
+        let (base, mine) = diverged("tracks");
+        git(&mine, &["fetch", "--quiet", "origin"]).unwrap();
+        git(&mine, &["branch", "--quiet", "old"]).unwrap();
+        git(&mine, &["config", "branch.old.remote", "origin"]).unwrap();
+        git(&mine, &["config", "branch.old.merge", "refs/heads/deleted"]).unwrap();
+        let track = |name: &str| Snapshot::load(&mine).unwrap().local.into_iter().find(|r| r.name == name).unwrap().track;
+        assert_eq!(track("main"), Track { ahead: 1, behind: 1, gone: false });
+        assert_eq!(track("main"), Track { ahead: 1, behind: 1, gone: false }, "from the cache, the same");
+        assert_eq!(track("old"), Track { ahead: 0, behind: 0, gone: true });
+        std::fs::write(mine.join("d.txt"), "d").unwrap();
+        git(&mine, &["add", "."]).unwrap();
+        git(&mine, &["commit", "--quiet", "-m", "More"]).unwrap();
+        assert_eq!(track("main"), Track { ahead: 2, behind: 1, gone: false }, "a moved tip is counted again");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1188,7 +1953,7 @@ mod tests {
                 .to_vec(),
             ..Commit::default()
         };
-        let remote = |name: &str| Ref { name: name.to_owned(), target: String::new(), is_head: false };
+        let remote = |name: &str| Ref { name: name.to_owned(), target: String::new(), is_head: false, upstream: None, track: Track::default() };
         let remotes = [remote("origin/main"), remote("origin/dev")];
         let d = commit.decorations(&remotes);
         let names: Vec<(&str, RefKind, bool, bool)> = d.iter().map(|d| (d.name.as_str(), d.kind, d.head, d.remote_too)).collect();
@@ -1471,5 +2236,296 @@ mod tests {
         assert!(local[0].is_head);
         assert_eq!(remote.len(), 1);
         assert_eq!(tags[0].name, "v1");
+    }
+
+    #[test]
+    fn lanes_say_ahead_behind_in_a_few_characters() {
+        let t = |ahead, behind, gone| Track { ahead, behind, gone }.lane();
+        let lane = |s: &str| s.replace(' ', "\u{2009}").replace("\u{2009}↓", " ↓");
+        assert_eq!(t(0, 0, false), (String::new(), String::new()), "in step, or no upstream: nothing");
+        assert_eq!(t(1, 0, false), (lane("↑ 1"), "1 ahead".to_owned()));
+        assert_eq!(t(0, 1, false), (lane("↓ 1"), "1 behind".to_owned()));
+        assert_eq!(t(2, 5, false), (lane("↑ 2 ↓ 5"), "2 ahead, 5 behind".to_owned()));
+        assert_eq!(t(999, 0, false).0, lane("↑ 999"));
+        assert_eq!(t(1000, 1000, false), (lane("↑ 999+ ↓ 999+"), "1000 ahead, 1000 behind".to_owned()), "spoken exactly");
+        assert_eq!(t(0, 0, true), ("gone".to_owned(), "upstream gone".to_owned()));
+        assert_eq!(Track::parse("[ahead 2, behind 5]"), Track { ahead: 2, behind: 5, gone: false });
+        assert_eq!(Track::parse("[behind 1000]"), Track { ahead: 0, behind: 1000, gone: false });
+        assert_eq!(Track::parse("[gone]"), Track { ahead: 0, behind: 0, gone: true });
+        assert_eq!(Track::parse(""), Track::default(), "no upstream");
+        let (local, _, _) = parse_refs("refs/heads/x\x1fa\x1f \x1forigin/x\x1f[ahead 1]\nrefs/heads/y\x1fa\x1f \x1f\x1f\n");
+        assert_eq!(local[0].upstream.as_deref(), Some("origin/x"));
+        assert_eq!(local[0].track.ahead, 1);
+        assert_eq!(local[1].upstream, None);
+    }
+
+    #[test]
+    fn ages_are_compact_then_a_date() {
+        let now = 1_800_000_000;
+        let shown = |ago: i64| age_lane(now, now - ago).0;
+        assert_eq!(shown(0), "now");
+        assert_eq!(shown(59), "now");
+        assert_eq!(shown(60), "1m");
+        assert_eq!(shown(999), "16m");
+        assert_eq!(shown(1000), "16m");
+        assert_eq!(shown(3 * 3_600), "3h");
+        assert_eq!(shown(2 * 86_400), "2d");
+        assert_eq!(shown(21 * 86_400), "3w");
+        assert_eq!(shown(40 * 86_400), date(now - 40 * 86_400));
+        assert_eq!(age_lane(now, now - 3 * 3_600).1, "3 hours ago");
+        assert_eq!(age_lane(now, now - 60).1, "1 minute ago");
+        assert_eq!(age_lane(now, now + 5).0, "now", "a clock behind: now");
+        assert_eq!(age_words(now, now - 30 * 3_600), "yesterday");
+        assert_eq!(age_words(now, now - 3 * 86_400), "3 days ago");
+        assert_eq!(age_words(now, now - 8 * 86_400), date(now - 8 * 86_400));
+        assert_eq!(date(0), "1970-01-01");
+    }
+
+    #[test]
+    fn stash_labels_lose_gits_prefix() {
+        let s = |m: &str| Stash { name: "stash@{0}".into(), id: "a".into(), time: 0, message: m.into() };
+        assert_eq!(s("On main: try the cache").label(), "try the cache");
+        assert_eq!(s("On main: try the cache").branch().as_deref(), Some("main"));
+        assert_eq!(s("WIP on feature/x: 1a2b3c4 Fix it").label(), "Fix it");
+        assert_eq!(s("WIP on feature/x: 1a2b3c4 Fix it").branch().as_deref(), Some("feature/x"));
+        assert_eq!(s("githago discard: a.txt").label(), "githago discard: a.txt");
+        assert_eq!(s("githago discard: a.txt").branch(), None);
+        let list = parse_stashes("stash@{0}\x1fabc\x1f17\x1fOn main: a: b\n");
+        assert_eq!((list[0].id.as_str(), list[0].time, list[0].message.as_str()), ("abc", 17, "On main: a: b"));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("githago-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [&["init", "--quiet", "-b", "main"][..], &["config", "user.name", "Test"], &["config", "user.email", "t@example.com"]] {
+            git(&dir, args).unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&dir, &["add", "."]).unwrap();
+        git(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn stashes_go_by_their_commit() {
+        let dir = scratch("stash-ops");
+        std::fs::write(dir.join("a.txt"), "mine\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        stash_push(&dir, "try the cache").unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "", "clean, new files too");
+        let first = Snapshot::load(&dir).unwrap().stashes[0].clone();
+        assert_eq!(first.label(), "try the cache");
+        let mut files: Vec<String> = stash_files(&dir, &first.id).unwrap().into_iter().map(|f| f.path).collect();
+        files.sort();
+        assert_eq!(files, ["a.txt", "new.txt"]);
+        assert!(DiffSource::Stash { id: first.id.clone(), path: Some("new.txt".into()) }.load(&dir).unwrap().contains("+new"));
+        // Another stash on top: the first is stash@{1} now, still found.
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        stash_push(&dir, "").unwrap();
+        assert_eq!(stash_ref(&dir, &first.id).unwrap(), "stash@{1}");
+        StashOp::Apply.run(&dir, &first.id, "try the cache").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "mine\n");
+        git(&dir, &["checkout", "--quiet", "--", "a.txt"]).unwrap();
+        git(&dir, &["clean", "--quiet", "--force"]).unwrap();
+        StashOp::Drop.run(&dir, &first.id, "try the cache").unwrap();
+        assert_eq!(StashOp::Pop.run(&dir, &first.id, "try the cache"), Err(STASH_GONE.to_owned()));
+        assert_eq!(Snapshot::load(&dir).unwrap().stashes.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pop_that_conflicts_keeps_the_stash() {
+        let dir = scratch("stash-conflict");
+        std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+        stash_push(&dir, "mine").unwrap();
+        let id = Snapshot::load(&dir).unwrap().stashes[0].id.clone();
+        std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
+        git(&dir, &["commit", "--quiet", "-am", "Other"]).unwrap();
+        let error = StashOp::Pop.run(&dir, &id, "mine").unwrap_err();
+        assert!(error.starts_with("Pop stopped on conflicts in 1 file, so the stash is kept."), "{error}");
+        let snapshot = Snapshot::load(&dir).unwrap();
+        assert_eq!(snapshot.stashes.len(), 1, "git keeps it");
+        assert!(snapshot.unstaged.iter().any(|f| f.path == "a.txt" && f.change == Change::Conflicted));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn branches_rename_delete_and_track() {
+        let dir = scratch("branch-ops");
+        BranchOp::Create { name: "feature/x".into(), from: "main".into(), switch: false }.run(&dir).unwrap();
+        BranchOp::SetUpstream { name: "feature/x".into(), upstream: "main".into() }.run(&dir).unwrap();
+        BranchOp::Rename { from: "feature/x".into(), to: "feature/y".into() }.run(&dir).unwrap();
+        assert_eq!(git(&dir, &["rev-parse", "--abbrev-ref", "feature/y@{u}"]).unwrap().trim(), "main", "the upstream stays");
+        assert!(BranchOp::Rename { from: "feature/y".into(), to: "-d".into() }.run(&dir).is_err());
+        // Two commits on feature/y, three on main: ↑2 ↓3.
+        git(&dir, &["switch", "--quiet", "feature/y"]).unwrap();
+        for n in 0..2 {
+            git(&dir, &["commit", "--quiet", "--allow-empty", "-m", &format!("y{n}")]).unwrap();
+        }
+        git(&dir, &["switch", "--quiet", "main"]).unwrap();
+        for n in 0..3 {
+            git(&dir, &["commit", "--quiet", "--allow-empty", "-m", &format!("m{n}")]).unwrap();
+        }
+        let y = Snapshot::load(&dir).unwrap().local.into_iter().find(|r| r.name == "feature/y").unwrap();
+        assert_eq!(y.track, Track { ahead: 2, behind: 3, gone: false });
+        assert_eq!(unmerged(&dir, "feature/y", y.upstream.as_deref()).unwrap(), 2);
+        assert!(BranchOp::Delete { name: "feature/y".into(), force: false, expect: None }.run(&dir).unwrap_err().starts_with("Couldn't delete feature/y."));
+        BranchOp::UnsetUpstream { name: "feature/y".into() }.run(&dir).unwrap();
+        assert!(git(&dir, &["rev-parse", "--abbrev-ref", "feature/y@{u}"]).is_err());
+        BranchOp::Delete { name: "feature/y".into(), force: true, expect: None }.run(&dir).unwrap();
+        // A merged branch: nothing only it has.
+        BranchOp::Create { name: "merged".into(), from: "main".into(), switch: false }.run(&dir).unwrap();
+        assert_eq!(unmerged(&dir, "merged", None).unwrap(), 0);
+        BranchOp::Delete { name: "merged".into(), force: false, expect: None }.run(&dir).unwrap();
+        BranchOp::Create { name: "next".into(), from: "HEAD".into(), switch: true }.run(&dir).unwrap();
+        assert_eq!(Snapshot::load(&dir).unwrap().head.as_deref(), Some("next"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_branch_merged_into_head_but_not_pushed_is_safe_to_delete() {
+        let dir = scratch("merged-unpushed");
+        git(&dir, &["remote", "add", "origin", "https://example.invalid/r.git"]).unwrap();
+        git(&dir, &["switch", "--quiet", "-c", "feature"]).unwrap();
+        git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "Pushed"]).unwrap();
+        git(&dir, &["update-ref", "refs/remotes/origin/feature", "HEAD"]).unwrap();
+        git(&dir, &["branch", "--set-upstream-to=origin/feature"]).unwrap();
+        git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "Not pushed"]).unwrap();
+        git(&dir, &["switch", "--quiet", "main"]).unwrap();
+        git(&dir, &["merge", "--quiet", "--ff-only", "feature"]).unwrap();
+        let m = merged(&dir, "feature", Some("origin/feature")).unwrap();
+        assert_eq!(m, Merged { count: 0, on_head: true, on_upstream: false }, "on main, not on its upstream");
+        assert!(BranchOp::Delete { name: "feature".into(), force: false, expect: None }.run(&dir).is_err(), "-d checks only the upstream");
+        BranchOp::Delete { name: "feature".into(), force: true, expect: None }.run(&dir).unwrap();
+        // One on its upstream only.
+        git(&dir, &["branch", "pushed", "origin/feature"]).unwrap();
+        git(&dir, &["reset", "--quiet", "--hard", "HEAD~2"]).unwrap();
+        git(&dir, &["branch", "--set-upstream-to=origin/feature", "pushed"]).unwrap();
+        let m = merged(&dir, "pushed", Some("origin/feature")).unwrap();
+        assert_eq!(m, Merged { count: 0, on_head: false, on_upstream: true });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_load_never_writes_the_index_and_the_watcher_repairs_it() {
+        let dir = scratch("stale-index");
+        // Touched, its content the same: the index's stat data is stale.
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        std::fs::File::options().write(true).open(dir.join("a.txt")).unwrap().set_modified(past).unwrap();
+        let stale = || git(&dir, &["diff-files", "--name-only"]).unwrap();
+        assert_eq!(stale().trim(), "a.txt", "git's reads leave it stale");
+        let index = dir.join(".git/index");
+        let written = || std::fs::metadata(&index).unwrap().modified().unwrap();
+        let before = written();
+        let (snapshot, signed) = Snapshot::load_signed(&dir, HISTORY_PAGE);
+        let s = snapshot.unwrap();
+        assert!(s.unstaged.is_empty(), "the same content is no change");
+        assert_eq!(written(), before, "a load takes no index.lock and writes nothing (specs/IndexLock.tla)");
+        assert_eq!(stale().trim(), "a.txt");
+        assert_eq!(signed, signature(&s.git_dir, &s.common_dir));
+        assert!(signed.is_some());
+        // The watcher's repair: only when stat data alone is stale.
+        assert!(stale_index(&dir, &s.unstaged).unwrap());
+        // Not beside one of githago's own operations, nor another git.
+        std::thread::scope(|t| {
+            index_writer(&dir, || {
+                t.spawn(|| assert!(!repair_index(&dir, &s.git_dir), "an operation holds the index")).join().unwrap();
+            });
+        });
+        std::fs::write(s.git_dir.join("index.lock"), "").unwrap();
+        assert!(!repair_index(&dir, &s.git_dir), "another git holds the lock");
+        std::fs::remove_file(s.git_dir.join("index.lock")).unwrap();
+        assert!(repair_index(&dir, &s.git_dir));
+        assert_eq!(stale(), "", "repaired");
+        assert_ne!(signature(&s.git_dir, &s.common_dir), signed, "the repair is a change the next load re-baselines");
+        assert!(!stale_index(&dir, &s.unstaged).unwrap());
+        // A file changed by content is no stale entry.
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        let s = Snapshot::load(&dir).unwrap();
+        assert!(!stale_index(&dir, &s.unstaged).unwrap());
+        // Outside a repository: the error, and no signature.
+        let outside = std::env::temp_dir().join(format!("githago-no-repo-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let (err, none) = Snapshot::load_signed(&outside, 1);
+        assert!(err.is_err() && none.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn saving_a_modified_file_again_moves_its_files_signature() {
+        let dir = scratch("files-signature");
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        let write = |text: &str| {
+            std::fs::write(dir.join("a.txt"), text).unwrap();
+            std::fs::File::options().write(true).open(dir.join("a.txt")).unwrap().set_modified(past).unwrap();
+        };
+        write("one\n");
+        let s = Snapshot::load(&dir).unwrap();
+        assert!(s.files.is_some());
+        assert_eq!(files_signature(&dir, &s.unstaged, None), s.files, "nothing written since");
+        write("one and more\n");
+        let (_, unstaged) = status(&dir).unwrap();
+        assert_eq!(unstaged, s.unstaged, "the status is the same");
+        assert_ne!(files_signature(&dir, &s.unstaged, None), s.files, "the stat data moved");
+        // Written while the status was read: not taken as seen.
+        std::fs::write(dir.join("a.txt"), "now\n").unwrap();
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        assert_eq!(files_signature(&dir, &s.unstaged, Some(since)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_confirmed_delete_is_refused_when_the_count_moved() {
+        let dir = scratch("confirmed-delete");
+        git(&dir, &["branch", "side"]).unwrap();
+        let (m, tips) = merged_at(&dir, "side", None).unwrap();
+        assert_eq!(m.count, 0);
+        let confirmed = Confirmed { count: 0, tips };
+        // While the alert is open, a commit lands on the branch.
+        git(&dir, &["switch", "--quiet", "side"]).unwrap();
+        git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "Only here"]).unwrap();
+        git(&dir, &["switch", "--quiet", "main"]).unwrap();
+        let op = BranchOp::Delete { name: "side".into(), force: false, expect: Some(confirmed) };
+        assert_eq!(op.run(&dir).unwrap_err(), "side changed since you confirmed; try again.");
+        assert!(git(&dir, &["rev-parse", "--verify", "--quiet", "refs/heads/side"]).is_ok(), "kept");
+        // Counted again: 1, named, deleted with force.
+        let (m, tips) = merged_at(&dir, "side", None).unwrap();
+        assert_eq!(m.count, 1);
+        let unforced = BranchOp::Delete { name: "side".into(), force: false, expect: Some(Confirmed { count: 1, tips: tips.clone() }) };
+        assert!(unforced.run(&dir).is_err(), "a count above 0 needs force");
+        // HEAD moving changes the count too: refused.
+        git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "Main moves"]).unwrap();
+        let moved = BranchOp::Delete { name: "side".into(), force: true, expect: Some(Confirmed { count: 1, tips }) };
+        assert!(moved.run(&dir).is_err());
+        let (_, tips) = merged_at(&dir, "side", None).unwrap();
+        git(&dir, &["branch", "--set-upstream-to=main", "side"]).unwrap();
+        BranchOp::Delete { name: "side".into(), force: true, expect: Some(Confirmed { count: 1, tips }) }.run(&dir).unwrap();
+        assert!(git(&dir, &["rev-parse", "--verify", "--quiet", "refs/heads/side"]).is_err(), "gone");
+        assert!(git(&dir, &["config", "--get", "branch.side.merge"]).is_err(), "its config section too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_signature_moves_with_refs_not_with_reads() {
+        let dir = scratch("signature");
+        let (s, signed) = Snapshot::load_signed(&dir, HISTORY_PAGE);
+        let s = s.unwrap();
+        // A load writes nothing: the signature it returns is the disk's.
+        assert_eq!(signature(&s.git_dir, &s.common_dir), signed);
+        let (_, again) = Snapshot::load_signed(&dir, HISTORY_PAGE);
+        let before = signature(&s.git_dir, &s.common_dir).unwrap();
+        assert_eq!(again, Some(before));
+        // githago's other reads write nothing the watcher looks at.
+        let _ = DiffSource::Unstaged("a.txt".into()).load(&dir).unwrap();
+        let _ = status(&dir).unwrap();
+        assert_eq!(signature(&s.git_dir, &s.common_dir), Some(before));
+        git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "Second"]).unwrap();
+        let after = signature(&s.git_dir, &s.common_dir).unwrap();
+        assert_ne!(after, before, "a commit moves a ref");
+        std::fs::write(s.git_dir.join("index.lock"), "").unwrap();
+        assert_eq!(signature(&s.git_dir, &s.common_dir), None, "another git is writing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

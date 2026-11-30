@@ -6,7 +6,7 @@ use nsh_base::DiffLayout;
 use nsh_core::prelude::*;
 
 use crate::actions::CommitAction;
-use crate::git::{self, Commit, CommitDetail, DiffSource, Discard, Op, Remote, Snapshot};
+use crate::git::{self, BranchOp, Commit, CommitDetail, DiffSource, Discard, FileChange, Op, Remote, Snapshot, StashOp};
 use crate::github::{self, Hub};
 use crate::graph::{self, Row};
 use crate::undo::{History, Kind, Position, Refused, Step};
@@ -24,7 +24,20 @@ pub struct PromptField {
     pub placeholder: &'static str,
     pub initial: String,
     pub multiline: bool,
+    /// The field may be left blank (a stash's message): its confirm stays
+    /// enabled while it is.
+    pub optional: bool,
 }
+
+impl PromptField {
+    /// A single-line field that must be filled.
+    pub fn line(placeholder: &'static str, initial: impl Into<String>) -> Self {
+        Self { placeholder, initial: initial.into(), multiline: false, optional: false }
+    }
+}
+
+/// Why a field's value cannot be confirmed, or `None` when it can.
+pub type Check = std::rc::Rc<dyn Fn(&str) -> Option<String>>;
 
 /// A small dialog asking for text (a branch name, a message); its confirm
 /// is told the fields' values.
@@ -38,7 +51,7 @@ pub struct Prompt {
     pub note: Option<String>,
     /// Why the first field's value cannot be confirmed (shown under the
     /// fields, the confirm disabled); `None` when it can.
-    pub check: Option<fn(&str) -> Option<String>>,
+    pub check: Option<Check>,
 }
 
 /// A loaded value, or why it is not there.
@@ -70,6 +83,9 @@ struct Loads {
     /// The generation of the last load applied.
     applied: u64,
     in_flight: usize,
+    /// The loads in flight the watcher did not start: what the toolbar's
+    /// Refresh glyph shows (A2: a watcher read never turns it).
+    shown_in_flight: usize,
     /// How many commits a load reads: a page more each time the history
     /// is scrolled near its end (`Store::load_more`). It only grows, and a
     /// load reads it as it starts (specs/HistoryPage.tla).
@@ -78,21 +94,28 @@ struct Loads {
 
 impl Default for Loads {
     fn default() -> Self {
-        Self { started: 0, applied: 0, in_flight: 0, limit: git::HISTORY_PAGE }
+        Self { started: 0, applied: 0, in_flight: 0, shown_in_flight: 0, limit: git::HISTORY_PAGE }
     }
 }
 
 impl Loads {
-    /// A load starts (`StartLoad`, `Change`): its generation.
-    fn start(&mut self) -> u64 {
+    /// A load starts (`StartLoad`, `Change`; specs/Watcher.tla `Fire` for
+    /// one the watcher starts): its generation.
+    fn start(&mut self, watcher: bool) -> u64 {
         self.started += 1;
         self.in_flight += 1;
+        if !watcher {
+            self.shown_in_flight += 1;
+        }
         self.started
     }
 
     /// Load `generation` finished (`Finish`): whether to apply it.
-    fn finish(&mut self, generation: u64) -> bool {
+    fn finish(&mut self, generation: u64, watcher: bool) -> bool {
         self.in_flight = self.in_flight.saturating_sub(1);
+        if !watcher {
+            self.shown_in_flight = self.shown_in_flight.saturating_sub(1);
+        }
         let newer = generation > self.applied;
         if newer {
             self.applied = generation;
@@ -103,6 +126,94 @@ impl Loads {
     fn in_flight(&self) -> bool {
         self.in_flight > 0
     }
+}
+
+/// Who started a load of the repository.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Origin {
+    /// The user (Refresh, a tab shown) or an operation's own read.
+    User,
+    /// The read after a user's stash or branch operation that adds,
+    /// removes or renames a sidebar row: the rows glide as it lands.
+    Glide,
+    /// The file-system watcher (A2): no glide, no Refresh glyph.
+    Watcher,
+}
+
+/// Where the keyboard focus goes once the read of a sidebar row's own
+/// operation lands (docs/design/everyday-git-1.md, section 6, "Focus
+/// after actions"): the row it acted on is gone or renamed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowFocus {
+    /// The stash row now at this place on the list (the next one), else
+    /// the last (the previous one), else the STASHES header: after a Pop
+    /// or Drop.
+    Stash(usize),
+    /// The LOCAL row of this name: after a Rename, its new name.
+    Local(String),
+    /// The LOCAL row now at this place on the list (the next one), else
+    /// the last, else the LOCAL header: after a Delete.
+    LocalAt(usize),
+}
+
+/// How often the watcher looks (A2): `.git`'s metadata each check (and
+/// the changed files' stat data, while there are at most
+/// `WATCH_FILES_EACH` of them), the work tree's status and those files
+/// every `WATCH_STATUS`, a burst of changes read once it has been quiet
+/// for `WATCH_QUIET` (or, while it goes on, every `WATCH_CEILING`). A
+/// status slower than `WATCH_SLOW` asks whether the index is stale, and
+/// the index is repaired at most every `WATCH_REPAIR`.
+const WATCH_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+const WATCH_STAT: std::time::Duration = std::time::Duration::from_millis(200);
+const WATCH_STATUS: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
+const WATCH_CEILING: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_FILES_EACH: usize = 500;
+const WATCH_SLOW: std::time::Duration = std::time::Duration::from_millis(25);
+const WATCH_REPAIR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A change the watcher saw and has not read yet: a burst, read once
+/// quiet (specs/Watcher.tla, `pending`).
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    first: nsh_core::time::Instant,
+    last: nsh_core::time::Instant,
+    /// `Loads.started` when it was seen: a load started after it reads it.
+    started: u64,
+}
+
+/// What one check of the watcher found: the `.git` signature, the
+/// changed files' stat data (when looked at), the status (every
+/// `WATCH_STATUS`), and whether it repaired a stale index.
+struct WatchCheck {
+    signature: u64,
+    files: Option<u64>,
+    status: Option<(Vec<FileChange>, Vec<FileChange>)>,
+    repaired: bool,
+}
+
+/// The file-system watcher's state (A2, specs/Watcher.tla). It runs only
+/// while the tab's repository view is mounted (the tab shown), and only
+/// after a first read: never for a hidden, lazy or closed tab.
+#[derive(Default)]
+struct Watch {
+    /// Bumped by each start and stop: an older run's tick or check does
+    /// nothing.
+    run: u64,
+    on: bool,
+    /// The `.git` signature the newest applied load read under: what a
+    /// check compares with. githago's own writes come before its own
+    /// read, so they are in it.
+    baseline: Option<u64>,
+    /// The signature and work-tree files' stat data the last check saw
+    /// (a further change re-arms).
+    seen: Option<(u64, Option<u64>)>,
+    checking: bool,
+    /// When the watcher last repaired a stale index (`git::repair_index`).
+    last_repair: Option<nsh_core::time::Instant>,
+    last_stat: Option<nsh_core::time::Instant>,
+    last_status: Option<nsh_core::time::Instant>,
+    pending: Option<Pending>,
 }
 
 /// What talking to the remote shows: the command running, and the
@@ -180,6 +291,11 @@ pub struct Store {
     pub rows: Memo<Vec<Row>>,
     pub lanes: Memo<usize>,
     pub loading: Signal<bool>,
+    /// A load the watcher did not start is in flight: the toolbar's
+    /// Refresh glyph turns for it (a watcher read plays nothing, A2).
+    pub refreshing: Signal<bool>,
+    /// The selected stash and its files ([`Store::stash`]).
+    stashing: Stored<Stashing>,
     /// A read of the repository has been applied: before it, the panes
     /// show skeletons (or, with `load_error`, why it could not be read).
     pub loaded: Signal<bool>,
@@ -221,18 +337,10 @@ pub struct Store {
     pub hub: Signal<Load<Hub>>,
     /// The open text dialog.
     pub prompt: Signal<Option<Prompt>>,
-    /// The commit whose row to scroll into view, asked for by a press
-    /// outside the history (a ref in the sidebar, a parent in the details)
-    /// or the arrow keys.
-    pub reveal: Signal<Option<String>>,
+    /// What to scroll into view or focus ([`Focusing`]).
+    focusing: Stored<Focusing>,
     /// What Undo and Redo can move HEAD back and forth over.
     pub history: Signal<History>,
-    /// The first read's rows come in as a wave; set when it lands.
-    pub wave: Stored<bool>,
-    /// The commit the user's Commit made, so its row can land.
-    landing: Stored<Option<String>>,
-    /// The composer holds the message amending put there.
-    amend_loaded: Stored<bool>,
     /// The repository loads `refresh` has started and applied, and the
     /// history's limit. None has started until the tab is shown: a tab
     /// reopened at launch reads nothing before (specs/LazyTabs.tla).
@@ -240,6 +348,50 @@ pub struct Store {
     /// The app's root, which the store's tasks belong to: an action
     /// started from a menu or dialog outlives it.
     owner: Stored<Owner>,
+    /// What the store marks for later: the wave, the landing, the
+    /// watcher ([`Marks`]).
+    marks: Stored<Marks>,
+}
+
+/// What the store asks the views to scroll into view or focus. Behind
+/// one handle of the store's.
+#[derive(Clone, Copy)]
+pub struct Focusing {
+    /// The commit whose row to scroll into view, asked for by a press
+    /// outside the history (a ref in the sidebar, a parent in the details)
+    /// or the arrow keys.
+    pub reveal: Signal<Option<String>>,
+    /// The sidebar row to focus, asked for as the read of a row's own
+    /// operation lands ([`RowFocus`]); the sidebar acts on it.
+    pub row: Signal<Option<RowFocus>>,
+}
+
+/// The selected stash: its commit id (the stash pane, its diff), by id,
+/// not `stash@{n}`, which shifts as stashes come and go; its files; and a
+/// count the pane's Try again bumps to load them again.
+#[derive(Clone, Copy)]
+pub struct Stashing {
+    pub selected: Signal<Option<String>>,
+    pub files: Signal<Load<Vec<FileChange>>>,
+    pub retry: Signal<u64>,
+}
+
+/// The store's plain state behind one handle.
+#[derive(Default)]
+struct Marks {
+    /// The first read's rows come in as a wave; set when it lands.
+    wave: bool,
+    /// The commit the user's Commit made, so its row can land.
+    landing: Option<String>,
+    /// The composer holds the message amending put there.
+    amend_loaded: bool,
+    /// The file-system watcher (A2).
+    watch: Watch,
+    /// The operation that just ended added, removed or renamed a sidebar
+    /// row: its own read glides as it lands.
+    glide_next: bool,
+    /// Where the focus goes as that read lands ([`RowFocus`]).
+    focus_next: Option<RowFocus>,
 }
 
 impl Store {
@@ -264,6 +416,8 @@ impl Store {
             rows,
             lanes,
             loading: signal(false),
+            refreshing: signal(false),
+            stashing: stored(Stashing { selected: signal(None), files: signal(Load::Loading), retry: signal(0) }),
             loaded: signal(false),
             error: signal(None),
             load_error: signal(None),
@@ -294,17 +448,40 @@ impl Store {
             }),
             hub: signal(Load::Loading),
             prompt: signal_with(None, SignalEquals::Never),
-            reveal: signal_with(None, SignalEquals::Never),
+            focusing: stored(Focusing { reveal: signal_with(None, SignalEquals::Never), row: signal_with(None, SignalEquals::Never) }),
             history: signal(History::default()),
-            wave: stored(false),
-            landing: stored(None),
-            amend_loaded: stored(false),
             loads: stored(Loads::default()),
             owner: stored(Owner::current()),
+            marks: stored(Marks::default()),
         };
         this.follow_selection();
         this.follow_diff();
+        this.follow_stash();
         this
+    }
+
+    /// What to scroll into view or focus.
+    pub fn focus(&self) -> Focusing {
+        self.focusing.with(|f| *f)
+    }
+
+    /// The selected stash and its files.
+    pub fn stash(&self) -> Stashing {
+        self.stashing.with(|s| *s)
+    }
+
+    /// Whether the first read's rows still come in as a wave.
+    pub fn wave(&self) -> bool {
+        self.marks.with(|m| m.wave)
+    }
+
+    /// The wave has played.
+    pub fn end_wave(&self) {
+        self.marks.with(|m| m.wave = false);
+    }
+
+    fn watch_state<R>(&self, f: impl FnOnce(&mut Watch) -> R) -> R {
+        self.marks.with(|m| f(&mut m.watch))
     }
 
     fn root(&self) -> PathBuf {
@@ -323,6 +500,22 @@ impl Store {
                 let parent = commit.parents.first().cloned();
                 let result = blocking(move || CommitDetail::load(&root, &commit.id, parent.as_deref())).await;
                 this.detail.set(Load::of(result));
+            });
+        });
+    }
+
+    /// Loads the selected stash's files whenever another is selected.
+    fn follow_stash(&self) {
+        let this = *self;
+        effect(move || {
+            let stash = this.stash();
+            stash.retry.get();
+            let Some(id) = stash.selected.get() else { return };
+            stash.files.set(Load::Loading);
+            let root = this.root();
+            spawn(async move {
+                let result = blocking(move || git::stash_files(&root, &id)).await;
+                stash.files.set(Load::of(result));
             });
         });
     }
@@ -352,24 +545,53 @@ impl Store {
     /// (another tab shown) before `Loads::finish` ran, leaving it counted
     /// in flight for good (specs/StoreRefreshCancel.tla).
     pub fn refresh(&self) {
+        self.refresh_as(Origin::User);
+    }
+
+    /// [`Store::refresh`], started by `origin`. The `.git` signature is
+    /// taken on the load's thread right before it reads, the first load
+    /// too ([`Snapshot::load_signed`] resolves the git directories first),
+    /// and becomes the watcher's baseline if the load is applied
+    /// (specs/Watcher.tla, `Start`, `Finish`; specs/WatcherFirstRead.tla).
+    fn refresh_as(&self, origin: Origin) {
+        self.refresh_focusing(origin, None);
+    }
+
+    /// [`Store::refresh_as`]; with `focus`, the sidebar row to focus once
+    /// this read is applied (an operation's own read, `Origin::Glide`).
+    fn refresh_focusing(&self, origin: Origin, focus: Option<RowFocus>) {
         let this = *self;
+        let watcher = origin == Origin::Watcher;
         let dir = self.dir.with(|d| d.clone());
-        let (limit, generation) = self.loads.with(|l| (l.limit, l.start()));
-        this.loading.set(true);
+        let (limit, generation) = self.loads.with(|l| (l.limit, l.start(watcher)));
+        #[cfg(debug_assertions)]
+        if watcher {
+            git::probe::watched(&dir);
+        }
+        batch(|| {
+            this.loading.set(true);
+            if !watcher {
+                this.refreshing.set(true);
+            }
+        });
         let owner = self.owner.with(|o| *o);
         owner.run(|| spawn(async move {
             let result = blocking(move || {
-                let snapshot = Snapshot::load_upto(&dir, limit);
+                let (snapshot, signature) = Snapshot::load_signed(&dir, limit);
                 #[cfg(debug_assertions)]
                 load_hold::after_read();
-                snapshot
+                (snapshot, signature)
             })
             .await;
-            let (apply, in_flight) = this.loads.with(|l| (l.finish(generation), l.in_flight()));
+            let (apply, in_flight, shown_in_flight) =
+                this.loads.with(|l| (l.finish(generation, watcher), l.in_flight(), l.shown_in_flight > 0));
+            // A closed tab's read is dropped (specs/Watcher.tla, `Finish`).
+            let apply = apply && !this.is_closed();
             batch(|| {
                 if apply {
                     match result {
-                        Ok(Ok(snapshot)) => {
+                        Ok((Ok(snapshot), signature)) => {
+                            this.watch_state(|w| w.baseline = signature);
                             // The selection stays on its commit; one the
                             // history no longer has is let go.
                             let gone = this.selected.with_untracked(|id| {
@@ -378,20 +600,196 @@ impl Store {
                             if gone {
                                 this.selected.set(None);
                             }
+                            // So is a stash no longer on the list.
+                            let stash_gone = this.stash().selected.with_untracked(|id| {
+                                id.as_ref().is_some_and(|id| !snapshot.stashes.iter().any(|s| &s.id == id))
+                            });
+                            if stash_gone {
+                                this.leave_stash();
+                            }
+                            // The user's own stash or branch change: its
+                            // rows glide in or out. Never for the watcher.
+                            if origin == Origin::Glide {
+                                crate::ui::controls::glide(crate::ui::theme::motion::BASE);
+                            }
                             this.snapshot.set(snapshot);
+                            if let Some(focus) = focus {
+                                this.focus().row.set(Some(focus));
+                            }
                             this.load_error.set(None);
                             if !this.loaded.get_untracked() {
-                                this.wave.replace(true);
+                                this.marks.with(|m| m.wave = true);
                                 this.loaded.set(true);
                             }
                         }
-                        Ok(Err(e)) => this.load_error.set(Some(e.into())),
+                        // A failed read is a baseline too: the watcher reads
+                        // again once something changes, not on every check.
+                        Ok((Err(e), signature)) => {
+                            this.watch_state(|w| w.baseline = signature);
+                            this.load_error.set(Some(e.into()));
+                        }
                         Err(e) => this.load_error.set(Some(e.to_string().into())),
                     }
                 }
                 this.loading.set(in_flight);
+                this.refreshing.set(shown_in_flight);
             });
         }));
+    }
+
+    /// Starts the file-system watcher (A2) for as long as the current
+    /// owner lives: the repository view of the tab shown, so a hidden,
+    /// never-shown or closed tab is never watched (specs/Watcher.tla,
+    /// `Show`, `Hide`, `Close`).
+    pub fn watch(&self) {
+        let this = *self;
+        let run = self.watch_state(|w| {
+            w.run += 1;
+            w.on = true;
+            w.checking = false;
+            w.pending = None;
+            w.run
+        });
+        set_interval(WATCH_TICK, move || this.tick(run));
+        cleanup(move || {
+            // The store may be gone already (its tab closed).
+            let _ = this.marks.try_with(|m| {
+                let w = &mut m.watch;
+                if w.run == run {
+                    w.on = false;
+                    w.pending = None;
+                }
+            });
+        });
+    }
+
+    /// Whether watcher run `run` is the one on, for an open tab.
+    fn watching(&self, run: u64) -> bool {
+        !self.is_closed() && self.marks.try_with(|m| m.watch.on && m.watch.run == run).unwrap_or(false)
+    }
+
+    /// One tick of the watcher: the gates (closed or hidden: nothing;
+    /// `busy` or a background fetch: what was seen is dropped, as that
+    /// work reads the repository itself when it changed it), then a burst
+    /// that has gone quiet is read, else a check is started when due
+    /// (specs/Watcher.tla, `Fire`, `Drop`).
+    fn tick(&self, run: u64) {
+        if !self.watching(run) || !self.loaded.get_untracked() {
+            return;
+        }
+        let now = nsh_core::time::now();
+        if self.busy.get_untracked() || self.remote().background.get_untracked() {
+            self.watch_state(|w| w.pending = None);
+            return;
+        }
+        let started = self.loads.with(|l| l.started);
+        let in_flight = self.loads.with(|l| l.in_flight());
+        let fire = self.watch_state(|w| {
+            let p = w.pending?;
+            // A load started after the change was seen reads it.
+            if started > p.started {
+                w.pending = None;
+                return None;
+            }
+            let quiet = now.saturating_duration_since(p.last) >= WATCH_QUIET;
+            let long = now.saturating_duration_since(p.first) >= WATCH_CEILING;
+            (quiet || long).then(|| w.pending = None)
+        });
+        if fire.is_some() {
+            self.refresh_as(Origin::Watcher);
+            return;
+        }
+        // A load in flight takes the signature its read starts from: the
+        // check after it lands compares with that.
+        let due = |at: Option<nsh_core::time::Instant>, every| at.is_none_or(|at| now.saturating_duration_since(at) >= every);
+        let Some((status, repair)) = self.watch_state(|w| {
+            if w.checking || in_flight || !due(w.last_stat, WATCH_STAT) {
+                return None;
+            }
+            w.checking = true;
+            w.last_stat = Some(now);
+            let status = due(w.last_status, WATCH_STATUS);
+            if status {
+                w.last_status = Some(now);
+            }
+            Some((status, status && due(w.last_repair, WATCH_REPAIR)))
+        }) else {
+            return;
+        };
+        let this = *self;
+        let (root, git_dir, common_dir, files) = self.snapshot.with_untracked(|s| {
+            let files = (status || s.unstaged.len() <= WATCH_FILES_EACH).then(|| s.unstaged.clone());
+            (s.root.clone(), s.git_dir.clone(), s.common_dir.clone(), files)
+        });
+        spawn(async move {
+            let result = blocking(move || {
+                let signature = git::signature(&git_dir, &common_dir)?;
+                let files = files.as_deref().and_then(|f| git::files_signature(&root, f, None));
+                // No status while another git writes the index.
+                let begun = std::time::Instant::now();
+                let status = status.then(|| git::status(&root).ok()).flatten();
+                // A slow status may be hashing files whose stat data alone
+                // changed: repair the index then, from this idle watcher
+                // only (specs/IndexLock.tla). Its new mtime is a change
+                // the next check sees, and one ordinary load re-baselines.
+                let repaired = repair
+                    && begun.elapsed() >= WATCH_SLOW
+                    && status.as_ref().is_some_and(|(_, unstaged)| git::stale_index(&root, unstaged).unwrap_or(false))
+                    && git::repair_index(&root, &git_dir);
+                Some(WatchCheck { signature, files, status, repaired })
+            })
+            .await;
+            this.checked(run, started, result.ok().flatten());
+        });
+    }
+
+    /// A check came back: a change from the baseline (or from the status
+    /// and changed files' stat data the window shows) arms the debounce;
+    /// a further change re-arms it. Dropped when the watcher stopped, an
+    /// operation or a load started meanwhile, or `index.lock` was there
+    /// (specs/Watcher.tla, `See`).
+    fn checked(&self, run: u64, started: u64, result: Option<WatchCheck>) {
+        if !self.watching(run) {
+            return;
+        }
+        let now = nsh_core::time::now();
+        self.watch_state(|w| {
+            w.checking = false;
+            if result.as_ref().is_some_and(|c| c.repaired) {
+                w.last_repair = Some(now);
+            }
+        });
+        let newer = self.loads.with(|l| l.started != started || l.in_flight());
+        if newer || self.busy.get_untracked() || self.remote().background.get_untracked() {
+            return;
+        }
+        let Some(WatchCheck { signature, files, status, .. }) = result else { return };
+        let (status_changed, files_changed) = self.snapshot.with_untracked(|s| {
+            (
+                status.is_some_and(|(staged, unstaged)| s.staged != staged || s.unstaged != unstaged),
+                files.is_some_and(|f| s.files != Some(f)),
+            )
+        });
+        self.watch_state(|w| {
+            let changed = w.baseline != Some(signature) || status_changed || files_changed;
+            // Files not looked at this check count as last seen.
+            let files = files.or_else(|| w.seen.and_then(|(_, f)| f));
+            let again = w.seen != Some((signature, files)) || status_changed;
+            w.seen = Some((signature, files));
+            if !changed {
+                return;
+            }
+            match &mut w.pending {
+                // A further change: the quiet counts from now, and only a
+                // load started from now reads it (specs/Watcher.tla, `Check`).
+                Some(p) if again => {
+                    p.last = now;
+                    p.started = started;
+                }
+                Some(_) => {}
+                None => w.pending = Some(Pending { first: now, last: now, started }),
+            }
+        });
     }
 
     /// The tab is shown (`Workspace::show`, the tab shown at launch or
@@ -529,7 +927,14 @@ impl Store {
         gate(&key, |g| g.ops += 1);
         let owner = self.owner.with(|o| *o);
         owner.run(|| spawn(async move {
-            let result = blocking(move || work(&root)).await.unwrap_or_else(|e| Err(e.to_string()));
+            // Never beside the watcher's index repair (specs/IndexLock.tla,
+            // `Mutex`): it waits for one running to let go.
+            let result = blocking(move || {
+                let at = root.clone();
+                git::index_writer(&at, || work(&root))
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
             gate(&key, |g| g.ops -= 1);
             batch(|| {
                 this.busy.set(false);
@@ -542,7 +947,8 @@ impl Store {
                     Err(e) => this.error.set(Some(e.into())),
                 }
             });
-            this.refresh();
+            let (glide, focus) = this.marks.with(|m| (std::mem::take(&mut m.glide_next), m.focus_next.take()));
+            this.refresh_focusing(if glide { Origin::Glide } else { Origin::User }, focus);
         }));
     }
 
@@ -645,7 +1051,8 @@ impl Store {
                 Ok(())
             },
             move || {
-                this.landing.replace(made.lock().ok().and_then(|m| m.clone()));
+                let made = made.lock().ok().and_then(|m| m.clone());
+                this.marks.with(|m| m.landing = made);
                 this.summary.set(String::new());
                 this.description.set(String::new());
                 this.amend.set(false);
@@ -854,7 +1261,7 @@ impl Store {
         let on = !self.amend.get_untracked();
         self.amend.set(on);
         if !on {
-            if self.amend_loaded.replace(false) {
+            if self.marks.with(|m| std::mem::take(&mut m.amend_loaded)) {
                 batch(|| {
                     this.summary.set(String::new());
                     this.description.set(String::new());
@@ -874,7 +1281,7 @@ impl Store {
                     this.summary.set(summary);
                     this.description.set(description);
                 });
-                this.amend_loaded.replace(true);
+                this.marks.with(|m| m.amend_loaded = true);
             }
         });
     }
@@ -883,7 +1290,133 @@ impl Store {
     pub fn select(&self, id: Option<String>) {
         batch(|| {
             self.selected.set(id);
+            self.stash().selected.set(None);
             self.diff.set(None);
+        });
+    }
+
+    /// Selects stash `id` (its commit; `None`: back to the work in
+    /// progress): the stash pane on the right, its whole diff in the
+    /// middle.
+    pub fn select_stash(&self, id: Option<String>) {
+        batch(|| {
+            self.selected.set(None);
+            match id {
+                Some(id) => {
+                    self.stash().selected.set(Some(id.clone()));
+                    self.open_diff(DiffSource::Stash { id, path: None });
+                }
+                None => self.leave_stash(),
+            }
+        });
+    }
+
+    /// The stash selection goes, and a diff of a stash with it.
+    fn leave_stash(&self) {
+        batch(|| {
+            self.stash().selected.set(None);
+            if self.diff.with_untracked(|d| matches!(d, Some(DiffSource::Stash { .. }))) {
+                self.diff.set(None);
+            }
+        });
+    }
+
+    /// The stash list's newest entry (`stash@{0}`): what the toolbar's Pop
+    /// pops.
+    pub fn newest_stash(&self) -> Option<git::Stash> {
+        self.snapshot.with(|s| s.stashes.first().cloned())
+    }
+
+    /// Stash (toolbar, ⌥⌘S): every change, new files included, goes on
+    /// the stash list with `message` (none when blank). No undo step:
+    /// HEAD does not move, and Pop brings the changes back.
+    pub fn stash_changes(&self, message: String) {
+        let this = *self;
+        self.run(move |root| git::stash_push(root, &message), move || {
+            this.marks.with(|m| m.glide_next = true);
+        });
+    }
+
+    /// Pops, applies or drops stash `id` (its commit), whose place on the
+    /// list is looked up as it runs. No undo step (HEAD does not move);
+    /// a Pop that conflicts keeps the stash, and says so. A conflict
+    /// shows the changes, where the conflicted files are. Started from
+    /// its row or the stash pane, so a Pop or Drop gives the focus to the
+    /// next stash row as its read lands ([`RowFocus::Stash`]).
+    pub fn stash_op(&self, id: String, op: StashOp) {
+        self.stash_op_focusing(id, op, true);
+    }
+
+    /// The toolbar's Pop (⇧⌥⌘S): the newest stash. The focus stays where
+    /// it is unless that stash is the one selected (its pane goes).
+    pub fn pop_newest_stash(&self) {
+        let Some(s) = self.newest_stash() else { return };
+        let selected = self.stash().selected.with_untracked(|id| id.as_deref() == Some(s.id.as_str()));
+        self.stash_op_focusing(s.id, StashOp::Pop, selected);
+    }
+
+    fn stash_op_focusing(&self, id: String, op: StashOp, refocus: bool) {
+        let (label, at) = self.snapshot.with_untracked(|s| {
+            let at = s.stashes.iter().position(|s| s.id == id);
+            (at.map(|i| s.stashes[i].label()).unwrap_or_default(), at.unwrap_or(0))
+        });
+        let run_id = id.clone();
+        self.run_then(move |root| Ok(op.run(root, &run_id, &label)), move |this, outcome: Result<(), String>| match outcome {
+            Ok(()) => {
+                if op != StashOp::Apply {
+                    // Its row leaves: the rows glide, and the pane gives
+                    // way to the changes. The focus goes to the next row.
+                    this.marks.with(|m| {
+                        m.glide_next = true;
+                        m.focus_next = refocus.then_some(RowFocus::Stash(at));
+                    });
+                    if this.stash().selected.with_untracked(|s| s.as_deref() == Some(id.as_str())) {
+                        this.leave_stash();
+                    }
+                }
+            }
+            Err(e) => {
+                if e.contains("stopped on conflicts") {
+                    this.leave_stash();
+                }
+                this.error.set(Some(e.into()));
+            }
+        });
+    }
+
+    /// Runs a branch operation from a row's menu. No undo step: HEAD does
+    /// not move (a rename of the checked-out branch keeps its commit). One
+    /// that adds, removes or renames a row glides as its read lands.
+    pub fn branch_op(&self, op: BranchOp) {
+        let this = *self;
+        let rows = matches!(op, BranchOp::Create { .. } | BranchOp::Rename { .. } | BranchOp::Delete { .. });
+        // A renamed row keeps the focus under its new name; a deleted
+        // one gives it to the row after it.
+        let focus = match &op {
+            BranchOp::Rename { to, .. } => Some(RowFocus::Local(git::RefName::Branch.check(to).unwrap_or_else(|_| to.trim().to_owned()))),
+            BranchOp::Delete { name, .. } => {
+                Some(RowFocus::LocalAt(self.snapshot.with_untracked(|s| s.local.iter().position(|r| &r.name == name).unwrap_or(0))))
+            }
+            _ => None,
+        };
+        self.run(move |root| op.run(root), move || {
+            if rows {
+                this.marks.with(|m| {
+                    m.glide_next = true;
+                    m.focus_next = focus;
+                });
+            }
+        });
+    }
+
+    /// The toolbar's New branch (⇧⌘N): branch `name` at HEAD, checked out
+    /// (the changes come along). One undo step, which switches back.
+    pub fn new_branch(&self, name: String) {
+        let this = *self;
+        let undo = Some((format!("new branch “{}”", name.trim()), Kind::Checkout));
+        let op = BranchOp::Create { name, from: "HEAD".to_owned(), switch: true };
+        self.run_recorded(undo, move |root| op.run(root), move || {
+            this.marks.with(|m| m.glide_next = true);
         });
     }
 
@@ -896,9 +1429,9 @@ impl Store {
     /// Whether `id`, now the newest commit, is the one the user's Commit
     /// just made: once, for its row to land.
     pub fn landed(&self, id: &str) -> bool {
-        let landed = self.landing.with(|l| l.as_deref() == Some(id));
+        let landed = self.marks.with(|m| m.landing.as_deref() == Some(id));
         if landed {
-            self.landing.replace(None);
+            self.marks.with(|m| m.landing = None);
         }
         landed
     }
@@ -913,7 +1446,7 @@ impl Store {
         };
         batch(|| {
             self.select(Some(id.clone()));
-            self.reveal.set(Some(id));
+            self.focus().reveal.set(Some(id));
         });
     }
 
@@ -966,6 +1499,8 @@ impl Store {
             close_prompt();
         } else if self.diff.with_untracked(Option::is_some) {
             close_diff();
+        } else if self.stash().selected.with_untracked(Option::is_some) {
+            self.leave_stash();
         } else if self.selected.get_untracked().is_some() {
             self.select(None);
         }
@@ -1074,26 +1609,44 @@ mod tests {
     #[test]
     fn a_load_finishing_after_a_later_one_is_dropped() {
         let mut loads = Loads::default();
-        let before_commit = loads.start();
-        let after_commit = loads.start();
-        assert!(loads.finish(after_commit));
+        let before_commit = loads.start(false);
+        let after_commit = loads.start(false);
+        assert!(loads.finish(after_commit, false));
         assert!(loads.in_flight());
-        assert!(!loads.finish(before_commit));
+        assert!(!loads.finish(before_commit, false));
         assert!(!loads.in_flight());
     }
 
     #[test]
     fn loads_finishing_in_order_are_all_applied() {
         let mut loads = Loads::default();
-        let first = loads.start();
-        let second = loads.start();
-        assert!(loads.finish(first));
+        let first = loads.start(false);
+        let second = loads.start(false);
+        assert!(loads.finish(first, false));
         assert!(loads.in_flight());
-        assert!(loads.finish(second));
+        assert!(loads.finish(second, false));
         assert!(!loads.in_flight());
-        let third = loads.start();
+        let third = loads.start(false);
         assert!(loads.in_flight());
-        assert!(loads.finish(third));
+        assert!(loads.finish(third, false));
+        assert!(!loads.in_flight());
+    }
+
+    /// A watcher load counts as in flight (`loading`) but not for the
+    /// Refresh glyph; and a watcher load that started before an
+    /// operation's read and finished after it is dropped
+    /// (specs/Watcher.tla, `NoStaleOverOp`).
+    #[test]
+    fn a_watcher_load_is_in_flight_but_not_shown() {
+        let mut loads = Loads::default();
+        let watcher = loads.start(true);
+        assert!(loads.in_flight());
+        assert_eq!(loads.shown_in_flight, 0);
+        let op = loads.start(false);
+        assert_eq!(loads.shown_in_flight, 1);
+        assert!(loads.finish(op, false));
+        assert_eq!(loads.shown_in_flight, 0);
+        assert!(!loads.finish(watcher, true), "older than the op's read");
         assert!(!loads.in_flight());
     }
 }

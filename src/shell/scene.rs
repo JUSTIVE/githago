@@ -102,21 +102,20 @@ pub fn apply(store: Store) {
         "prompt" | "prompt-error" => store.ask(Prompt {
             title: "New branch at HEAD".to_owned(),
             confirm: "Create branch",
-            fields: vec![PromptField {
-                placeholder: "Branch name",
-                initial: if scene == "prompt" { "feature/example" } else { "-d my branch" }.to_owned(),
-                multiline: false,
-            }],
+            fields: vec![PromptField::line("Branch name", if scene == "prompt" { "feature/example" } else { "-d my branch" })],
             on_confirm: std::rc::Rc::new(|_| {}),
             note: None,
-            check: Some(|name| crate::git::RefName::Branch.check(name).err()),
+            check: Some(std::rc::Rc::new(|name: &str| crate::git::RefName::Branch.check(name).err())),
         }),
         "error" => store.error.set(Some("fatal: an example error from git, to see the bar.".into())),
         "load-error" => store.load_error.set(Some(
             "fatal: Unable to create '.git/index.lock': File exists. An example error reading the repository.".into(),
         )),
         // Left on: no load finishes to turn it off.
-        "loading" => store.loading.set(true),
+        "loading" => {
+            store.loading.set(true);
+            store.refreshing.set(true);
+        }
         "wip" => store.select(None),
         _ => {}
     });

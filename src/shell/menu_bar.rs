@@ -32,6 +32,8 @@ fn state(ws: Workspace, prefs: Prefs) -> MenuState {
                 .collect()
         }),
         pull: prefs.get(|s| s.pull),
+        changes: store.map_or(0, |s| s.change_count()),
+        newest_stash: store.and_then(|s| s.newest_stash()).map(|s| s.label()),
     }
 }
 
@@ -58,6 +60,9 @@ pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
         Command::Fetch => store.into_iter().for_each(|s| s.sync(Remote::Fetch)),
         Command::Pull => store.into_iter().for_each(|s| s.sync(Remote::Pull(prefs.values.with_untracked(|v| v.pull)))),
         Command::Push => store.into_iter().for_each(|s| s.sync(Remote::Push)),
+        Command::NewBranch => store.into_iter().for_each(super::branch_menu::ask_new_branch),
+        Command::StashChanges => store.into_iter().for_each(super::stash::ask_stash),
+        Command::PopStash => store.into_iter().for_each(super::stash::pop_newest),
         Command::ShowTab(n) => {
             prefs.leave();
             ws.show_nth(n);
