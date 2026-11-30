@@ -1,5 +1,6 @@
 //! githago: a git client on Native Shell.
 
+pub mod actions;
 pub mod git;
 pub mod github;
 pub mod graph;

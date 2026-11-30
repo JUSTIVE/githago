@@ -1,10 +1,12 @@
 //! The window: tab strip, toolbar, and the three panes under them.
 
 mod changes;
+mod commit_menu;
 mod details;
 mod diff;
 mod github;
 mod history;
+mod prompt;
 mod sidebar;
 mod toolbar;
 
@@ -18,6 +20,7 @@ use crate::ui::icons::Icon;
 pub fn window() -> impl IntoElement {
     let store = store();
     view()
+        .relative()
         .flex_1()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
@@ -66,4 +69,5 @@ pub fn window() -> impl IntoElement {
                         .child(when(move || store.selected.get().is_some(), details::details).otherwise(changes::changes)),
                 ),
         )
+        .child(prompt::prompt_layer())
 }

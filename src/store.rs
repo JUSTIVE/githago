@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use nsh_base::DiffLayout;
 use nsh_core::prelude::*;
 
+use crate::actions::CommitAction;
 use crate::git::{self, Commit, CommitDetail, DiffSource, Op, Remote, Snapshot};
 use crate::github::{self, Hub};
 use crate::graph::{self, Row};
@@ -14,6 +15,24 @@ use crate::graph::{self, Row};
 pub enum FileView {
     Path,
     Tree,
+}
+
+/// A field of a [`Prompt`].
+#[derive(Clone)]
+pub struct PromptField {
+    pub placeholder: &'static str,
+    pub initial: String,
+    pub multiline: bool,
+}
+
+/// A small dialog asking for text (a branch name, a message); its confirm
+/// is told the fields' values.
+#[derive(Clone)]
+pub struct Prompt {
+    pub title: String,
+    pub confirm: &'static str,
+    pub fields: Vec<PromptField>,
+    pub on_confirm: std::rc::Rc<dyn Fn(Vec<String>)>,
 }
 
 /// A loaded value, or why it is not there.
@@ -65,8 +84,13 @@ pub struct Store {
     pub remote: Signal<Option<Remote>>,
     /// Pull requests and issues from GitHub.
     pub hub: Signal<Load<Hub>>,
+    /// The open text dialog.
+    pub prompt: Signal<Option<Prompt>>,
     /// The composer holds the message amending put there.
     amend_loaded: Stored<bool>,
+    /// The app's root, which the store's tasks belong to: an action
+    /// started from a menu or dialog outlives it.
+    owner: Stored<Owner>,
 }
 
 impl Store {
@@ -97,7 +121,9 @@ impl Store {
             busy: signal(false),
             remote: signal(None),
             hub: signal(Load::Loading),
+            prompt: signal_with(None, SignalEquals::Never),
             amend_loaded: stored(false),
+            owner: stored(Owner::current()),
         };
         this.follow_selection();
         this.follow_diff();
@@ -186,7 +212,8 @@ impl Store {
         let this = *self;
         let root = self.root();
         this.busy.set(true);
-        spawn(async move {
+        let owner = self.owner.with(|o| o.clone());
+        owner.run(|| spawn(async move {
             let result = blocking(move || work(&root)).await.unwrap_or_else(|e| Err(e.to_string()));
             batch(|| {
                 this.busy.set(false);
@@ -200,7 +227,7 @@ impl Store {
                 }
             });
             this.refresh();
-        });
+        }));
     }
 
     pub fn stage(&self, paths: Vec<String>) {
@@ -243,6 +270,30 @@ impl Store {
         let this = *self;
         self.remote.set(Some(remote));
         self.run(move |root| remote.run(root), move || this.refresh_hub());
+    }
+
+    /// Runs `action` on commit `id`. One that rewrites history clears the
+    /// selection, whose row may now be another commit.
+    pub fn act(&self, id: String, action: CommitAction) {
+        let this = *self;
+        let rewrites = matches!(
+            action,
+            CommitAction::Reword(_)
+                | CommitAction::Drop
+                | CommitAction::MoveUp
+                | CommitAction::MoveDown
+                | CommitAction::Reset(_)
+                | CommitAction::RebaseOnto
+        );
+        self.run(move |root| action.run(root, &id), move || {
+            if rewrites {
+                this.select(None);
+            }
+        });
+    }
+
+    pub fn ask(&self, prompt: Prompt) {
+        self.prompt.set(Some(prompt));
     }
 
     pub fn create_pull_request(&self) {

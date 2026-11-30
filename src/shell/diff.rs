@@ -16,6 +16,7 @@ fn origin(source: &DiffSource) -> String {
         DiffSource::Staged(_) => "Staged changes".to_owned(),
         DiffSource::Untracked(_) => "New file".to_owned(),
         DiffSource::Commit { id, .. } => format!("Commit {}", &id[..id.len().min(7)]),
+        DiffSource::AgainstWorkTree(id) => format!("Commit {} vs working directory", &id[..id.len().min(7)]),
     }
 }
 

@@ -77,9 +77,10 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
         Load::Ready(_) => None,
     };
     let row_commit = commit.clone();
-    view()
-        .flex_1()
-        .min_h(px(0.0))
+    // One scroll for the message and the files: a long message must not
+    // push the files out of reach.
+    scroll().flex_1().child(
+        view()
         .child(
             view()
                 .p_3()
@@ -142,17 +143,16 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                 .child(text_button("View all changes", false, move || store.open_diff(all.clone()))),
         )
         .child(
-            scroll().flex_1().child(
-                view()
-                    .pb_2()
-                    .child(when(move || state().is_some(), move || {
-                        text(move || state().unwrap_or_default()).px_3().text_sm().text_color(move || theme().muted_foreground)
-                    }))
-                    .child(each(files, |f: &FileChange| f.path.clone(), move |f, _| {
-                        file_row(store, row_commit.clone(), f.get_untracked())
-                    })),
-            ),
-        )
+            view()
+                .pb_2()
+                .child(when(move || state().is_some(), move || {
+                    text(move || state().unwrap_or_default()).px_3().text_sm().text_color(move || theme().muted_foreground)
+                }))
+                .child(each(files, |f: &FileChange| f.path.clone(), move |f, _| {
+                    file_row(store, row_commit.clone(), f.get_untracked())
+                })),
+        ),
+    )
 }
 
 pub fn details() -> impl IntoElement {

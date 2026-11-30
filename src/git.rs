@@ -189,6 +189,8 @@ pub enum DiffSource {
     Untracked(String),
     /// What a commit changed (against its first parent), in one file or all.
     Commit { id: String, parent: Option<String>, path: Option<String> },
+    /// Everything between a commit and the work tree.
+    AgainstWorkTree(String),
 }
 
 impl DiffSource {
@@ -206,6 +208,7 @@ impl DiffSource {
         match self {
             Self::Unstaged(p) | Self::Staged(p) | Self::Untracked(p) => Some(p),
             Self::Commit { path, .. } => path.as_deref(),
+            Self::AgainstWorkTree(_) => None,
         }
     }
 
@@ -216,6 +219,7 @@ impl DiffSource {
             Self::Staged(p) => git(root, &["diff", "--cached", "-M", "--", p]),
             // `--no-index` exits 1 when the files differ, which they do.
             Self::Untracked(p) => git_allowing(root, &["diff", "--no-index", "--", "/dev/null", p], 1),
+            Self::AgainstWorkTree(id) => git(root, &["diff", "-M", id]),
             Self::Commit { id, parent, path } => {
                 let mut args = match parent {
                     Some(parent) => vec!["diff", "-M", parent.as_str(), id.as_str()],
@@ -318,7 +322,7 @@ fn with_paths<'a>(args: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
     args.iter().copied().chain(paths.iter().map(String::as_str)).collect()
 }
 
-fn git_with_input(dir: &Path, args: &[&str], input: &str) -> Result<String, String> {
+pub(crate) fn git_with_input(dir: &Path, args: &[&str], input: &str) -> Result<String, String> {
     use std::io::Write;
     use std::process::Stdio;
     let mut child = Command::new("git")
@@ -340,13 +344,13 @@ fn git_with_input(dir: &Path, args: &[&str], input: &str) -> Result<String, Stri
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_allowing(dir, args, 0)
 }
 
 /// `git` that also accepts exit code `ok` (besides 0) as success. It never
 /// asks for credentials on a terminal: there is none.
-fn git_allowing(dir: &Path, args: &[&str], ok: i32) -> Result<String, String> {
+pub(crate) fn git_allowing(dir: &Path, args: &[&str], ok: i32) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)

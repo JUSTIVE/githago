@@ -234,6 +234,12 @@ fn commit_row(store: Store, at: Position) -> impl IntoElement {
         .items_center()
         .role(AccessibilityRole::Button)
         .on_press(move || store.select(Some(at.index())))
+        .on_context_menu(move |e: &ContextMenuEvent| {
+            if let Some(commit) = store.commit_at(at.index()) {
+                store.select(Some(at.index()));
+                super::commit_menu::open(store, commit, e.page_position);
+            }
+        })
         .hover(|s| s.bg(move || theme().muted))
         .style_with(move |s| if selected() { s.bg(t::selection()) } else { s })
         .child(refs_cell(commit))
