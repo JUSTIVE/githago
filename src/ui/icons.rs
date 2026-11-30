@@ -1,0 +1,105 @@
+//! Line glyphs on a 24-point grid, stroked in `currentColor` so the
+//! element's text color tints them.
+
+use nsh_core::{element::ImageSrc, prelude::*};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Undo,
+    Redo,
+    Pull,
+    Push,
+    Branch,
+    Stash,
+    Pop,
+    Terminal,
+    Search,
+    ChevronRight,
+    ChevronDown,
+    Laptop,
+    Cloud,
+    Tag,
+    Folder,
+    Worktree,
+    Archive,
+    List,
+    Tree,
+    Plus,
+    Minus,
+    Pencil,
+    Check,
+    Commit,
+    Filter,
+    Clock,
+    Settings,
+    Back,
+    Github,
+    PullRequest,
+    Issue,
+    Fetch,
+    Close,
+    Trash,
+    Sort,
+}
+
+impl Icon {
+    fn paths(self) -> &'static str {
+        match self {
+            Icon::Undo => r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
+            Icon::Redo => r#"<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>"#,
+            Icon::Pull => r#"<path d="M12 3v13"/><path d="m6 11 6 6 6-6"/><path d="M5 21h14"/>"#,
+            Icon::Push => r#"<path d="M12 21V8"/><path d="m6 13 6-6 6 6"/><path d="M5 3h14"/>"#,
+            Icon::Branch => {
+                r#"<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 9.2c0 5-6 4-11 8"/>"#
+            }
+            Icon::Stash => r#"<path d="M4 13v6h16v-6"/><path d="M12 3v11"/><path d="m8 10 4 4 4-4"/>"#,
+            Icon::Pop => r#"<path d="M4 13v6h16v-6"/><path d="M12 14V3"/><path d="m8 7 4-4 4 4"/>"#,
+            Icon::Terminal => r#"<path d="m4 7 5 5-5 5"/><path d="M12 19h8"/>"#,
+            Icon::Search => r#"<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>"#,
+            Icon::ChevronRight => r#"<path d="m9 6 6 6-6 6"/>"#,
+            Icon::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+            Icon::Laptop => r#"<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>"#,
+            Icon::Cloud => r#"<path d="M7 18a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 18z"/>"#,
+            Icon::Tag => {
+                r#"<path d="M3 12V4h8l9.5 9.5-8 8z"/><circle cx="7.5" cy="8.5" r="1.3"/>"#
+            }
+            Icon::Folder => r#"<path d="M3 6.5V19h18V8.5h-9l-2-2z"/>"#,
+            Icon::Worktree => {
+                r#"<path d="M12 21v-9"/><path d="M12 12 7 7"/><path d="m12 14 5-5"/><circle cx="12" cy="5" r="2.2"/>"#
+            }
+            Icon::Archive => r#"<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9"/><path d="M10 13h4"/>"#,
+            Icon::List => r#"<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h1M4 12h1M4 18h1"/>"#,
+            Icon::Tree => r#"<path d="M4 4h6v5H4z"/><path d="M7 9v9h5"/><path d="M7 13h5"/><path d="M14 11h6v4h-6zM14 16h6v4h-6z"/>"#,
+            Icon::Close => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
+            Icon::Back => r#"<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>"#,
+            Icon::Github => r#"<path d="M9 19c-4 1.3-4-2-6-2.5M15 21v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.3 4.3 0 0 0-.1-3.2s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6.2 0C6.6 2.8 5.6 3.1 5.6 3.1a4.3 4.3 0 0 0-.1 3.2A4.6 4.6 0 0 0 4.2 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>"#,
+            Icon::PullRequest => r#"<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="19" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 16.8V9a3 3 0 0 0-3-3h-4"/><path d="m13 3.5-2.5 2.5L13 8.5"/>"#,
+            Icon::Issue => r#"<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.5"/>"#,
+            Icon::Fetch => r#"<path d="M4 12a8 8 0 0 1 14-5.3L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-14 5.3L4 15"/><path d="M4 20v-5h5"/>"#,
+            Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
+            Icon::Minus => r#"<path d="M5 12h14"/>"#,
+            Icon::Pencil => r#"<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>"#,
+            Icon::Check => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
+            Icon::Commit => r#"<circle cx="12" cy="12" r="3.5"/><path d="M3 12h5.5M15.5 12H21"/>"#,
+            Icon::Filter => r#"<path d="M4 5h16l-6 7.5V19l-4 1.5v-8z"/>"#,
+            Icon::Clock => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>"#,
+            Icon::Settings => {
+                r#"<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>"#
+            }
+            Icon::Trash => r#"<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/>"#,
+            Icon::Sort => r#"<path d="M7 4v16"/><path d="m3 16 4 4 4-4"/><path d="M14 6h7M14 11h5M14 16h3"/>"#,
+        }
+    }
+
+    fn markup(self) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+            self.paths()
+        )
+    }
+}
+
+/// `icon` at `size` points, tinted by the surrounding text color.
+pub fn icon(icon: Icon, size: f32) -> Svg {
+    svg(ImageSrc::svg_markup(&icon.markup())).size(px(size)).flex_shrink_0()
+}
