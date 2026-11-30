@@ -39,36 +39,36 @@ fn diffs_of_the_work_tree_and_of_a_commit() -> Result<(), String> {
         ..EngineConfig::new(Root::of::<githago::App>())
     })
     .map_err(|e| e.to_string())?;
-    app.wait_for_within("Unstaged Files (1)", WAIT)?;
+    app.wait_for_within("unstaged files (1)", WAIT)?;
 
     // A work-tree file opens its diff over the history.
     app.press("label:a.txt")?;
-    app.wait_for_within("Unstaged changes", WAIT)?;
-    app.wait_for_gone("Loading…", WAIT)?;
-    assert!(!app.screen().shows("No changes"));
+    app.wait_for_within("unstaged changes", WAIT)?;
+    app.wait_for_gone("loading…", WAIT)?;
+    assert!(!app.screen().shows("no changes"));
 
     // Staging it from the diff follows the file to the index.
-    app.press("text:Stage File >> nth=0")?;
-    app.wait_for_within("Staged changes", WAIT)?;
-    app.wait_for_within("Staged Files (1)", WAIT)?;
+    app.press("text:stage file >> nth=0")?;
+    app.wait_for_within("staged changes", WAIT)?;
+    app.wait_for_within("staged files (1)", WAIT)?;
     assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]).trim(), "a.txt");
 
     // Escape goes back to the history.
     app.press_key("escape")?;
-    app.wait_for_gone("Staged changes", WAIT)?;
+    app.wait_for_gone("staged changes", WAIT)?;
 
     // A commit shows its details, and a file of it its diff.
     app.press("Add the letter file")?;
     app.wait_for_within("1 changed files", WAIT)?;
     app.wait_for("With a body.")?;
     app.press("label:a.txt")?;
-    app.wait_for_within("text:/^Commit [0-9a-f]{7}$/", WAIT)?;
-    app.wait_for_gone("Loading…", WAIT)?;
-    assert!(!app.screen().shows("No changes"));
+    app.wait_for_within("text:/^commit [0-9a-f]{7}$/", WAIT)?;
+    app.wait_for_gone("loading…", WAIT)?;
+    assert!(!app.screen().shows("no changes"));
 
     // Back to the work in progress.
-    app.press("label:Back to work in progress")?;
-    app.wait_for_within("Staged Files (1)", WAIT)?;
+    app.press("text:changes >> nth=0")?;
+    app.wait_for_within("staged files (1)", WAIT)?;
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

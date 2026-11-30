@@ -82,7 +82,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
         let id = id.clone();
         move || {
             let id = id.clone();
-            ask(store, format!("New branch at {}", short(&id)), "Create Branch", vec![field("Branch name")], move |v| {
+            ask(store, format!("New branch at {}", short(&id)), "Create Branch", vec![field("branch name")], move |v| {
                 store.act(id.clone(), CommitAction::CreateBranch(v[0].clone()));
             });
         }
@@ -133,8 +133,8 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
                     .unwrap_or(summary);
                 let (subject, body) = crate::git::split_message(&message);
                 let fields = vec![
-                    PromptField { placeholder: "Commit summary", initial: subject, multiline: false },
-                    PromptField { placeholder: "Description", initial: body, multiline: true },
+                    PromptField { placeholder: "commit summary", initial: subject, multiline: false },
+                    PromptField { placeholder: "description", initial: body, multiline: true },
                 ];
                 ask(store, format!("Edit message of {}", short(&id)), "Save", fields, move |v| {
                     store.act(id.clone(), CommitAction::Reword(crate::git::message(&v[0], &v[1])));
@@ -192,14 +192,14 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
         let id = id.clone();
         move || {
             let id = id.clone();
-            ask(store, format!("New tag at {}", short(&id)), "Create Tag", vec![field("Tag name")], move |v| {
+            ask(store, format!("New tag at {}", short(&id)), "Create Tag", vec![field("tag name")], move |v| {
                 store.act(id.clone(), CommitAction::CreateTag(v[0].clone()));
             });
         }
     }));
     menu.push(MenuItem::new("Create annotated tag here…").on_select(move || {
         let id = id.clone();
-        let fields = vec![field("Tag name"), PromptField { placeholder: "Message", initial: String::new(), multiline: true }];
+        let fields = vec![field("tag name"), PromptField { placeholder: "message", initial: String::new(), multiline: true }];
         ask(store, format!("New annotated tag at {}", short(&id)), "Create Tag", fields, move |v| {
             store.act(id.clone(), CommitAction::CreateAnnotatedTag { name: v[0].clone(), message: v[1].clone() });
         });

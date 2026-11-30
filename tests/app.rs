@@ -37,38 +37,38 @@ fn stage_unstage_commit_and_amend() -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
 
-    app.wait_for_within("Unstaged Files (2)", WAIT)?;
+    app.wait_for_within("unstaged files (2)", WAIT)?;
 
     // Everything, both ways.
-    app.press("Stage All Changes")?;
-    app.wait_for_within("Staged Files (2)", WAIT)?;
-    app.press("Unstage All")?;
-    app.wait_for_within("Unstaged Files (2)", WAIT)?;
+    app.press("stage all changes")?;
+    app.wait_for_within("staged files (2)", WAIT)?;
+    app.press("unstage all")?;
+    app.wait_for_within("unstaged files (2)", WAIT)?;
 
     // One file.
-    app.press("text:Stage File >> nth=0")?;
-    app.wait_for_within("Staged Files (1)", WAIT)?;
-    app.wait_for("Unstaged Files (1)")?;
+    app.press("text:stage file >> nth=0")?;
+    app.wait_for_within("staged files (1)", WAIT)?;
+    app.wait_for("unstaged files (1)")?;
 
     // Commit it.
-    assert!(!app.screen().enabled("Commit changes to 1 file")?, "no summary yet");
-    app.type_text("text:Commit summary", "First commit")?;
-    app.press("Commit changes to 1 file")?;
-    app.wait_for_within("Staged Files (0)", WAIT)?;
+    assert!(!app.screen().enabled("commit changes to 1 file")?, "no summary yet");
+    app.type_text("text:commit summary", "First commit")?;
+    app.press("commit changes to 1 file")?;
+    app.wait_for_within("staged files (0)", WAIT)?;
     app.wait_for_within("First commit", WAIT)?;
     assert_eq!(git(&dir, &["log", "--format=%s"]).trim(), "First commit");
 
     // Amend it with the other file: the composer takes the last message.
-    app.press("Stage All Changes")?;
-    app.wait_for_within("Staged Files (1)", WAIT)?;
-    app.press("label:Amend previous commit")?;
-    app.wait_for_within("Amend Previous Commit", WAIT)?;
+    app.press("stage all changes")?;
+    app.wait_for_within("staged files (1)", WAIT)?;
+    app.press("text:amend previous commit")?;
+    app.wait_for_within("amend commit", WAIT)?;
     app.wait_for_within("text:First commit >> nth=1", WAIT)?;
     app.clear("text:First commit >> nth=1")?;
-    app.type_text("text:Commit summary", "First commit, amended")?;
-    app.press("Amend Previous Commit")?;
+    app.type_text("text:commit summary", "First commit, amended")?;
+    app.press("amend commit")?;
     app.wait_for_within("First commit, amended", WAIT)?;
-    app.wait_for_within("Unstaged Files (0)", WAIT)?;
+    app.wait_for_within("unstaged files (0)", WAIT)?;
     assert_eq!(git(&dir, &["log", "--format=%s"]).trim(), "First commit, amended");
     assert_eq!(git(&dir, &["show", "--name-only", "--format="]).split_whitespace().count(), 2);
 

@@ -76,21 +76,21 @@ fn context_menu_actions() -> Result<(), String> {
     // A branch, through the name dialog.
     open_menu(&mut app, "text:Commit three >> nth=0")?;
     app.choose_menu_item("Create branch here…")?;
-    app.wait_for_within("Create Branch", WAIT)?;
-    app.type_text("text:Branch name", "feature")?;
-    app.press("Create Branch")?;
-    app.wait_for_gone("Create Branch", WAIT)?;
+    app.wait_for_within("create branch", WAIT)?;
+    app.type_text("text:branch name", "feature")?;
+    app.press("create branch")?;
+    app.wait_for_gone("create branch", WAIT)?;
     app.wait_until("the branch", WAIT, |_| git(&dir, &["branch", "--list", "feature"]).contains("feature"))?;
     assert_eq!(git(&dir, &["rev-parse", "feature"]).trim(), head);
 
     // A new message for an older commit: the dialog starts with the old one.
     open_menu(&mut app, "text:Commit two >> nth=0")?;
     app.choose_menu_item("Edit commit message…")?;
-    app.wait_for_within("Save", WAIT)?;
+    app.wait_for_within("save", WAIT)?;
     assert_eq!(app.screen().input_text("id:prompt-field-0")?.as_deref(), Some("Commit two"));
     app.clear("id:prompt-field-0")?;
     app.type_text("id:prompt-field-0", "Commit TWO")?;
-    app.press("Save")?;
+    app.press("save")?;
     app.wait_for_within("Commit TWO", WAIT)?;
     assert_eq!(subjects(&dir), ["Commit three", "Commit TWO", "Commit one"]);
 
@@ -107,7 +107,7 @@ fn context_menu_actions() -> Result<(), String> {
     open_menu(&mut app, "text:Commit TWO >> nth=0")?;
     app.choose_menu_item("Reset main to this commit > Soft – keep all changes")?;
     app.wait_until("the reset", WAIT, |_| subjects(&dir) == ["Commit TWO"])?;
-    app.wait_for_within("Staged Files (2)", WAIT)?;
+    app.wait_for_within("staged files (2)", WAIT)?;
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

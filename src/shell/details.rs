@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 use crate::git::{Change, Commit, DiffSource, FileChange};
 use crate::shell::history::format_date;
 use crate::store::{Load, Store, store};
-use crate::ui::controls::{avatar, icon_button, text_button};
+use crate::ui::controls::{avatar, text_button};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme as t;
 
@@ -72,7 +72,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
         _ => Vec::new(),
     });
     let state = move || match store.detail.get() {
-        Load::Loading => Some(SharedString::from("Loading…")),
+        Load::Loading => Some(SharedString::from("loading…")),
         Load::Failed(e) => Some(e),
         Load::Ready(_) => None,
     };
@@ -155,31 +155,15 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
     )
 }
 
-pub fn details() -> impl IntoElement {
+pub fn details() -> AnyElement {
     let store = store();
     let commit = computed(move || store.selected.get().and_then(|i| store.commit_at(i)));
     view()
-        .w(px(t::CHANGES_W))
         .flex_1()
-        .bg(move || theme().background)
-        .border_l_1()
-        .border_color(move || theme().border)
-        .child(
-            view()
-                .h(px(30.0))
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(icon_button(Icon::Close, "Back to work in progress", move || store.select(None)))
-                .child(text("Commit").text_sm().font_weight(FontWeight::MEDIUM)),
-        )
         // The body is made again for each commit: its texts are the commit's.
         .child(dynamic(move || match commit.get() {
             Some(c) => untracked(|| body(store, c)).into_element(),
             None => view().into_element(),
         }))
+        .into_element()
 }

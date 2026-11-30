@@ -59,7 +59,7 @@ pub fn sidebar() -> impl IntoElement {
                 .child(
                     text(move || {
                         let n = store.snapshot.with(|s| s.local.len() + s.remote.len());
-                        format!("Viewing {n}")
+                        format!("viewing {n}")
                     })
                     .text_sm()
                     .text_color(move || theme().muted_foreground),
@@ -67,7 +67,7 @@ pub fn sidebar() -> impl IntoElement {
                 .child(
                     view()
                         .relative()
-                        .child(field("Filter (⌘⌥F)", store.filter).pr(px(26.0)))
+                        .child(field("filter (⌘⌥F)", store.filter).pr(px(26.0)))
                         .child(
                             view()
                                 .absolute()

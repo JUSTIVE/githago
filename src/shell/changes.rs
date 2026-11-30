@@ -1,13 +1,13 @@
 //! The right pane: the work in progress, split into unstaged and staged
 //! files, and the commit composer under them.
 
-use nsh_base::{button, input, theme};
+use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use crate::git::{DiffSource, FileChange};
 use crate::shell::details::file_label;
 use crate::store::{FileView, Store, store};
-use crate::ui::controls::{icon_button, segment, text_button};
+use crate::ui::controls::{SMALL, icon_button, metro_input, segment, text_button};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme as t;
 
@@ -69,8 +69,8 @@ fn file_row(store: Store, side: Side, file: FileChange) -> impl IntoElement {
 /// A collapsible list of files with a title, a count and an action on all.
 fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Signal<bool>) -> impl IntoElement {
     let (title, action) = match side {
-        Side::Unstaged => ("Unstaged Files", "Stage All Changes"),
-        Side::Staged => ("Staged Files", "Unstage All"),
+        Side::Unstaged => ("unstaged files", "Stage All Changes"),
+        Side::Staged => ("staged files", "Unstage All"),
     };
     view()
         .child(
@@ -112,114 +112,52 @@ fn composer(store: Store) -> impl IntoElement {
     let left = move || SUMMARY_MAX as i64 - store.summary.with(|s| s.chars().count() as i64);
     view()
         .flex_shrink_0()
-        .border_t_1()
-        .border_color(move || theme().border)
-        .p_3()
+        .px_3()
+        .pt_2()
+        .pb_3()
         .gap_2()
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .px_2()
-                        .h(px(28.0))
-                        .border_b(px(2.0))
-                        .border_color(move || theme().primary)
-                        .child(icon(Icon::Commit, 15.0))
-                        .child(text("Commit").text_sm().font_weight(FontWeight::MEDIUM)),
-                )
-                .child(icon_button(Icon::Stash, "Stash changes", || {}))
-                .child(icon_button(Icon::Cloud, "Share patch", || {})),
-        )
-        .child(
-            button()
-                .on_press(move || store.toggle_amend())
-                .role(AccessibilityRole::Checkbox)
-                .accessibility_label("Amend previous commit")
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    view()
-                        .size(px(14.0))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(move || theme().input)
-                        .style_with(move |s| if store.amend.get() { s.bg(move || theme().primary) } else { s })
-                        .child(
-                            icon(Icon::Check, 11.0)
-                                .text_color(move || theme().primary_foreground)
-                                .style_when(move || !store.amend.get(), |s| s.hidden()),
-                        ),
-                )
-                .child(text("Amend previous commit").text_sm()),
+            nsh_metro::check_box(move || store.amend.get())
+                .label("amend previous commit")
+                .on_change(move |_| store.toggle_amend()),
         )
         .child(
             view()
-                .rounded(move || theme().radius)
-                .border_1()
-                .border_color(move || theme().input)
-                .focus_within(|s| s.border_color(move || theme().ring))
+                .relative()
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .pr_2()
-                        .child(
-                            input()
-                                .value(move || store.summary.get())
-                                .on_change(move |text: &str| store.summary.set(text.to_owned()))
-                                .placeholder("Commit summary")
-                                .on_submit(move |_: &str| store.commit())
-                                .placeholder_color(|| color(theme().muted_foreground))
-                                .flex_1()
-                                .h(px(34.0))
-                                .px_3()
-                                .text_size(px(15.0)),
-                        )
-                        .child(
-                            text(move || left().to_string())
-                                .text_sm()
-                                .tabular_nums()
-                                .text_color(move || if left() < 0 { theme().destructive } else { theme().muted_foreground }),
-                        ),
+                    metro_input("commit summary")
+                        .value(move || store.summary.get())
+                        .on_change(move |text: &str| store.summary.set(text.to_owned()))
+                        .on_submit(move |_: &str| store.commit())
+                        .h(px(34.0))
+                        .pr(px(36.0))
+                        .text_size(px(15.0)),
                 )
                 .child(
-                    input()
-                        .value(move || store.description.get())
-                        .on_change(move |text: &str| store.description.set(text.to_owned()))
-                        .placeholder("Description")
-                        .placeholder_color(|| color(theme().muted_foreground))
-                        .multiline(true)
-                        .h(px(110.0))
-                        .px_3()
-                        .py_1()
-                        .text_sm(),
+                    text(move || left().to_string())
+                        .absolute()
+                        .right(px(8.0))
+                        .top(px(9.0))
+                        .text_size(px(SMALL))
+                        .tabular_nums()
+                        .text_color(move || if left() < 0 { theme().destructive } else { color(t::field_ink()).opacity(0.5).into() }),
                 ),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .text_color(move || theme().muted_foreground)
-                .child(icon(Icon::ChevronRight, 12.0))
-                .child(text("Commit options").text_sm()),
+            metro_input("description")
+                .value(move || store.description.get())
+                .on_change(move |text: &str| store.description.set(text.to_owned()))
+                .multiline(true)
+                .h(px(96.0))
+                .py_1(),
         )
         .child(
             text_button(
                 move || {
                     let staged = store.snapshot.with(|s| s.staged.len());
                     SharedString::from(match (store.busy.get(), store.amend.get(), staged) {
-                        (true, _, _) => "Working…".to_owned(),
-                        (_, true, _) => "Amend Previous Commit".to_owned(),
+                        (true, _, _) => "working…".to_owned(),
+                        (_, true, _) => "Amend Commit".to_owned(),
                         (_, _, 0) => "Stage changes to commit".to_owned(),
                         (_, _, 1) => "Commit changes to 1 file".to_owned(),
                         (_, _, n) => format!("Commit changes to {n} files"),
@@ -228,12 +166,12 @@ fn composer(store: Store) -> impl IntoElement {
                 true,
                 move || store.commit(),
             )
-            .h(px(34.0))
+            .h(px(36.0))
             .disabled(move || !store.can_commit()),
         )
 }
 
-pub fn changes() -> impl IntoElement {
+pub fn changes() -> AnyElement {
     let store = store();
     on_key("mod+enter", move |_| store.commit());
     let unstaged = computed(move || store.snapshot.with(|s| s.unstaged.clone()));
@@ -241,12 +179,7 @@ pub fn changes() -> impl IntoElement {
     let unstaged_open = signal(true);
     let staged_open = signal(true);
     view()
-        .w(px(t::CHANGES_W))
         .flex_1()
-        .flex_shrink_0()
-        .bg(move || theme().background)
-        .border_l_1()
-        .border_color(move || theme().border)
         .child(
             view()
                 .h(px(30.0))
@@ -288,10 +221,10 @@ pub fn changes() -> impl IntoElement {
                         .flex_row()
                         .justify_center()
                         .gap_1()
-                        .child(segment(Icon::List, "Path", move || store.file_view.get() == FileView::Path, move || {
+                        .child(segment("Path", move || store.file_view.get() == FileView::Path, move || {
                             store.file_view.set(FileView::Path);
                         }))
-                        .child(segment(Icon::Tree, "Tree", move || store.file_view.get() == FileView::Tree, move || {
+                        .child(segment("Tree", move || store.file_view.get() == FileView::Tree, move || {
                             store.file_view.set(FileView::Tree);
                         })),
                 )
@@ -307,4 +240,5 @@ pub fn changes() -> impl IntoElement {
             ),
         )
         .child(composer(store))
+        .into_element()
 }

@@ -12,11 +12,11 @@ use crate::ui::icons::Icon;
 /// Where the open diff comes from, in a few words.
 fn origin(source: &DiffSource) -> String {
     match source {
-        DiffSource::Unstaged(_) => "Unstaged changes".to_owned(),
-        DiffSource::Staged(_) => "Staged changes".to_owned(),
-        DiffSource::Untracked(_) => "New file".to_owned(),
-        DiffSource::Commit { id, .. } => format!("Commit {}", &id[..id.len().min(7)]),
-        DiffSource::AgainstWorkTree(id) => format!("Commit {} vs working directory", &id[..id.len().min(7)]),
+        DiffSource::Unstaged(_) => "unstaged changes".to_owned(),
+        DiffSource::Staged(_) => "staged changes".to_owned(),
+        DiffSource::Untracked(_) => "new file".to_owned(),
+        DiffSource::Commit { id, .. } => format!("commit {}", &id[..id.len().min(7)]),
+        DiffSource::AgainstWorkTree(id) => format!("commit {} against the working directory", &id[..id.len().min(7)]),
     }
 }
 
@@ -51,7 +51,7 @@ fn file_action(store: Store) -> impl IntoElement {
 
 fn header(store: Store) -> impl IntoElement {
     let title = move || {
-        store.diff.with(|d| d.as_ref().map(|d| d.path().unwrap_or("All changes").to_owned()).unwrap_or_default())
+        store.diff.with(|d| d.as_ref().map(|d| d.path().unwrap_or("all changes").to_owned()).unwrap_or_default())
     };
     view()
         .h(px(36.0))
@@ -71,10 +71,10 @@ fn header(store: Store) -> impl IntoElement {
                 .text_color(move || theme().muted_foreground),
         )
         .child(view().flex_1())
-        .child(segment(Icon::List, "Unified", move || store.diff_layout.get() == DiffLayout::Unified, move || {
+        .child(segment("Unified", move || store.diff_layout.get() == DiffLayout::Unified, move || {
             store.diff_layout.set(DiffLayout::Unified);
         }))
-        .child(segment(Icon::Tree, "Split", move || store.diff_layout.get() == DiffLayout::Split, move || {
+        .child(segment("Split", move || store.diff_layout.get() == DiffLayout::Split, move || {
             store.diff_layout.set(DiffLayout::Split);
         }))
         .child(file_action(store))
@@ -83,9 +83,9 @@ fn header(store: Store) -> impl IntoElement {
 /// A line in the middle of the pane, for a diff that has nothing to draw.
 fn notice(store: Store) -> impl IntoElement {
     let message = move || match store.patch.get() {
-        Load::Loading => Some(SharedString::from("Loading…")),
+        Load::Loading => Some(SharedString::from("loading…")),
         Load::Failed(e) => Some(e),
-        Load::Ready(p) if p.trim().is_empty() => Some("No changes".into()),
+        Load::Ready(p) if p.trim().is_empty() => Some("no changes".into()),
         Load::Ready(_) => None,
     };
     view()

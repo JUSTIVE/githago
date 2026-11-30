@@ -12,7 +12,7 @@ use crate::ui::icons::{Icon, icon};
 /// Why a group is empty, or `None` once its list is in.
 fn notice(store: Store) -> impl Fn() -> Option<SharedString> + Copy {
     move || match store.hub.get() {
-        Load::Loading => Some("Asking GitHub…".into()),
+        Load::Loading => Some("asking github…".into()),
         Load::Failed(e) => Some(e),
         Load::Ready(hub) => hub.unavailable.map(SharedString::from),
     }
@@ -78,7 +78,7 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
                     .h(px(26.0))
                     .style_when(move || unavailable().is_some(), |s| s.hidden())
                     .child(
-                        text("Create pull request")
+                        text("create pull request")
                             .flex_1()
                             .text_sm()
                             .text_color(move || theme().primary)
@@ -92,7 +92,7 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
                 |p: &PullRequest| p.number,
                 move |p, _| {
                     let p = p.get_untracked();
-                    let meta = format!("{}{} · {}", if p.is_draft { "Draft · " } else { "" }, p.head_ref_name, p.author.login);
+                    let meta = format!("{}{} · {}", if p.is_draft { "draft · " } else { "" }, p.head_ref_name, p.author.login);
                     let number = p.number;
                     item_row(Icon::PullRequest, p.number, p.title, meta, p.url).child(
                         icon_button(Icon::Branch, "Check out", move || store.checkout_pull_request(number))

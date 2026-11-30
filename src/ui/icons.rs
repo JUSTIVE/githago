@@ -22,8 +22,6 @@ pub enum Icon {
     Folder,
     Worktree,
     Archive,
-    List,
-    Tree,
     Plus,
     Minus,
     Pencil,
@@ -68,8 +66,6 @@ impl Icon {
                 r#"<path d="M12 21v-9"/><path d="M12 12 7 7"/><path d="m12 14 5-5"/><circle cx="12" cy="5" r="2.2"/>"#
             }
             Icon::Archive => r#"<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9"/><path d="M10 13h4"/>"#,
-            Icon::List => r#"<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h1M4 12h1M4 18h1"/>"#,
-            Icon::Tree => r#"<path d="M4 4h6v5H4z"/><path d="M7 9v9h5"/><path d="M7 13h5"/><path d="M14 11h6v4h-6zM14 16h6v4h-6z"/>"#,
             Icon::Close => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
             Icon::Back => r#"<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>"#,
             Icon::Github => r#"<path d="M9 19c-4 1.3-4-2-6-2.5M15 21v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.3 4.3 0 0 0-.1-3.2s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6.2 0C6.6 2.8 5.6 3.1 5.6 3.1a4.3 4.3 0 0 0-.1 3.2A4.6 4.6 0 0 0 4.2 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>"#,
@@ -93,7 +89,7 @@ impl Icon {
 
     fn markup(self) -> String {
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter">{}</svg>"#,
             self.paths()
         )
     }

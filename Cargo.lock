@@ -832,6 +832,7 @@ dependencies = [
  "nsh-base",
  "nsh-core",
  "nsh-engine",
+ "nsh-metro",
  "nsh-platform-macos",
  "nsh-testing",
  "serde",
@@ -1552,6 +1553,14 @@ dependencies = [
  "syn 2.0.119",
  "ttf-parser",
  "wuff",
+]
+
+[[package]]
+name = "nsh-metro"
+version = "0.1.0"
+source = "git+https://github.com/JUSTIVE/nsh-metro?rev=92ceff8#92ceff89c5be2da46242b9a80b192803d5d3960f"
+dependencies = [
+ "nsh-core",
 ]
 
 [[package]]

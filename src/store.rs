@@ -86,6 +86,8 @@ pub struct Store {
     pub hub: Signal<Load<Hub>>,
     /// The open text dialog.
     pub prompt: Signal<Option<Prompt>>,
+    /// The settings flyout (theme and accent) is open.
+    pub settings_open: Signal<bool>,
     /// The composer holds the message amending put there.
     amend_loaded: Stored<bool>,
     /// The app's root, which the store's tasks belong to: an action
@@ -122,6 +124,7 @@ impl Store {
             remote: signal(None),
             hub: signal(Load::Loading),
             prompt: signal_with(None, SignalEquals::Never),
+            settings_open: signal(false),
             amend_loaded: stored(false),
             owner: stored(Owner::current()),
         };
