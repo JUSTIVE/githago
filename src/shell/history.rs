@@ -11,12 +11,12 @@ use crate::ui::controls::{avatar, column_label, icon_button};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme as t;
 
-const REFS_W: f32 = 170.0;
+const REFS_W: f32 = 128.0;
 const AUTHOR_W: f32 = 36.0;
 const DATE_W: f32 = 96.0;
 const ID_W: f32 = 76.0;
 /// Lanes a row can draw; wider graphs fold into the last.
-const DRAWN_LANES: usize = 10;
+const DRAWN_LANES: usize = 8;
 
 fn graph_w(store: Store) -> impl Fn() -> Points + Copy {
     move || px((store.lanes.get() as f32 * t::LANE_W + 8.0).max(64.0))
@@ -111,8 +111,7 @@ fn wip_row(store: Store) -> impl IntoElement {
                         .px_2()
                         .justify_center()
                         .rounded(move || theme().radius)
-                        .border_1()
-                        .border_color(move || theme().input)
+                        .bg(move || theme().secondary)
                         .child(text("// WIP").text_sm().text_color(move || theme().muted_foreground)),
                 )
                 .child(
@@ -209,9 +208,10 @@ fn refs_cell(commit: Memo<Option<Commit>>) -> impl IntoElement {
             .max_w(px(REFS_W - 12.0))
             .rounded(move || theme().radius)
             .bg(t::ref_chip)
+            .text_color(t::ref_chip_ink)
             .style_when(move || names().is_empty(), |s| s.hidden())
             .child(icon(Icon::Check, 12.0).style_when(move || !is_head(), |s| s.hidden()))
-            .child(text(move || names().first().cloned().unwrap_or_default()).text_sm().truncate().min_w(px(0.0)))
+            .child(text(move || names().first().cloned().unwrap_or_default()).text_sm().font_weight(FontWeight::MEDIUM).truncate().min_w(px(0.0)))
             .child(
                 text(move || {
                     let n = names().len();

@@ -29,14 +29,15 @@ pub fn modified() -> AdaptiveColor {
 pub fn deleted() -> AdaptiveColor {
     token("deleted")
 }
-pub fn success() -> AdaptiveColor {
-    token("success")
-}
-pub fn success_soft() -> AdaptiveColor {
-    token("success-soft")
-}
 pub fn ref_chip() -> AdaptiveColor {
     token("ref-chip")
+}
+pub fn ref_chip_ink() -> AdaptiveColor {
+    token("ref-chip-ink")
+}
+/// The repository tabs' strip, a step below the sidebar.
+pub fn rail() -> AdaptiveColor {
+    token("rail")
 }
 pub fn selection() -> AdaptiveColor {
     theme().selection()
@@ -51,12 +52,12 @@ pub fn lane(i: usize) -> AdaptiveColor {
 /// The height of a history row.
 pub const ROW_H: f32 = 28.0;
 /// The width of one graph lane.
-pub const LANE_W: f32 = 16.0;
+pub const LANE_W: f32 = 14.0;
+/// The repository tabs' width.
+pub const RAIL_W: f32 = 184.0;
 /// The sidebar's width.
-pub const SIDEBAR_W: f32 = 260.0;
+pub const SIDEBAR_W: f32 = 236.0;
 /// The changes panel's width.
-pub const CHANGES_W: f32 = 380.0;
-/// The toolbar's height.
+pub const CHANGES_W: f32 = 360.0;
+/// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
-/// The tab strip's height (the window's title bar).
-pub const TABS_H: f32 = 38.0;

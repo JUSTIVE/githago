@@ -53,7 +53,6 @@ fn card(store: Store, prompt: Prompt) -> impl IntoElement {
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
-        .shadow_lg()
         .role(AccessibilityRole::Dialog)
         .label(prompt.title.clone())
         // A press on the card is not a press on the backdrop.

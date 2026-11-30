@@ -52,10 +52,10 @@ pub fn sidebar() -> impl IntoElement {
         .border_color(move || theme().border)
         .child(
             view()
-                .p_2()
+                .px_3()
+                .pt_3()
+                .pb_2()
                 .gap_2()
-                .border_b_1()
-                .border_color(move || theme().border)
                 .child(
                     text(move || {
                         let n = store.snapshot.with(|s| s.local.len() + s.remote.len());

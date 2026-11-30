@@ -6,6 +6,7 @@ pub mod github;
 pub mod graph;
 mod shell;
 mod store;
+mod workspace;
 mod ui;
 
 use std::path::PathBuf;
@@ -18,32 +19,49 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-/// The repository the next window opens, set by [`open_repository`].
-static REPOSITORY: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+/// The repositories the next window opens, set by [`open_repository`].
+static REPOSITORIES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// Makes the app open the repository at (or containing) `dir`, in place of
-/// the first argument or the working directory. Call before it starts.
+/// Makes the app open the repository at `dir` as a tab, in place of the
+/// remembered tabs, the first argument and the working directory, and
+/// without saving the tabs. Each call adds a tab; the first is shown.
+/// Call before the app starts (tests do).
 pub fn open_repository(dir: impl Into<PathBuf>) {
-    *REPOSITORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir.into());
+    REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(dir.into());
 }
 
-/// The repository to open: [`open_repository`]'s, else the first argument,
-/// else the working directory.
-fn repository_dir() -> PathBuf {
-    REPOSITORY
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .or_else(|| std::env::args_os().nth(1).map(PathBuf::from))
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+/// The top of the work tree `dir` is in, or `None` outside one.
+fn toplevel(dir: &std::path::Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--show-toplevel"]).output().ok()?;
+    out.status.success().then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
+/// The tabs to open: [`open_repository`]'s (not saved), else the saved
+/// ones with the first argument's repository (or, with no tabs at all, the
+/// working directory's) added and shown.
+fn initial_workspace() -> workspace::Workspace {
+    let given = std::mem::take(&mut *REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    if !given.is_empty() {
+        return workspace::Workspace::new(workspace::Saved { repos: given, active: Some(0) }, None);
+    }
+    let file = workspace::default_file();
+    let mut saved = file.as_deref().map(workspace::Saved::read).unwrap_or_default();
+    let arg = std::env::args_os().nth(1).map(PathBuf::from);
+    let start = arg.or_else(|| saved.repos.is_empty().then(|| std::env::current_dir().unwrap_or_default()));
+    if let Some(dir) = start.as_deref().and_then(toplevel) {
+        saved = saved.with(dir);
+    }
+    saved.repos.retain(|r| r.exists());
+    let workspace = workspace::Workspace::new(saved.clone(), file.clone());
+    if let Some(file) = file {
+        saved.write(&file);
+    }
+    workspace
 }
 
 #[component]
 pub fn App() -> impl IntoElement {
     ui::theme::install();
-    let store = store::Store::new(repository_dir());
-    provide_context(store);
-    store.refresh();
-    store.refresh_hub();
+    provide_context(initial_workspace());
     shell::window()
 }

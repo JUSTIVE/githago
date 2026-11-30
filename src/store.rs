@@ -99,7 +99,7 @@ impl Store {
         let rows = computed(move || {
             snapshot.with(|s| graph::layout(s.commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice()))))
         });
-        let lanes = computed(move || rows.with(|r| graph::width(r)).clamp(1, 10));
+        let lanes = computed(move || rows.with(|r| graph::width(r)).clamp(1, 8));
         let this = Self {
             dir: stored(dir),
             snapshot,

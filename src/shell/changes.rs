@@ -149,9 +149,8 @@ fn composer(store: Store) -> impl IntoElement {
                         .size(px(14.0))
                         .items_center()
                         .justify_center()
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(move || theme().input)
+                        .rounded(px(4.0))
+                        .bg(move || theme().input)
                         .style_with(move |s| if store.amend.get() { s.bg(move || theme().primary) } else { s })
                         .child(
                             icon(Icon::Check, 11.0)
@@ -164,9 +163,10 @@ fn composer(store: Store) -> impl IntoElement {
         .child(
             view()
                 .rounded(move || theme().radius)
+                .bg(move || theme().secondary)
                 .border_1()
-                .border_color(move || theme().input)
-                .focus_within(|s| s.border_color(move || theme().ring))
+                .border_color(move || theme().secondary)
+                .focus_within(|s| s.border_color(move || theme().ring).bg(move || theme().background))
                 .child(
                     view()
                         .flex_row()
@@ -269,9 +269,9 @@ pub fn changes() -> impl IntoElement {
                         .child(
                             view()
                                 .px_1p5()
-                                .rounded(px(3.0))
+                                .rounded(px(4.0))
                                 .bg(t::ref_chip)
-                                .child(text(move || store.head_name()).text_sm()),
+                                .child(text(move || store.head_name()).text_sm().font_weight(FontWeight::MEDIUM).text_color(t::ref_chip_ink)),
                         ),
                 ),
         )
