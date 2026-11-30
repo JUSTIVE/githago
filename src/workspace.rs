@@ -137,6 +137,11 @@ impl Workspace {
     pub fn close(&self, id: u64) {
         let ids = self.repos.with_untracked(|r| r.iter().map(|r| r.id).collect::<Vec<_>>());
         let Some(at) = ids.iter().position(|i| *i == id) else { return };
+        if let Some(repo) = self.get(id) {
+            // A background fetch running for it is stopped and drops
+            // its result.
+            repo.store.mark_closed();
+        }
         self.repos.update(|r| {
             r.remove(at);
         });

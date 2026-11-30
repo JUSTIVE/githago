@@ -6,7 +6,8 @@
 use nsh_base::{button, theme};
 use nsh_core::{element::desktop::title_bar, prelude::*};
 
-use crate::ui::controls::{focus_ring, icon_button, monogram};
+use crate::prefs::{Prefs, prefs};
+use crate::ui::controls::{focus_ring, icon_button, monogram, rail_item};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
 use crate::store::Store;
@@ -16,13 +17,18 @@ use crate::workspace::{Repo, Workspace, workspace};
 const TAB_H: f32 = 44.0;
 const TAB_GAP: f32 = 2.0;
 
-fn tab(ws: Workspace, id: u64, store: Store) -> impl IntoElement {
+fn tab(ws: Workspace, prefs: Prefs, id: u64, store: Store) -> impl IntoElement {
     let name = store.dir.with(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    let active = move || ws.active.get() == Some(id);
+    // While Settings is shown no tab is selected.
+    let active = move || ws.active.get() == Some(id) && !prefs.shown.get();
     let changed = move || store.change_count() > 0;
     let label = name.clone();
     button()
-        .on_press(move || ws.show(id))
+        .on_press(move || {
+            // A press on a tab leaves Settings for it, the active one too.
+            prefs.leave();
+            ws.show(id);
+        })
         .role(AccessibilityRole::Tab)
         .accessibility_label(move || Some(SharedString::from(if changed() { format!("{label}, has changes") } else { label.clone() })))
         .selected(active)
@@ -85,8 +91,9 @@ fn tab(ws: Workspace, id: u64, store: Store) -> impl IntoElement {
 }
 
 /// The shown tab's fill: one view behind the tabs, sliding to the tab
-/// shown (instant under reduced motion).
-fn selection(ws: Workspace) -> impl IntoElement {
+/// shown (instant under reduced motion). It fades out while Settings is
+/// shown, whose rail row takes the selection.
+fn selection(ws: Workspace, prefs: Prefs) -> impl IntoElement {
     let at = computed(move || {
         let active = ws.active.get()?;
         ws.repos.with(|r| r.iter().position(|r| r.id == active))
@@ -111,19 +118,24 @@ fn selection(ws: Workspace) -> impl IntoElement {
         .bg(t::rail_selection)
         .accessibility_elements_hidden(true)
         .bind_translate_y(&y)
+        .transition_opacity()
+        .duration(if reduce_motion() { 0.0 } else { motion::FAST })
+        .opacity(move || if prefs.shown.get() { 0.0_f32 } else { 1.0 })
         .style_when(move || at.get().is_none(), Styled::hidden)
 }
 
 pub fn rail() -> impl IntoElement {
     let ws = workspace();
-    // ⌘1 … ⌘9 show the tabs; ⌘O opens a repository; ⌘W closes the shown one.
-    for n in 1..=9_usize {
-        on_key(&format!("mod+{n}"), move |_| ws.show_nth(n - 1));
-    }
-    on_key("mod+o", move |_| ws.pick());
-    on_key("mod+w", move |_| {
-        if let Some(id) = ws.active.get_untracked() {
-            ws.close(id);
+    let prefs = prefs();
+    // ⌘1 … ⌘9, ⌘O and ⌘W are the menu bar's (shell::menu_bar).
+    // Settings closed by Escape, ⌘W or its Close: the keyboard comes back
+    // to its row (nsh cannot say what had it before).
+    let back = element_ref();
+    let seen = stored(untracked(|| prefs.closes.get()));
+    effect(move || {
+        let n = prefs.closes.get();
+        if seen.replace(n) != n {
+            back.focus();
         }
     });
     view()
@@ -138,39 +150,13 @@ pub fn rail() -> impl IntoElement {
                 view()
                     .relative()
                     .gap(px(TAB_GAP))
-                    .child(selection(ws))
+                    .child(selection(ws, prefs))
                     .child(each(ws.repos, |r: &Repo| r.id, move |r, _| {
                         let repo = r.get_untracked();
-                        tab(ws, repo.id, repo.store)
+                        tab(ws, prefs, repo.id, repo.store)
                     })),
             ),
         )
-        .child(
-            button()
-                .on_press(move || ws.pick())
-                .accessibility_label("Open repository")
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .h(px(36.0))
-                .mx_2()
-                .mb_3()
-                .px_2()
-                .rounded(radius::md())
-                .text_color(move || theme().muted_foreground)
-                .transition_colors()
-                .duration(motion::INSTANT)
-                .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
-                .focus_visible(focus_ring)
-                .child(
-                    view()
-                        .size(px(size::SM))
-                        .items_center()
-                        .justify_center()
-                        .rounded(radius::md())
-                        .bg(move || theme().secondary)
-                        .child(icon(Icon::Plus, size::GLYPH_SM)),
-                )
-                .child(Type::Body.apply(text("Open repository"))),
-        )
+        .child(rail_item(Icon::Plus, "Open repository", || false, move || ws.pick()))
+        .child(rail_item(Icon::Settings, "Settings", move || prefs.shown.get(), move || prefs.open()).element_ref(&back).mt(px(TAB_GAP)).mb_3())
 }

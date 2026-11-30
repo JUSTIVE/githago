@@ -27,7 +27,7 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 | A11 | Conflicts | list conflicted files, pick ours/theirs per hunk, mark resolved, continue or abort | 🟡 | Conflicted files parsed (UU/AA/DD) and listed; staging marks resolved. Gap: No ours/theirs, continue or abort UI; app actions abort instead. |
 | A12 | Stash | create (with message, include untracked), apply, pop, drop, show its diff | 🟡 | Stashes listed in the sidebar. Gap: Create, apply, pop, drop, show all missing (Stash/Pop buttons are no-ops). |
 | A13 | Tags | create (light and annotated), delete, push | 🟡 | Light and annotated tags from the context menu; tested. Gap: No tag delete or push. |
-| A14 | Remotes | add, remove, fetch, pull (ff / rebase / merge), push, force-with-lease with a confirm | 🟡 | Fetch (`--all --prune`), pull (`--ff-only`), push wired in the toolbar. Gap: No remote add/remove, pull with rebase or merge, or force-with-lease. |
+| A14 | Remotes | add, remove, fetch, pull (ff / rebase / merge), push, force-with-lease with a confirm | 🟡 | Fetch (`--all --prune`), push; pull fast-forward only, merge or rebase from Settings; nothing runs on a tab not yet read (tests/unread_repository.rs). Gap: No remote add/remove or force-with-lease. |
 | A15 | Undo | undo the last operation (reflog-based), as the toolbar promises | ✅ | `src/undo.rs`: `Store::run_recorded` reads HEAD before and after each op that moves it (commit, amend, reset, rewrites, cherry-pick, revert, checkout, pull); Undo/Redo (toolbar, ⌘Z / ⇧⌘Z outside text fields) move back with `reset --soft` / `--mixed` / `--keep` or a checkout, refusing when HEAD moved since or git would overwrite changes; the tooltip names the step. Unit tests on real repositories (commit, resets, drop, checkout), tests/menu.rs; specs/UndoRun.tla. |
 | A16 | History tools | file history, blame, search commits by message, author, sha and path | ❌ | History filter/date/id/columns icons and toolbar Search are no-ops. Gap: No file history, blame or commit search. |
 | A17 | Submodules, worktrees, LFS | shown and usable | 🟡 | Worktrees listed and created from a commit. Gap: Worktree rows do nothing; no submodules or LFS. |
@@ -97,8 +97,8 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 | G5 | Motion | state changes animate; reduced motion honoured | 🟡 | The tab fill slides, selection, diff open/close, dialog enter/exit, sections, error bar, the first read's wave and a new commit's drop-in; `reduce_motion()` checked (8 places); DiffReopen, PromptDismiss, PromptInert, CommitLanding modelled. Visual check on screenshots pending: the screen was locked during the run. |
 | G6 | Keyboard first | every action by keyboard; command palette (⌘K); shortcuts listed | ❌ | 5 shortcuts: ⌘1–9, ⌘O, ⌘↩, Escape (×2). Gap: No ⌘K palette, no arrow keys in history, no shortcut list; the "⌘⌥F" hint has no binding. |
 | G7 | Accessibility | VoiceOver names and roles, focus visible, contrast | 🟡 | History rows now carry a label (summary, author, date, refs); icon buttons labelled; focus rings; a leaving dialog is hidden from VoiceOver. Gap: no contrast check; focus does not return to the opener when a dialog closes. |
-| G8 | Native macOS | menu bar with real menus, ⌘, settings, window state restored, drag and drop | ❌ | No application menu; only window dragging; only tabs are saved. Gap: No menu bar, ⌘, settings, window frame restore or drag and drop. |
-| G9 | Settings | appearance, git, GitHub, repositories | ❌ | No settings view or store. Gap: Settings missing (queued). |
+| G8 | Native macOS | menu bar with real menus, ⌘, settings, window state restored, drag and drop | 🟡 | Menu bar githago / File / Edit / View / Repository / Window / Help (`src/commands.rs`, tests/menu.rs); ⌘, opens Settings; Undo/Redo go to a field being edited, else githago's Undo. Gap: Window frame not restored; no drag and drop. |
+| G9 | Settings | appearance, git, GitHub, repositories | 🟡 | Appearance (Light/Dark/System live, accent), Repositories (Reveal, Remove, reopen at launch), Git (pull strategy, auto-fetch through the busy gate, git version), GitHub (`gh auth status`); `settings.json` with a `.bak` (tests/settings.rs, settings_remove.rs, auto_fetch*.rs; specs AutoFetch*, SettingsSave). Gap: not yet checked on screen; motion and hover polish from the design review (focus return to the opener, switch hover, fade out on close). |
 | G10 | Localization | English and Korean | ❌ | Every string is an inline English literal. Gap: No localization layer, no Korean. |
 
 ## H. Product and engineering
@@ -128,7 +128,11 @@ re-checked here when it lands.
    `Store::run` and the selection (F3). Landed 2026-12-01 (8260373); open:
    Undo checks and moves HEAD in two git processes (specs `UndoGo`), and
    Discard copies then removes in two.
-3. **Settings page** (G9), with the application menu and ⌘, (part of G8).
+3. **Settings page** (G9), with the application menu and ⌘, (part of G8):
+   landed 2026-12-01. Fixed after the run: remote and other operations refused
+   until the repository is read (`git -C ""` would act on the working
+   directory), and the fetch status hint only on a failure. Open: the design
+   review's motion and hover minors, and a screen check.
 4. **Performance** (E1–E6, C3): load only the shown tab at launch; git work and
    workspace I/O off the engine thread; parallel or fewer git processes per
    refresh; virtualize long lists; progressive history past 2000 commits; measure

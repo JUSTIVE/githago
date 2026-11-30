@@ -6,13 +6,89 @@ use nsh_core::prelude::*;
 /// The theme file, installed by [`install`].
 const THEME: &str = include_str!("../../theme.json");
 
-/// Draws the app with its theme file. Call once, in the root, before
-/// building anything.
-pub fn install() {
-    match nsh_base::tokens_of(Some(THEME)) {
+/// Draws the app with its theme file, its accent roles taken from
+/// `accent`'s palette (Settings ▸ Appearance; docs/design/settings.md).
+/// Call once in the root, before building anything (Blue is the theme as
+/// written); calling it again while the app runs recolours it in place.
+pub fn install_accent(accent: Accent) {
+    match themed(accent).and_then(|json| nsh_base::tokens_of(Some(&json))) {
         Ok(tokens) => set_tokens(tokens),
         Err(error) => log::error!("theme.json: {error}"),
     }
+}
+
+/// The accents Settings offers. Each is a palette in `theme.json`
+/// (`accent-<key>`, `-foreground`, `-selection`, `-tint`, in light and
+/// dark) that drives the roles in [`ACCENT_ROLES`]. Blue is the theme's
+/// own `primary`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    #[default]
+    Blue,
+    Violet,
+    Pink,
+    Teal,
+    Graphite,
+}
+
+impl Accent {
+    /// In the order Settings shows them.
+    pub const ALL: [Accent; 5] = [Accent::Blue, Accent::Violet, Accent::Pink, Accent::Teal, Accent::Graphite];
+
+    /// What it is called: the swatch's accessible name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Accent::Blue => "Blue",
+            Accent::Violet => "Violet",
+            Accent::Pink => "Pink",
+            Accent::Teal => "Teal",
+            Accent::Graphite => "Graphite",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Accent::Blue => "blue",
+            Accent::Violet => "violet",
+            Accent::Pink => "pink",
+            Accent::Teal => "teal",
+            Accent::Graphite => "graphite",
+        }
+    }
+
+    /// Its colour, whatever accent is installed: a swatch's fill.
+    pub fn swatch(self) -> AdaptiveColor {
+        token(&format!("accent-{}", self.key()))
+    }
+
+    /// The colour of a check on its swatch.
+    pub fn swatch_foreground(self) -> AdaptiveColor {
+        token(&format!("accent-{}-foreground", self.key()))
+    }
+}
+
+/// The roles an accent drives, and the suffix of the palette key each
+/// takes: the principal action and the current-branch dot (`primary`),
+/// text on it, focus rings, the selection's fill, and the quiet tint.
+pub const ACCENT_ROLES: [(&str, &str); 5] =
+    [("primary", ""), ("primary-foreground", "-foreground"), ("ring", ""), ("selection", "-selection"), ("accent", "-tint")];
+
+/// The theme file with `accent`'s palette in its accent roles, in light
+/// and dark.
+fn themed(accent: Accent) -> Result<String, String> {
+    let mut theme: serde_json::Value = serde_json::from_str(THEME).map_err(|e| e.to_string())?;
+    for appearance in ["light", "dark"] {
+        let Some(vars) = theme.pointer_mut(&format!("/cssVars/{appearance}")).and_then(serde_json::Value::as_object_mut) else {
+            return Err(format!("no cssVars.{appearance}"));
+        };
+        for (role, suffix) in ACCENT_ROLES {
+            let key = format!("accent-{}{suffix}", accent.key());
+            let value = vars.get(&key).cloned().ok_or_else(|| format!("no {key} in {appearance}"))?;
+            vars.insert(role.to_owned(), value);
+        }
+    }
+    serde_json::to_string(&theme).map_err(|e| e.to_string())
 }
 
 /// A custom token, or `fallback` (which should look wrong) when missing.
@@ -322,6 +398,14 @@ pub mod motion {
         enter(FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, RISE)])
     }
 
+    /// [`rise`] that waits `delay` ms first: one step of a wave
+    /// (Settings' sections, `STAGGER` apart).
+    pub fn rise_after(delay: f32) -> MotionSpec {
+        MotionSpec::new(KeyframeTiming::new(FAST).easing(Easing::EaseOut).delay(delay))
+            .values(MotionChannel::Opacity, [0.0, 1.0])
+            .values(MotionChannel::TranslateY, [RISE, 0.0])
+    }
+
     /// A plain fade in: a sibling cross-fading in.
     pub fn fade() -> MotionSpec {
         enter(FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0)])
@@ -342,7 +426,28 @@ pub mod motion {
 #[cfg(test)]
 mod tests {
     use super::graph::{INSET, chips_at, pitch, width};
+    use super::{ACCENT_ROLES, Accent, THEME, themed};
     use crate::graph::Row;
+
+    #[test]
+    fn every_accent_has_its_palette_and_blue_is_the_theme_as_written() {
+        let plain: serde_json::Value = serde_json::from_str(THEME).unwrap();
+        for accent in Accent::ALL {
+            let json: serde_json::Value = serde_json::from_str(&themed(accent).unwrap()).unwrap();
+            for appearance in ["light", "dark"] {
+                for (role, suffix) in ACCENT_ROLES {
+                    let at = |v: &serde_json::Value, k: &str| v[&"cssVars"][appearance][k].as_str().map(str::to_owned);
+                    let want = at(&plain, &format!("accent-{}{suffix}", accent.name().to_lowercase()));
+                    assert!(want.is_some(), "{accent:?} {appearance} {role}");
+                    assert_eq!(at(&json, role), want, "{accent:?} {appearance} {role}");
+                    if accent == Accent::Blue {
+                        assert_eq!(at(&plain, role), want, "blue is today's {role} in {appearance}");
+                    }
+                }
+            }
+        }
+        assert!(nsh_base::tokens_of(Some(&themed(Accent::Teal).unwrap())).is_ok());
+    }
 
     #[test]
     fn the_graph_column_has_one_width_for_every_row() {

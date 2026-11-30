@@ -1,0 +1,144 @@
+//! The macOS menu bar (`commands::menu_bar`), set in an effect so its
+//! labels and enabled states follow the window. Each shortcut has one
+//! owner: the menu. Where no menu bar shows (headless runs), the same keys
+//! are bound in the window, with the same enabled states.
+
+use nsh_core::desktop::MenuRole;
+use nsh_core::element::desktop::{MenuItem, set_application_menu};
+use nsh_core::prelude::*;
+
+use crate::commands::{self, Command, Item, MenuState, Role};
+use crate::git::Remote;
+use crate::prefs::{Prefs, prefs};
+use crate::ui::controls::editing;
+use crate::workspace::{Workspace, workspace};
+
+/// What the menus follow, now (tracked).
+fn state(ws: Workspace, prefs: Prefs) -> MenuState {
+    let store = ws.current().map(|r| r.store);
+    let active = ws.active.get();
+    MenuState {
+        settings_shown: prefs.shown.get(),
+        repository: store.is_some(),
+        // Not read yet counts as busy: nothing may act on it (Store::run_then).
+        busy: store.is_some_and(|s| s.busy.get() || !s.loaded.get()),
+        dialog: store.is_some_and(|s| s.prompt.with(Option::is_some)),
+        editing: editing(),
+        undo: store.and_then(|s| s.undo_label()),
+        redo: store.and_then(|s| s.redo_label()),
+        tabs: ws.repos.with(|r| {
+            r.iter()
+                .map(|r| (r.store.dir.with(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), Some(r.id) == active))
+                .collect()
+        }),
+        pull: prefs.get(|s| s.pull),
+    }
+}
+
+/// Carries out `command`.
+pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
+    let store = ws.current().map(|r| r.store);
+    match command {
+        Command::Settings => prefs.open(),
+        Command::OpenRepository => ws.pick(),
+        Command::CloseRepository => {
+            if let Some(id) = ws.active.get_untracked() {
+                ws.close(id);
+            }
+        }
+        Command::CloseSettings => prefs.close(),
+        Command::Undo => store.into_iter().for_each(|s| s.undo()),
+        Command::Redo => store.into_iter().for_each(|s| s.redo()),
+        Command::Refresh => {
+            if let Some(s) = store {
+                s.refresh();
+                s.refresh_hub();
+            }
+        }
+        Command::Fetch => store.into_iter().for_each(|s| s.sync(Remote::Fetch)),
+        Command::Pull => store.into_iter().for_each(|s| s.sync(Remote::Pull(prefs.values.with_untracked(|v| v.pull)))),
+        Command::Push => store.into_iter().for_each(|s| s.sync(Remote::Push)),
+        Command::ShowTab(n) => {
+            prefs.leave();
+            ws.show_nth(n);
+        }
+        Command::GitDocs => drop(open_url(commands::GIT_DOCS)),
+        Command::GhManual => drop(open_url(commands::GH_MANUAL)),
+    }
+}
+
+fn role(role: Role) -> MenuRole {
+    match role {
+        Role::About => MenuRole::About,
+        Role::Hide => MenuRole::Hide,
+        Role::HideOthers => MenuRole::HideOthers,
+        Role::ShowAll => MenuRole::ShowAll,
+        Role::Quit => MenuRole::Quit,
+        Role::Undo => MenuRole::Undo,
+        Role::Redo => MenuRole::Redo,
+        Role::Cut => MenuRole::Cut,
+        Role::Copy => MenuRole::Copy,
+        Role::Paste => MenuRole::Paste,
+        Role::SelectAll => MenuRole::SelectAll,
+        Role::Minimize => MenuRole::Minimize,
+        Role::Zoom => MenuRole::Zoom,
+        Role::FullScreen => MenuRole::ToggleFullScreen,
+    }
+}
+
+fn item(ws: Workspace, prefs: Prefs, item: Item) -> MenuItem {
+    match item {
+        Item::Separator => MenuItem::separator(),
+        Item::Role(r) => MenuItem::role(role(r)),
+        Item::Action { label, shortcut, command, enabled, checked, not_editing } => {
+            let mut m = MenuItem::new(label).disabled(!enabled).on_select(move || run(ws, prefs, command));
+            if let Some(keys) = shortcut {
+                m = m.shortcut(keys);
+            }
+            if not_editing {
+                m = m.shortcut_when(nsh_core::keymap::When::NotEditing);
+            }
+            if let Some(c) = checked {
+                m = m.checked(c);
+            }
+            m
+        }
+    }
+}
+
+/// Sets the menu bar, and binds its keys where there is none.
+pub fn menu_bar() {
+    let ws = workspace();
+    let prefs = prefs();
+    if is_desktop() {
+        effect(move || {
+            let menus = commands::menu_bar(&state(ws, prefs));
+            set_application_menu(
+                menus
+                    .into_iter()
+                    .map(|m| MenuItem::submenu(m.title, m.items.into_iter().map(|i| item(ws, prefs, i)).collect::<Vec<_>>()))
+                    .collect::<Vec<_>>(),
+            );
+        });
+        return;
+    }
+    // Every key the menus can have (nine tabs), each looked up again when
+    // pressed: it acts only while its item is enabled.
+    let all = MenuState { tabs: vec![(String::new(), false); 9], ..MenuState::default() };
+    let mut keys: Vec<(&'static str, bool)> = Vec::new();
+    for (k, _, _, not_editing) in commands::shortcuts(&commands::menu_bar(&all)) {
+        if !keys.iter().any(|(seen, _)| *seen == k) {
+            keys.push((k, not_editing));
+        }
+    }
+    for (k, not_editing) in keys {
+        let when = if not_editing { nsh_core::keymap::When::NotEditing } else { nsh_core::keymap::When::Auto };
+        on_key_with(k, KeyOptions { when, ..KeyOptions::default() }, move |_| {
+            let menus = untracked(|| commands::menu_bar(&state(ws, prefs)));
+            let found = commands::shortcuts(&menus).into_iter().find(|(key, ..)| *key == k);
+            if let Some((_, command, true, _)) = found {
+                run(ws, prefs, command);
+            }
+        });
+    }
+}

@@ -94,6 +94,74 @@ impl Loads {
     }
 }
 
+/// What talking to the remote shows: the command running, and the
+/// background fetch's state. Behind one handle of the store's.
+#[derive(Clone, Copy)]
+pub struct Remoting {
+    /// The remote command running, for the toolbar to say so.
+    pub running: Signal<Option<Remote>>,
+    /// A background fetch nobody asked for is running (the toolbar says
+    /// so quietly). It does not hold `busy`: a user operation that comes
+    /// meanwhile stops it and waits for it to end (specs/AutoFetch.tla,
+    /// `UserStart`, `Finish`).
+    pub background: Signal<bool>,
+    /// When the repository was last fetched (the user's Fetch, Pull or
+    /// Push, or a background fetch), on the engine's clock.
+    pub last_fetch: Signal<Option<nsh_core::time::Instant>>,
+    /// Why the last background fetch failed (git's first line): a quiet
+    /// note, never the error bar.
+    pub fetch_note: Signal<Option<SharedString>>,
+    /// When the tab opened: the background fetch counts from it until the
+    /// first fetch.
+    opened: nsh_core::time::Instant,
+    /// When the last background fetch started, whatever came of it: a
+    /// failing remote is tried once per interval, not on every check
+    /// (specs/AutoFetchRetry.tla, `CountAttempts`).
+    last_attempt: Stored<Option<nsh_core::time::Instant>>,
+    /// Stops the running background fetch.
+    stop: Stored<Option<git::Stop>>,
+    /// A user operation that came while a background fetch of the
+    /// repository ran (this store's or a closed tab's): it starts once
+    /// that fetch has ended.
+    queued: Stored<Option<Box<dyn FnOnce()>>>,
+    /// The tab was closed: a background fetch still running drops its
+    /// result (specs/AutoFetch.tla, `Finish`).
+    closed: Stored<bool>,
+}
+
+/// One repository's remote work across its stores (specs/AutoFetchReopen.tla,
+/// `PerRepo`): a closed tab's git can still be running when the folder is
+/// opened again as a new [`Store`], so the gate between a background fetch
+/// and a user operation is kept per repository path, not per store.
+#[derive(Default)]
+struct RepoGate {
+    /// A background fetch of the repository is running.
+    fetching: bool,
+    /// Stops that fetch.
+    stop: Option<git::Stop>,
+    /// User operations of the repository running (any of its stores).
+    ops: usize,
+    /// Stores whose operation waits for the fetch to end.
+    waiting: Vec<Store>,
+}
+
+thread_local! {
+    static REPOS: std::cell::RefCell<std::collections::HashMap<PathBuf, RepoGate>> = std::cell::RefCell::default();
+}
+
+/// Reads or changes `key`'s gate; an idle gate is forgotten.
+fn gate<R>(key: &Path, f: impl FnOnce(&mut RepoGate) -> R) -> R {
+    REPOS.with(|repos| {
+        let mut repos = repos.borrow_mut();
+        let g = repos.entry(key.to_path_buf()).or_default();
+        let out = f(g);
+        if !g.fetching && g.ops == 0 && g.waiting.is_empty() {
+            repos.remove(key);
+        }
+        out
+    })
+}
+
 #[derive(Clone, Copy)]
 pub struct Store {
     pub dir: Stored<PathBuf>,
@@ -135,8 +203,9 @@ pub struct Store {
     pub amend: Signal<bool>,
     /// A git command is running; actions wait for it.
     pub busy: Signal<bool>,
-    /// The remote command running, for the toolbar to say so.
-    pub remote: Signal<Option<Remote>>,
+    /// The remote command running and the background fetch
+    /// ([`Store::remote`]).
+    remoting: Stored<Remoting>,
     /// Pull requests and issues from GitHub.
     pub hub: Signal<Load<Hub>>,
     /// The open text dialog.
@@ -199,7 +268,17 @@ impl Store {
             description: signal(String::new()),
             amend: signal(false),
             busy: signal(false),
-            remote: signal(None),
+            remoting: stored(Remoting {
+                running: signal(None),
+                background: signal(false),
+                last_fetch: signal(None),
+                fetch_note: signal(None),
+                opened: nsh_core::time::now(),
+                last_attempt: stored(None),
+                stop: stored(None),
+                queued: stored(None),
+                closed: stored(false),
+            }),
             hub: signal(Load::Loading),
             prompt: signal_with(None, SignalEquals::Never),
             reveal: signal_with(None, SignalEquals::Never),
@@ -367,24 +446,57 @@ impl Store {
 
     /// The gate itself: `work`'s value goes to `done` on success, with the
     /// busy flag cleared in the same batch (specs/UndoRun.tla, `Start`,
-    /// `Finish`).
+    /// `Finish`). While a background fetch runs, the operation takes the
+    /// gate at once, stops the fetch and starts once it has ended
+    /// (specs/AutoFetch.tla, `UserStart`, `Finish`).
     fn run_then<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
         done: impl FnOnce(Store, T) + 'static,
     ) {
-        if self.busy.get_untracked() {
+        // Nothing runs before the repository has been read: its root is
+        // empty until then, and `git -C ""` would act on githago's own
+        // working directory, another repository perhaps.
+        if self.busy.get_untracked() || self.root().as_os_str().is_empty() {
             return;
         }
         let this = *self;
-        let root = self.root();
         this.busy.set(true);
+        // A background fetch of this repository, this store's or a closed
+        // tab's store's (specs/AutoFetchReopen.tla, `UserStart`).
+        let stop = gate(&self.repo_key(), |g| {
+            g.fetching.then(|| {
+                g.waiting.push(this);
+                g.stop.clone()
+            })
+        });
+        if let Some(stop) = stop {
+            self.remote().queued.replace(Some(Box::new(move || this.start(work, done))));
+            if let Some(stop) = stop {
+                stop.stop();
+            }
+            return;
+        }
+        self.start(work, done);
+    }
+
+    /// Runs an operation that holds the gate.
+    fn start<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(Store, T) + 'static,
+    ) {
+        let this = *self;
+        let root = self.root();
+        let key = self.repo_key();
+        gate(&key, |g| g.ops += 1);
         let owner = self.owner.with(|o| *o);
         owner.run(|| spawn(async move {
             let result = blocking(move || work(&root)).await.unwrap_or_else(|e| Err(e.to_string()));
+            gate(&key, |g| g.ops -= 1);
             batch(|| {
                 this.busy.set(false);
-                this.remote.set(None);
+                this.remote().running.set(None);
                 match result {
                     Ok(value) => {
                         this.error.set(None);
@@ -504,15 +616,156 @@ impl Store {
         );
     }
 
-    /// Fetches, pulls or pushes; GitHub's lists follow.
+    /// Fetches, pulls or pushes; GitHub's lists follow. It counts as the
+    /// last fetch, and clears a failed background fetch's note.
     pub fn sync(&self, remote: Remote) {
         if self.busy.get_untracked() {
             return;
         }
         let this = *self;
-        self.remote.set(Some(remote));
-        let undo = (remote == Remote::Pull).then(|| ("pull".to_owned(), Kind::Keep));
-        self.run_recorded(undo, move |root| remote.run(root), move || this.refresh_hub());
+        let r = self.remote();
+        batch(|| {
+            r.running.set(Some(remote));
+            r.fetch_note.set(None);
+        });
+        let undo = matches!(remote, Remote::Pull(_)).then(|| ("pull".to_owned(), Kind::Keep));
+        self.run_recorded(undo, move |root| remote.run(root), move || {
+            r.last_fetch.set(Some(nsh_core::time::now()));
+            this.refresh_hub();
+        });
+    }
+
+    /// When the background fetch counts from: the later of the last fetch
+    /// and the last background attempt, else when the tab opened.
+    pub fn fetch_since(&self) -> nsh_core::time::Instant {
+        let r = self.remote();
+        let attempt = r.last_attempt.with(|a| *a);
+        r.last_fetch.get_untracked().max(attempt).unwrap_or(r.opened)
+    }
+
+    /// The remote command running and the background fetch's state.
+    pub fn remote(&self) -> Remoting {
+        self.remoting.with(|r| *r)
+    }
+
+    /// The tab is closing (`Workspace::close`): its background fetch, if
+    /// one runs, is stopped, so git ends now rather than beside the
+    /// folder's next tab.
+    pub fn mark_closed(&self) {
+        let r = self.remote();
+        r.closed.replace(true);
+        if let Some(stop) = r.stop.with(|s| s.clone()) {
+            stop.stop();
+        }
+    }
+
+    /// The repository's key in the per-repository gate: its top level,
+    /// or the folder opened before it has been read.
+    fn repo_key(&self) -> PathBuf {
+        let root = self.root();
+        if root.as_os_str().is_empty() { self.dir.with(|d| d.clone()) } else { root }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.remote().closed.with(|c| *c)
+    }
+
+    /// A background fetch (Settings ▸ Fetch automatically), never with an
+    /// operation: skipped while one runs (`busy`) or another background
+    /// fetch does, before the repository is read, or once the tab is
+    /// closed (`StartFetch`), and while any store of the same repository
+    /// (a closed tab's) runs an operation or a fetch
+    /// (specs/AutoFetchReopen.tla, `StartFetch`). Whether it started. It
+    /// leaves `busy` alone, so nothing is disabled meanwhile; a user
+    /// operation stops it and starts once it has ended (`run_then`). It
+    /// writes `fetch_note`, never `error`, and nothing when stopped; a tab
+    /// closed meanwhile stops git, drops the result and any queued
+    /// operation, and the repository's other waiting stores start theirs
+    /// (specs/AutoFetch.tla, specs/AutoFetchReopen.tla, `Finish`).
+    pub fn background_fetch(&self) -> bool {
+        let r = self.remote();
+        if self.busy.get_untracked() || r.background.get_untracked() || self.is_closed() || !self.loaded.get_untracked() {
+            return false;
+        }
+        let this = *self;
+        let root = self.root();
+        let key = self.repo_key();
+        let stop = git::Stop::default();
+        let free = gate(&key, |g| {
+            let free = !g.fetching && g.ops == 0;
+            if free {
+                g.fetching = true;
+                g.stop = Some(stop.clone());
+            }
+            free
+        });
+        if !free {
+            return false;
+        }
+        r.stop.replace(Some(stop.clone()));
+        r.last_attempt.replace(Some(nsh_core::time::now()));
+        r.background.set(true);
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(async move {
+                let result = blocking({
+                    let stop = stop.clone();
+                    move || git::background_fetch(&root, &stop)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                let closed = this.is_closed();
+                let stopped = stop.is_stopped();
+                let fetched = result.is_ok();
+                r.stop.replace(None);
+                // This store's own operation waited: it reads the
+                // repository again when done, so no refresh here.
+                let own = r.queued.with(|q| q.is_some());
+                let waiting = gate(&key, |g| {
+                    g.fetching = false;
+                    g.stop = None;
+                    std::mem::take(&mut g.waiting)
+                });
+                // The operations that waited for this fetch: those of
+                // open stores start, those of closed ones are dropped.
+                let mut starts = Vec::new();
+                batch(|| {
+                    for w in waiting {
+                        let Some(start) = w.remote().queued.replace(None) else { continue };
+                        if w.is_closed() {
+                            w.busy.set(false);
+                        } else {
+                            starts.push(start);
+                        }
+                    }
+                });
+                batch(|| {
+                    r.background.set(false);
+                    if closed {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => {
+                            r.last_fetch.set(Some(nsh_core::time::now()));
+                            r.fetch_note.set(None);
+                        }
+                        Err(_) if stopped => {}
+                        Err(e) => {
+                            let first = e.lines().find(|l| !l.trim().is_empty()).unwrap_or("git fetch failed").trim().to_owned();
+                            r.fetch_note.set(Some(first.into()));
+                        }
+                    }
+                });
+                // An operation reads the repository again when done.
+                for start in starts {
+                    start();
+                }
+                if fetched && !own && !closed {
+                    this.refresh();
+                }
+            })
+        });
+        true
     }
 
     /// Runs `action` on commit `id`; one that moves HEAD can be undone.

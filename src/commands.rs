@@ -1,0 +1,319 @@
+//! The menu bar as data (docs/design/settings.md, 6.1): every menu, item,
+//! shortcut and enabled state, worked out from what the window shows.
+//! Plain Rust, so it is tested here; `shell::menu_bar` turns it into the
+//! platform's menus and runs the commands.
+
+use crate::git::PullStrategy;
+
+/// A standard item the platform carries out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    About,
+    Hide,
+    HideOthers,
+    ShowAll,
+    Quit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Minimize,
+    Zoom,
+    FullScreen,
+}
+
+/// What an item of githago's own does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Settings,
+    OpenRepository,
+    CloseRepository,
+    CloseSettings,
+    Undo,
+    Redo,
+    Refresh,
+    Fetch,
+    Pull,
+    Push,
+    /// Shows the `n`th tab (from 0).
+    ShowTab(usize),
+    GitDocs,
+    GhManual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Separator,
+    Role(Role),
+    Action {
+        label: String,
+        /// As `nsh/keymap` writes it (`mod+shift+z`).
+        shortcut: Option<&'static str>,
+        command: Command,
+        enabled: bool,
+        checked: Option<bool>,
+        /// Its shortcut is left to a focused text field.
+        not_editing: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Menu {
+    pub title: &'static str,
+    pub items: Vec<Item>,
+}
+
+/// What the menus follow.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent facts of the window, not a state machine
+pub struct MenuState {
+    pub settings_shown: bool,
+    /// A repository tab is shown (under Settings or not).
+    pub repository: bool,
+    /// The shown repository runs a git command.
+    pub busy: bool,
+    /// A dialog of the shown repository is open (Rename branch, Reword,
+    /// New branch…): nothing under it acts on the repository.
+    pub dialog: bool,
+    /// A text field is being edited: Undo and Redo are the field's.
+    pub editing: bool,
+    /// What githago's Undo and Redo would do ("Undo commit “Fix it”").
+    pub undo: Option<String>,
+    pub redo: Option<String>,
+    /// The tabs' names, and whether each is the one shown.
+    pub tabs: Vec<(String, bool)>,
+    pub pull: PullStrategy,
+}
+
+fn action(label: impl Into<String>, shortcut: Option<&'static str>, command: Command, enabled: bool) -> Item {
+    Item::Action { label: label.into(), shortcut, command, enabled, checked: None, not_editing: false }
+}
+
+const TAB_KEYS: [&str; 9] = ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9"];
+
+pub const GIT_DOCS: &str = "https://git-scm.com/docs";
+pub const GH_MANUAL: &str = "https://cli.github.com/manual";
+
+/// The menu bar for `state`.
+pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
+    let browsing = state.repository && !state.settings_shown && !state.dialog;
+    let remote = browsing && !state.busy;
+    let close = if state.settings_shown {
+        action("Close Settings", Some("mod+w"), Command::CloseSettings, true)
+    } else {
+        action("Close Repository", Some("mod+w"), Command::CloseRepository, state.repository && !state.dialog)
+    };
+    let history = |label: &Option<String>, plain: &str, shortcut, command| {
+        let enabled = browsing && !state.busy && label.is_some();
+        Item::Action {
+            label: label.clone().unwrap_or_else(|| plain.to_owned()),
+            shortcut: Some(shortcut),
+            command,
+            enabled,
+            checked: None,
+            not_editing: true,
+        }
+    };
+    let (undo, redo) = if state.editing {
+        (Item::Role(Role::Undo), Item::Role(Role::Redo))
+    } else {
+        (history(&state.undo, "Undo", "mod+z", Command::Undo), history(&state.redo, "Redo", "mod+shift+z", Command::Redo))
+    };
+    let mut window = vec![Item::Role(Role::Minimize), Item::Role(Role::Zoom), Item::Role(Role::FullScreen)];
+    if !state.tabs.is_empty() {
+        window.push(Item::Separator);
+    }
+    for (n, (name, shown)) in state.tabs.iter().enumerate() {
+        window.push(Item::Action {
+            label: format!("Show {name}"),
+            shortcut: TAB_KEYS.get(n).copied(),
+            command: Command::ShowTab(n),
+            enabled: true,
+            checked: Some(*shown && !state.settings_shown),
+            not_editing: false,
+        });
+    }
+    vec![
+        Menu {
+            title: "githago",
+            items: vec![
+                Item::Role(Role::About),
+                Item::Separator,
+                action("Settings…", Some("mod+,"), Command::Settings, true),
+                Item::Separator,
+                Item::Role(Role::Hide),
+                Item::Role(Role::HideOthers),
+                Item::Role(Role::ShowAll),
+                Item::Separator,
+                Item::Role(Role::Quit),
+            ],
+        },
+        Menu {
+            title: "File",
+            items: vec![action("Open Repository…", Some("mod+o"), Command::OpenRepository, true), Item::Separator, close],
+        },
+        Menu {
+            title: "Edit",
+            items: vec![
+                undo,
+                redo,
+                Item::Separator,
+                Item::Role(Role::Cut),
+                Item::Role(Role::Copy),
+                Item::Role(Role::Paste),
+                Item::Role(Role::SelectAll),
+            ],
+        },
+        Menu { title: "View", items: vec![action("Refresh", Some("mod+r"), Command::Refresh, browsing)] },
+        Menu {
+            title: "Repository",
+            items: vec![
+                action("Fetch", Some("mod+shift+f"), Command::Fetch, remote),
+                action(format!("Pull{}", state.pull.suffix()), Some("mod+shift+p"), Command::Pull, remote),
+                action("Push", Some("mod+p"), Command::Push, remote),
+            ],
+        },
+        Menu { title: "Window", items: window },
+        Menu {
+            title: "Help",
+            items: vec![
+                action("Git Documentation", None, Command::GitDocs, true),
+                action("GitHub CLI Manual", None, Command::GhManual, true),
+            ],
+        },
+    ]
+}
+
+/// The items with a shortcut, and their state: for the platforms that
+/// show no menu bar, where the same keys are bound in the window.
+pub fn shortcuts(menus: &[Menu]) -> Vec<(&'static str, Command, bool, bool)> {
+    menus
+        .iter()
+        .flat_map(|m| &m.items)
+        .filter_map(|item| match item {
+            Item::Action { shortcut: Some(keys), command, enabled, not_editing, .. } => Some((*keys, *command, *enabled, *not_editing)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The item of `menu` labelled `label`.
+#[cfg(test)]
+pub fn find<'a>(menus: &'a [Menu], menu: &str, label: &str) -> Option<&'a Item> {
+    menus.iter().find(|m| m.title == menu)?.items.iter().find(|item| match item {
+        Item::Action { label: l, .. } => l == label,
+        _ => false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enabled(menus: &[Menu], menu: &str, label: &str) -> bool {
+        match find(menus, menu, label) {
+            Some(Item::Action { enabled, .. }) => *enabled,
+            other => panic!("{menu} > {label}: {other:?}"),
+        }
+    }
+
+    fn shown() -> MenuState {
+        MenuState {
+            repository: true,
+            tabs: vec![("open-webui".into(), true), ("githago".into(), false)],
+            undo: Some("Undo commit “Fix it”".into()),
+            ..MenuState::default()
+        }
+    }
+
+    #[test]
+    fn every_menu_of_the_brief_with_its_shortcuts() {
+        let menus = menu_bar(&shown());
+        let titles: Vec<&str> = menus.iter().map(|m| m.title).collect();
+        assert_eq!(titles, ["githago", "File", "Edit", "View", "Repository", "Window", "Help"]);
+        let keys: Vec<(&str, Command)> = shortcuts(&menus).into_iter().map(|(k, c, _, _)| (k, c)).collect();
+        for want in [
+            ("mod+,", Command::Settings),
+            ("mod+o", Command::OpenRepository),
+            ("mod+w", Command::CloseRepository),
+            ("mod+z", Command::Undo),
+            ("mod+shift+z", Command::Redo),
+            ("mod+r", Command::Refresh),
+            ("mod+shift+f", Command::Fetch),
+            ("mod+shift+p", Command::Pull),
+            ("mod+p", Command::Push),
+            ("mod+1", Command::ShowTab(0)),
+            ("mod+2", Command::ShowTab(1)),
+        ] {
+            assert!(keys.contains(&want), "{want:?} in {keys:?}");
+        }
+        let roles: Vec<Role> = menus.iter().flat_map(|m| &m.items).filter_map(|i| if let Item::Role(r) = i { Some(*r) } else { None }).collect();
+        for role in [Role::About, Role::Quit, Role::Hide, Role::Cut, Role::Copy, Role::Paste, Role::SelectAll, Role::Minimize, Role::Zoom, Role::FullScreen] {
+            assert!(roles.contains(&role), "{role:?}");
+        }
+        // Title case and the ellipsis character.
+        assert!(find(&menus, "githago", "Settings…").is_some());
+        assert!(find(&menus, "File", "Open Repository…").is_some());
+        assert!(matches!(find(&menus, "Window", "Show open-webui"), Some(Item::Action { checked: Some(true), .. })));
+    }
+
+    #[test]
+    fn edit_undo_is_githagos_unless_a_field_is_edited() {
+        let menus = menu_bar(&shown());
+        assert!(enabled(&menus, "Edit", "Undo commit “Fix it”"));
+        assert!(!enabled(&menus, "Edit", "Redo"), "nothing to redo");
+        let editing = menu_bar(&MenuState { editing: true, ..shown() });
+        let edit = &editing.iter().find(|m| m.title == "Edit").unwrap().items;
+        assert_eq!(edit[0], Item::Role(Role::Undo));
+        assert_eq!(edit[1], Item::Role(Role::Redo));
+        let busy = menu_bar(&MenuState { busy: true, ..shown() });
+        assert!(!enabled(&busy, "Edit", "Undo commit “Fix it”"));
+    }
+
+    #[test]
+    fn repository_items_wait_while_busy_or_in_settings() {
+        let menus = menu_bar(&shown());
+        for item in ["Fetch", "Pull", "Push"] {
+            assert!(enabled(&menus, "Repository", item));
+        }
+        for state in [MenuState { busy: true, ..shown() }, MenuState { settings_shown: true, ..shown() }] {
+            let menus = menu_bar(&state);
+            for item in ["Fetch", "Pull", "Push"] {
+                assert!(!enabled(&menus, "Repository", item), "{item} in {state:?}");
+            }
+        }
+        let none = menu_bar(&MenuState::default());
+        assert!(!enabled(&none, "View", "Refresh"));
+        assert!(!enabled(&none, "File", "Close Repository"));
+    }
+
+    #[test]
+    fn nothing_acts_on_the_repository_under_a_dialog() {
+        let menus = menu_bar(&MenuState { dialog: true, ..shown() });
+        assert!(!enabled(&menus, "Edit", "Undo commit “Fix it”"));
+        assert!(!enabled(&menus, "View", "Refresh"));
+        assert!(!enabled(&menus, "File", "Close Repository"));
+        for item in ["Fetch", "Pull", "Push"] {
+            assert!(!enabled(&menus, "Repository", item), "{item}");
+        }
+        assert!(enabled(&menus, "githago", "Settings…"));
+    }
+
+    #[test]
+    fn close_reads_close_settings_while_settings_is_shown() {
+        let menus = menu_bar(&MenuState { settings_shown: true, ..shown() });
+        assert!(enabled(&menus, "File", "Close Settings"));
+        assert!(find(&menus, "File", "Close Repository").is_none());
+        assert!(!enabled(&menus, "Edit", "Undo commit “Fix it”"), "the hidden repository does not undo");
+        assert!(!enabled(&menus, "View", "Refresh"));
+    }
+
+    #[test]
+    fn pull_says_its_strategy_when_not_the_default() {
+        let menus = menu_bar(&MenuState { pull: PullStrategy::Rebase, ..shown() });
+        assert!(find(&menus, "Repository", "Pull (rebase)").is_some());
+        assert!(find(&menu_bar(&shown()), "Repository", "Pull").is_some());
+    }
+}

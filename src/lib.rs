@@ -1,9 +1,12 @@
 //! githago: a git client on Native Shell.
 
 pub mod actions;
+mod commands;
 pub mod git;
 pub mod github;
 pub mod graph;
+mod prefs;
+mod settings;
 mod shell;
 mod store;
 #[cfg(debug_assertions)]
@@ -34,6 +37,34 @@ pub fn open_repository(dir: impl Into<PathBuf>) {
     REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(dir.into());
 }
 
+/// Where [`App`] keeps its settings, set by [`use_settings_file`].
+static SETTINGS_FILE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Makes the app read and save its settings at `file` (a test's temporary
+/// file) in place of the user's. Call before the app starts. Without it,
+/// a run under [`open_repository`] or `GITHAGO_EPHEMERAL` keeps its
+/// settings in memory.
+pub fn use_settings_file(file: impl Into<PathBuf>) {
+    *SETTINGS_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file.into());
+}
+
+/// The settings file of this run, if any (`settings::file_for`).
+fn settings_file(testing: bool) -> Option<PathBuf> {
+    let given = SETTINGS_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    settings::file_for(given, std::env::var_os("GITHAGO_EPHEMERAL").is_some(), testing, settings::default_file())
+}
+
+/// The appearance to open the window in (`main.rs`, before the first
+/// frame): `GITHAGO_APPEARANCE` for this run, else the saved one.
+pub fn launch_appearance() -> nsh_core::platform::Appearance {
+    let chosen = match std::env::var("GITHAGO_APPEARANCE").as_deref() {
+        Ok("light") => settings::Appearance::Light,
+        Ok("dark") => settings::Appearance::Dark,
+        _ => settings_file(false).map(|f| settings::Settings::load_quietly(&f).appearance).unwrap_or_default(),
+    };
+    shell::platform_appearance(chosen)
+}
+
 /// The top of the work tree `dir` is in, or `None` outside one.
 fn toplevel(dir: &std::path::Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--show-toplevel"]).output().ok()?;
@@ -43,7 +74,7 @@ fn toplevel(dir: &std::path::Path) -> Option<PathBuf> {
 /// The tabs to open: [`open_repository`]'s (not saved), else the saved
 /// ones with the first argument's repository (or, with no tabs at all, the
 /// working directory's) added and shown.
-fn initial_workspace() -> workspace::Workspace {
+fn initial_workspace(reopen: bool) -> workspace::Workspace {
     #[cfg(debug_assertions)]
     if shell::prepare_scene() {
         return workspace::Workspace::new(workspace::Saved::default(), None);
@@ -59,7 +90,8 @@ fn initial_workspace() -> workspace::Workspace {
         return workspace::Workspace::new(workspace::Saved { repos: dir.into_iter().collect(), active: Some(0) }, None);
     }
     let file = workspace::default_file();
-    let mut saved = file.as_deref().map(workspace::Saved::read).unwrap_or_default();
+    // Reopen at launch off: only the repository githago was started in.
+    let mut saved = if reopen { file.as_deref().map(workspace::Saved::read).unwrap_or_default() } else { workspace::Saved::default() };
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
     let start = arg.or_else(|| saved.repos.is_empty().then(|| std::env::current_dir().unwrap_or_default()));
     if let Some(dir) = start.as_deref().and_then(toplevel) {
@@ -75,7 +107,14 @@ fn initial_workspace() -> workspace::Workspace {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    ui::theme::install();
-    provide_context(initial_workspace());
+    let testing = !REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty();
+    let file = settings_file(testing);
+    let (values, note) = file.as_deref().map(settings::Settings::load).unwrap_or_default();
+    ui::theme::install_accent(values.accent);
+    let reopen = values.reopen_at_launch;
+    provide_context(prefs::Prefs::new(values, note, file));
+    ui::controls::provide_editing();
+    provide_context(initial_workspace(reopen));
+    shell::follow_settings();
     shell::window()
 }

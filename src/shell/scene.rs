@@ -16,6 +16,10 @@
 //! | `wip` | the work in progress selected (shoot a repository with changes) |
 //! | `empty-window` | no repository open |
 //! | `empty-repo` | the history (shoot a fresh `git init`: "No commits yet") |
+//! | `settings` | Settings open, auto-fetch every 15 minutes, signed in to GitHub |
+//! | `settings-signed-out` | Settings, gh answering "not signed in" |
+//! | `settings-fetch-error` | Settings, a failed background fetch recorded (the toolbar's note too, once closed) |
+//! | `settings-empty` | Settings with no repository open |
 
 use std::time::Duration;
 
@@ -29,7 +33,7 @@ use crate::store::{Prompt, PromptField, Store};
 /// (`empty-window`). `first-load` holds the first read for good.
 pub fn prepare() -> bool {
     match std::env::var("GITHAGO_SCENE").as_deref() {
-        Ok("empty-window") => true,
+        Ok("empty-window" | "settings-empty") => true,
         Ok("first-load") => {
             // Never released: the read waits after reading, the panes stay
             // as before any read.
@@ -38,6 +42,39 @@ pub fn prepare() -> bool {
         }
         _ => false,
     }
+}
+
+/// The Settings scenes, at the root: Settings opened once the window is up,
+/// and the gh answer and the fetch note faked for the shot.
+pub fn apply_root() {
+    let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
+    if !scene.starts_with("settings") {
+        return;
+    }
+    let prefs = crate::prefs::prefs();
+    let ws = crate::workspace::workspace();
+    if scene == "settings" {
+        prefs.update(|s| s.auto_fetch_minutes = Some(15));
+    }
+    set_timeout(Duration::from_millis(1500), move || prefs.open());
+    // After the real `gh auth status` has answered.
+    set_timeout(Duration::from_millis(3500), move || {
+        match scene.as_str() {
+            "settings" => prefs.sign_in.set(crate::store::Load::Ready(crate::github::SignIn::Accounts(vec![crate::github::Account {
+                host: "github.com".into(),
+                login: "octocat".into(),
+                valid: true,
+            }]))),
+            "settings-signed-out" => prefs.sign_in.set(crate::store::Load::Ready(crate::github::SignIn::SignedOut)),
+            "settings-fetch-error" => {
+                prefs.update(|s| s.auto_fetch_minutes = Some(5));
+                if let Some(repo) = ws.current() {
+                    repo.store.remote().fetch_note.set(Some("fatal: unable to access 'https://example.com/r.git/': Could not resolve host".into()));
+                }
+            }
+            _ => {}
+        }
+    });
 }
 
 pub fn apply(store: Store) {

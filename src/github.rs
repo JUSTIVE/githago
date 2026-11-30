@@ -54,6 +54,66 @@ impl Hub {
     }
 }
 
+/// One account `gh auth status` reports: its host and login, and whether
+/// its sign-in still works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub host: String,
+    pub login: String,
+    pub valid: bool,
+}
+
+/// Whether the GitHub CLI is signed in (Settings ▸ GitHub). Read from
+/// `gh auth status`'s account lines alone: no token is read or kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    /// No `gh` on the PATH.
+    Missing,
+    /// `gh` is there, with no account.
+    SignedOut,
+    /// The accounts it reports, valid or not.
+    Accounts(Vec<Account>),
+}
+
+impl SignIn {
+    pub fn check() -> Self {
+        let out = Command::new("gh").args(["auth", "status"]).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output();
+        match out {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::Missing,
+            Err(_) => Self::SignedOut,
+            Ok(out) => {
+                // gh writes it to stdout or stderr, by version.
+                let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                Self::parse(&text)
+            }
+        }
+    }
+
+    /// The account lines of `gh auth status`: `✓ Logged in to <host>
+    /// account <login> (…)`, or `X Failed to log in to <host> account
+    /// <login> (…)`; older versions say `as <login>`.
+    pub fn parse(text: &str) -> Self {
+        let mut accounts = Vec::new();
+        for line in text.lines().map(str::trim) {
+            let (valid, rest) = if let Some(i) = line.find("Logged in to ") {
+                (true, &line[i + "Logged in to ".len()..])
+            } else if let Some(i) = line.find("Failed to log in to ") {
+                (false, &line[i + "Failed to log in to ".len()..])
+            } else {
+                continue;
+            };
+            let mut words = rest.split_whitespace();
+            let Some(host) = words.next() else { continue };
+            let login = match (words.next(), words.next()) {
+                (Some("account" | "as"), Some(login)) => login.trim_end_matches(',').to_owned(),
+                _ => continue,
+            };
+            accounts.push(Account { host: host.to_owned(), login, valid });
+        }
+        if accounts.is_empty() { Self::SignedOut } else { Self::Accounts(accounts) }
+    }
+}
+
 /// Opens GitHub's page for a new pull request from the current branch.
 pub fn create_pull_request(root: &Path) -> Result<(), String> {
     run(root, &["pr", "create", "--web"]).map(drop)
@@ -101,6 +161,23 @@ mod tests {
         assert_eq!(prs[0].number, 7);
         assert!(prs[0].is_draft);
         assert_eq!(prs[0].author.login, "ann");
+    }
+
+    #[test]
+    fn sign_in_reads_the_account_lines_only() {
+        let signed_in = "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n  - Token: gho_************\n";
+        assert_eq!(
+            SignIn::parse(signed_in),
+            SignIn::Accounts(vec![Account { host: "github.com".into(), login: "octocat".into(), valid: true }])
+        );
+        let old = "github.com\n  ✓ Logged in to github.com as hubot (oauth_token)\n";
+        assert_eq!(SignIn::parse(old), SignIn::Accounts(vec![Account { host: "github.com".into(), login: "hubot".into(), valid: true }]));
+        let expired = "ghe.example.com\n  X Failed to log in to ghe.example.com account mona (default)\n  - The token in default is invalid.\n";
+        assert_eq!(
+            SignIn::parse(expired),
+            SignIn::Accounts(vec![Account { host: "ghe.example.com".into(), login: "mona".into(), valid: false }])
+        );
+        assert_eq!(SignIn::parse("You are not logged into any GitHub hosts. To log in, run: gh auth login\n"), SignIn::SignedOut);
     }
 
     #[test]

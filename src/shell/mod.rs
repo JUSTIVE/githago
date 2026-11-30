@@ -7,10 +7,12 @@ mod details;
 mod diff;
 mod github;
 mod history;
+mod menu_bar;
 mod prompt;
 mod rail;
 #[cfg(debug_assertions)]
 mod scene;
+mod settings;
 mod sidebar;
 mod toolbar;
 
@@ -19,6 +21,7 @@ use std::time::Duration;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use crate::prefs::prefs;
 use crate::store::store;
 use crate::ui::controls::{Size, Variant, button, glide, icon_button};
 use crate::ui::icons::{Icon, icon};
@@ -33,13 +36,85 @@ pub fn prepare_scene() -> bool {
     scene::prepare()
 }
 
+/// The platform's appearance for Settings' choice.
+pub fn platform_appearance(chosen: crate::settings::Appearance) -> nsh_core::platform::Appearance {
+    use crate::settings::Appearance as A;
+    use nsh_core::platform::Appearance as P;
+    match chosen {
+        A::System => P::System,
+        A::Light => P::Light,
+        A::Dark => P::Dark,
+    }
+}
+
+/// At the root: the window follows Settings (appearance and accent, live),
+/// the shown repository is fetched in the background, and the menu bar
+/// follows the window.
+pub fn follow_settings() {
+    let prefs = prefs();
+    let ws = workspace();
+    // `GITHAGO_APPEARANCE` (screenshots) holds for this run until the user
+    // picks another appearance; the launch one came with the window.
+    let fixed = std::env::var_os("GITHAGO_APPEARANCE").is_some();
+    let first = stored(true);
+    effect(move || {
+        let chosen = prefs.get(|s| s.appearance);
+        if !(first.replace(false) && fixed) {
+            set_color_scheme(platform_appearance(chosen));
+        }
+    });
+    let accent = computed(move || prefs.get(|s| s.accent));
+    let installed = stored(untracked(|| accent.get()));
+    effect(move || {
+        let a = accent.get();
+        if installed.replace(a) != a {
+            crate::ui::theme::install_accent(a);
+        }
+    });
+    auto_fetch(ws, prefs);
+    menu_bar::menu_bar();
+    #[cfg(debug_assertions)]
+    scene::apply_root();
+}
+
+/// How often the background fetch looks whether it is due.
+const FETCH_CHECK: Duration = Duration::from_secs(30);
+
+/// The background fetch (Settings ▸ Fetch automatically): one app-level
+/// check every `FETCH_CHECK`, on a tab switch and on a change of the
+/// setting. It fetches only the shown tab, still open, once its interval
+/// has passed since its last fetch or background attempt, never with an
+/// operation: a busy store (or one already fetching) is skipped until the
+/// next check, and an operation started meanwhile stops the fetch
+/// (specs/AutoFetch.tla, `Check`; specs/AutoFetchRetry.tla).
+fn auto_fetch(ws: crate::workspace::Workspace, prefs: crate::prefs::Prefs) {
+    let check = move || {
+        let every = prefs.values.with_untracked(crate::settings::Settings::auto_fetch_interval);
+        // The shown tab, looked up now: a closed one is no longer listed.
+        let Some(repo) = ws.active.get_untracked().and_then(|id| ws.get(id)) else { return };
+        let store = repo.store;
+        if crate::settings::fetch_due(every, store.fetch_since(), nsh_core::time::now()) {
+            store.background_fetch();
+        }
+    };
+    set_interval(FETCH_CHECK, check);
+    effect(move || {
+        ws.active.get();
+        prefs.get(|s| s.auto_fetch_minutes);
+        untracked(check);
+    });
+}
+
 /// The window: the repository tabs down the left, and the open
 /// repository beside them, made again (cross-fading in) when another tab
-/// is shown.
+/// is shown. Settings covers the repository, which stays mounted under it
+/// (hidden), so leaving returns to it as it was.
 pub fn window() -> impl IntoElement {
     let ws = workspace();
+    let prefs = prefs();
     toolbar::hide_title_bar();
     let shown = computed(move || ws.active.get());
+    let in_settings = move || prefs.shown.get();
     view()
         .relative()
         .flex_1()
@@ -47,17 +122,24 @@ pub fn window() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(rail::rail())
-        .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
-            let id = shown.get();
-            untracked(|| match id.and_then(|id| ws.get(id)) {
-                Some(repo) => {
-                    provide_context(repo.store);
-                    let arrive = motion().entering(motion::fade());
-                    view().flex_1().bind_motion(&arrive).child(repository()).into_element()
-                }
-                None => empty().into_element(),
-            })
-        })))
+        .child(
+            view()
+                .relative()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(view().flex_1().style_when(in_settings, Styled::hidden).child(dynamic(move || {
+                    let id = shown.get();
+                    untracked(|| match id.and_then(|id| ws.get(id)) {
+                        Some(repo) => {
+                            provide_context(repo.store);
+                            let arrive = motion().entering(motion::fade());
+                            view().flex_1().bind_motion(&arrive).child(repository()).into_element()
+                        }
+                        None => empty().into_element(),
+                    })
+                })))
+                .child(when(in_settings, settings::settings_page)),
+        )
 }
 
 /// No repository open: a headline and the way to open one.
@@ -139,7 +221,12 @@ fn repository() -> impl IntoElement {
     // Another tab shown while the diff's exit plays: it still closes.
     cleanup(move || diff_moves.finish(store));
     // Escape steps back: the dialog, then the diff, then the selection.
+    let prefs = prefs();
     on_key("escape", move |_| {
+        // Settings over the repository owns Escape.
+        if prefs.shown.get_untracked() {
+            return;
+        }
         // A second Escape while the dialog's exit plays is spent on it,
         // not on the diff behind it.
         if prompt_moves.leaving(store) {

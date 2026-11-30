@@ -67,8 +67,11 @@ impl DiffMotion {
 
     /// The view that made these motions goes (another tab is shown) while
     /// a close plays: the close the user asked for happens now.
+    /// Its own state may already be gone when the tab itself is closed
+    /// (Settings ▸ Remove): then there is nothing left to finish.
     pub fn finish(self, store: Store) {
-        if self.closing.replace(None).is_some_and(|at| store.diff_opens.get_untracked() == at) {
+        let closing = self.closing.try_with(Option::take).flatten();
+        if closing.is_some_and(|at| store.diff_opens.get_untracked() == at) {
             store.close_diff();
         }
     }

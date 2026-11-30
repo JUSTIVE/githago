@@ -506,11 +506,70 @@ pub fn parse_name_status(out: &str) -> Vec<FileChange> {
     files
 }
 
+/// How Pull joins the remote's commits in (Settings ▸ Git ▸ Pull). The
+/// flags are explicit, so they win over the user's `pull.rebase` config:
+/// the button does what Settings says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum PullStrategy {
+    /// Moves the branch forward only; stops when it has commits the
+    /// remote does not.
+    #[default]
+    #[serde(rename = "ff-only")]
+    FastForward,
+    /// A merge commit when both sides have new work.
+    #[serde(rename = "merge")]
+    Merge,
+    /// The branch's commits replayed on top of the remote's.
+    #[serde(rename = "rebase")]
+    Rebase,
+}
+
+impl PullStrategy {
+    pub const ALL: [PullStrategy; 3] = [PullStrategy::FastForward, PullStrategy::Merge, PullStrategy::Rebase];
+
+    /// `git pull`'s arguments. `--no-edit`: no editor waits for a merge
+    /// message.
+    pub fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::FastForward => &["pull", "--ff-only"],
+            Self::Merge => &["pull", "--no-rebase", "--no-edit"],
+            Self::Rebase => &["pull", "--rebase"],
+        }
+    }
+
+    /// What Settings calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FastForward => "Fast-forward only",
+            Self::Merge => "Merge",
+            Self::Rebase => "Rebase",
+        }
+    }
+
+    /// Settings' line under it.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::FastForward => "Moves your branch forward only. Stops if it has commits the remote doesn't.",
+            Self::Merge => "Joins in the remote's commits with a merge commit when both sides have new work.",
+            Self::Rebase => "Replays your commits on top of the remote's.",
+        }
+    }
+
+    /// What Pull's tooltip and menu item add: nothing for the default.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::FastForward => "",
+            Self::Merge => " (merge)",
+            Self::Rebase => " (rebase)",
+        }
+    }
+}
+
 /// A command that talks to a remote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Remote {
     Fetch,
-    Pull,
+    Pull(PullStrategy),
     Push,
 }
 
@@ -518,15 +577,15 @@ impl Remote {
     pub fn label(self) -> &'static str {
         match self {
             Self::Fetch => "Fetching",
-            Self::Pull => "Pulling",
+            Self::Pull(_) => "Pulling",
             Self::Push => "Pushing",
         }
     }
 
     pub fn run(self, root: &Path) -> Result<(), String> {
         match self {
-            Self::Fetch => git(root, &["fetch", "--all", "--prune"]).map(drop),
-            Self::Pull => git(root, &["pull", "--ff-only"]).map(drop),
+            Self::Fetch => git(root, FETCH).map(drop),
+            Self::Pull(strategy) => pull(root, strategy),
             Self::Push => {
                 let upstream = git(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).is_ok();
                 if upstream {
@@ -536,6 +595,175 @@ impl Remote {
                 }
             }
         }
+    }
+}
+
+/// Fetch's arguments, the user's and the background's.
+const FETCH: &[&str] = &["fetch", "--all", "--prune"];
+
+/// A background fetch (Settings ▸ Fetch automatically) that gives way:
+/// `stop` ends it at once, so a user operation waits only for git to quit.
+///
+/// # Errors
+///
+/// git's reason when the fetch fails, or "Stopped." once stopped.
+pub fn background_fetch(root: &Path, stop: &Stop) -> Result<(), String> {
+    git_stoppable(root, FETCH, stop).map(drop)
+}
+
+/// `git pull` with `strategy`. A merge or rebase that stops on a conflict
+/// is aborted, so the repository is never left in the middle of one that
+/// githago cannot show or finish; one already under way before the pull
+/// (which git refuses to pull over) is left alone.
+fn pull(root: &Path, strategy: PullStrategy) -> Result<(), String> {
+    let what = match strategy {
+        PullStrategy::FastForward => return git(root, strategy.args()).map(drop),
+        PullStrategy::Merge => "merge",
+        PullStrategy::Rebase => "rebase",
+    };
+    let before = in_progress(root, what);
+    let Err(error) = git(root, strategy.args()) else { return Ok(()) };
+    if before || !in_progress(root, what) {
+        return Err(error);
+    }
+    if git(root, &[what, "--abort"]).is_ok() {
+        Err(format!("{error}\n\nThe pull stopped on a conflict and was undone."))
+    } else {
+        Err(error)
+    }
+}
+
+/// A merge (`MERGE_HEAD`) or rebase (`rebase-merge`, `rebase-apply`) is
+/// under way in the repository.
+fn in_progress(root: &Path, what: &str) -> bool {
+    let marks: &[&str] = if what == "merge" { &["MERGE_HEAD"] } else { &["rebase-merge", "rebase-apply"] };
+    marks.iter().any(|mark| {
+        git(root, &["rev-parse", "--git-path", mark]).is_ok_and(|p| {
+            let p = Path::new(p.trim());
+            if p.is_absolute() { p.exists() } else { root.join(p).exists() }
+        })
+    })
+}
+
+/// Stops a running [`git_stoppable`]: git (and the helpers it started)
+/// get SIGTERM, which lets git remove its lock files on the way out.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(std::sync::Arc<std::sync::Mutex<Stopping>>);
+
+#[derive(Debug, Default)]
+struct Stopping {
+    stopped: bool,
+    /// The running git's process group, while it is not yet reaped.
+    group: Option<u32>,
+}
+
+impl Stop {
+    pub fn stop(&self) {
+        let Ok(mut s) = self.0.lock() else { return };
+        s.stopped = true;
+        if let Some(group) = s.group.take() {
+            terminate(group);
+        }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.lock().is_ok_and(|s| s.stopped)
+    }
+}
+
+/// SIGTERM to a process group (no `unsafe`: the system's `kill`).
+fn terminate(group: u32) {
+    let _ = Command::new("/bin/kill").args(["-TERM", "--", &format!("-{group}")]).status();
+}
+
+/// [`git`] that [`Stop::stop`] can end: git runs in a process group of its
+/// own, and is reaped under the stop handle's lock, so a stop never
+/// signals a process id the system has since given to another.
+pub(crate) fn git_stoppable(dir: &Path, args: &[&str], stop: &Stop) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let stopped = || "Stopped.".to_owned();
+    let mut child = {
+        let mut s = stop.0.lock().map_err(|e| e.to_string())?;
+        if s.stopped {
+            return Err(stopped());
+        }
+        let child = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_GLOB_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS")
+            .env_remove("GIT_ICASE_PATHSPECS")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("git: {e}"))?;
+        s.group = Some(child.id());
+        child
+    };
+    // Both pipes drain on threads of their own, so a chatty git never
+    // blocks on a full pipe while it is waited for.
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = pipe.read_to_end(&mut out);
+            out
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().expect("piped")));
+    let stderr = drain(Box::new(child.stderr.take().expect("piped")));
+    let status = loop {
+        {
+            let mut s = stop.0.lock().map_err(|e| e.to_string())?;
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    s.group = None;
+                    break status;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    s.group = None;
+                    return Err(format!("git: {e}"));
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if stop.is_stopped() {
+        Err(stopped())
+    } else if status.success() {
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&stderr).trim().to_owned())
+    }
+}
+
+/// The git githago runs: its version line (`git version 2.47.1`) and
+/// where it is on the PATH, or `None` when there is no git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitInstall {
+    pub version: String,
+    pub path: Option<String>,
+}
+
+impl GitInstall {
+    pub fn find() -> Option<Self> {
+        let out = Command::new("git").arg("--version").output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let path = std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths).map(|d| d.join("git")).find(|p| p.is_file()).map(|p| p.display().to_string())
+        });
+        Some(Self { version, path })
     }
 }
 
@@ -721,6 +949,113 @@ pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bare remote and two clones of it, `mine` and `theirs`, each with
+    /// a commit the other lacks: Pull's three strategies against it.
+    fn diverged(name: &str) -> (PathBuf, PathBuf) {
+        diverged_on(name, "c.txt")
+    }
+
+    /// Both clones commit; `mine` writes `file` (theirs wrote b.txt, so
+    /// `b.txt` conflicts).
+    fn diverged_on(name: &str, file: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("githago-pull-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let run = |dir: &Path, args: &[&str]| git(dir, args).unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        run(&base, &["init", "--quiet", "--bare", "-b", "main", "remote.git"]);
+        for clone in ["mine", "theirs"] {
+            run(&base, &["clone", "--quiet", "remote.git", clone]);
+            let dir = base.join(clone);
+            run(&dir, &["config", "user.name", "Test"]);
+            run(&dir, &["config", "user.email", "test@example.com"]);
+        }
+        let mine = base.join("mine");
+        let theirs = base.join("theirs");
+        std::fs::write(mine.join("a.txt"), "a").unwrap();
+        run(&mine, &["add", "."]);
+        run(&mine, &["commit", "--quiet", "-m", "Base"]);
+        run(&mine, &["push", "--quiet", "origin", "main"]);
+        run(&theirs, &["pull", "--quiet", "origin", "main"]);
+        std::fs::write(theirs.join("b.txt"), "b").unwrap();
+        run(&theirs, &["add", "."]);
+        run(&theirs, &["commit", "--quiet", "-m", "Theirs"]);
+        run(&theirs, &["push", "--quiet", "origin", "main"]);
+        std::fs::write(mine.join(file), "c").unwrap();
+        run(&mine, &["add", "."]);
+        run(&mine, &["commit", "--quiet", "-m", "Mine"]);
+        // Whatever the user's config says, the strategy's flags win.
+        run(&mine, &["config", "pull.rebase", "true"]);
+        (base, mine)
+    }
+
+    #[test]
+    fn each_pull_strategy_does_what_it_says() {
+        let (base, mine) = diverged("ff");
+        assert!(Remote::Pull(PullStrategy::FastForward).run(&mine).is_err(), "diverged: fast-forward only stops");
+        let _ = std::fs::remove_dir_all(&base);
+
+        let (base, mine) = diverged("merge");
+        Remote::Pull(PullStrategy::Merge).run(&mine).unwrap();
+        let parents = git(&mine, &["log", "-1", "--format=%P"]).unwrap();
+        assert_eq!(parents.split_whitespace().count(), 2, "a merge commit");
+        let _ = std::fs::remove_dir_all(&base);
+
+        let (base, mine) = diverged("rebase");
+        Remote::Pull(PullStrategy::Rebase).run(&mine).unwrap();
+        let subjects = git(&mine, &["log", "--format=%s"]).unwrap();
+        assert_eq!(subjects.lines().collect::<Vec<_>>(), ["Mine", "Theirs", "Base"], "replayed on top");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_pull_that_stops_on_a_conflict_is_undone() {
+        for strategy in [PullStrategy::Merge, PullStrategy::Rebase] {
+            let (base, mine) = diverged_on(&format!("conflict-{}", strategy.name()), "b.txt");
+            let head = git(&mine, &["rev-parse", "HEAD"]).unwrap();
+            let error = Remote::Pull(strategy).run(&mine).unwrap_err();
+            assert!(error.ends_with("The pull stopped on a conflict and was undone."), "{strategy:?}: {error}");
+            assert!(!in_progress(&mine, "merge") && !in_progress(&mine, "rebase"), "{strategy:?}: nothing left under way");
+            assert_eq!(git(&mine, &["rev-parse", "HEAD"]).unwrap(), head, "{strategy:?}: HEAD back where it was");
+            assert_eq!(git(&mine, &["status", "--porcelain"]).unwrap(), "", "{strategy:?}: a clean tree");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
+    #[test]
+    fn a_stopped_git_ends_and_says_so() {
+        let stop = Stop::default();
+        let dir = std::env::temp_dir();
+        stop.stop();
+        assert_eq!(git_stoppable(&dir, &["--version"], &stop), Err("Stopped.".to_owned()), "stopped before it starts");
+        let stop = Stop::default();
+        assert!(git_stoppable(&dir, &["--version"], &Stop::default()).unwrap().starts_with("git version"));
+        // A git that would wait for a minute (a `sleep` alias) ends at once.
+        let later = stop.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            later.stop();
+        });
+        let started = std::time::Instant::now();
+        let result = git_stoppable(&dir, &["-c", "alias.wait=!sleep 60", "wait"], &stop);
+        stopper.join().unwrap();
+        assert_eq!(result, Err("Stopped.".to_owned()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn pull_strategies_serialise_as_settings_writes_them() {
+        let names: Vec<String> = PullStrategy::ALL.iter().map(|p| serde_json::to_string(p).unwrap()).collect();
+        assert_eq!(names, [r#""ff-only""#, r#""merge""#, r#""rebase""#]);
+        assert_eq!(PullStrategy::default(), PullStrategy::FastForward);
+        assert_eq!(PullStrategy::FastForward.suffix(), "");
+    }
+
+    #[test]
+    fn git_is_found() {
+        let git = GitInstall::find().expect("the tests run git");
+        assert!(git.version.starts_with("git version "), "{git:?}");
+    }
 
     #[test]
     fn decorations_fold_a_tracking_remote_into_its_branch() {

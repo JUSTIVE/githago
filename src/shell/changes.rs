@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 use crate::git::{Change, DiffSource, Discard, FileChange};
 use crate::shell::details::{change_glyph, first_files, pane_header, show_all};
 use crate::store::{FileView, Store, store};
-use crate::ui::controls::{
+use crate::ui::controls::{tracks_editing, 
     Size, Variant, button, checkbox, empty_state, file_row, glide, icon_button, section_header, segment, skeleton, skeleton_bar,
 };
 use crate::ui::icons::Icon;
@@ -190,7 +190,7 @@ fn composer(store: Store) -> impl IntoElement {
                         .items_center()
                         .pr_3()
                         .child(
-                            input()
+                            tracks_editing(input())
                                 .value(move || store.summary.get())
                                 .on_change(move |text: &str| store.summary.set(text.to_owned()))
                                 .placeholder("Commit summary")
@@ -211,7 +211,7 @@ fn composer(store: Store) -> impl IntoElement {
                         ),
                 )
                 .child(
-                    input()
+                    tracks_editing(input())
                         .value(move || store.description.get())
                         .on_change(move |text: &str| store.description.set(text.to_owned()))
                         .placeholder("Description")
@@ -229,7 +229,12 @@ fn composer(store: Store) -> impl IntoElement {
 
 pub fn changes() -> impl IntoElement {
     let store = store();
-    on_key("mod+enter", move |_| store.commit());
+    let prefs = crate::prefs::prefs();
+    on_key("mod+enter", move |_| {
+        if !prefs.shown.get_untracked() {
+            store.commit();
+        }
+    });
     let unstaged = computed(move || store.snapshot.with(|s| s.unstaged.clone()));
     let staged = computed(move || store.snapshot.with(|s| s.staged.clone()));
     let unstaged_open = signal(true);

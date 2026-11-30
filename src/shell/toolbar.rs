@@ -9,8 +9,9 @@ use nsh_core::{
 };
 
 use crate::git::Remote;
+use crate::prefs::prefs;
 use crate::store::store;
-use crate::ui::controls::{IconSize, busy_icon_button, tool_button, tool_button_bound, with_hint};
+use crate::ui::controls::{IconSize, busy_icon_button, hint_bound, tool_button, tool_button_bound, with_hint};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, typography::Type};
 
@@ -34,35 +35,34 @@ fn group(items: impl IntoIterator<Item = View>) -> View {
 /// bar's Dismiss to give it the focus.
 pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
     let store = store();
-    let busy = move || store.busy.get();
+    let prefs = prefs();
+    // A repository not read yet takes no action (Store::run_then).
+    let busy = move || store.busy.get() || !store.loaded.get();
     // Actions with no handler yet are disabled, not presses that do nothing.
     let later = |glyph: Icon, label: &'static str| with_hint(tool_button(glyph, label, || {}).disabled(true), label);
-    let tool = |glyph: Icon, label: &'static str, f: Box<dyn Fn()>, busy: Box<dyn Fn() -> bool>| {
-        with_hint(tool_button(glyph, label, f).disabled(busy), label)
+    let tool = |glyph: Icon, label: &'static str, tip: &'static str, f: Box<dyn Fn()>, busy: Box<dyn Fn() -> bool>| {
+        with_hint(tool_button(glyph, label, f).disabled(busy), tip)
     };
     let do_refresh = move || {
         store.refresh();
         store.refresh_hub();
     };
-    on_key("mod+r", move |_| do_refresh());
-    // ⌘Z and ⇧⌘Z are the text field's own while one is being edited.
-    let keys = KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
-    let browsing = move || store.prompt.with_untracked(Option::is_none);
-    on_key_with("mod+z", keys, move |_| {
-        if browsing() {
-            store.undo();
-        }
-    });
-    on_key_with("mod+shift+z", keys, move |_| {
-        if browsing() {
-            store.redo();
-        }
-    });
+    // ⌘R, ⌘Z and ⇧⌘Z are the menu bar's (shell::menu_bar).
+    let pull = move || prefs.get(|s| s.pull);
+    let pull_tip = move || SharedString::from(format!("Pull{} (⇧⌘P)", pull().suffix()));
     let undo_label = move || SharedString::from(store.undo_label().unwrap_or_else(|| "Nothing to undo".to_owned()));
     let redo_label = move || SharedString::from(store.redo_label().unwrap_or_else(|| "Nothing to redo".to_owned()));
     let undo = tool_button_bound(Icon::Undo, undo_label, "⌘Z", move || busy() || store.undo_label().is_none(), move || store.undo());
     let redo = tool_button_bound(Icon::Redo, redo_label, "⇧⌘Z", move || busy() || store.redo_label().is_none(), move || store.redo());
-    let remote = move || store.remote.get().map(|r| format!("· {}…", r.label()));
+    // A background fetch says so quietly; a failed one leaves a quiet note,
+    // never the error bar.
+    let r = store.remote();
+    let remote = move || match r.running.get() {
+        Some(running) => Some(format!("· {}…", running.label())),
+        None if r.background.get() => Some(format!("· {}…", Remote::Fetch.label())),
+        None => r.fetch_note.with(Option::is_some).then(|| "· Couldn't fetch".to_owned()),
+    };
+    let quiet = move || r.running.get().is_none() && (r.background.get() || r.fetch_note.with(Option::is_some));
     view()
         .h(px(t::TOOLBAR_H))
         .flex_shrink_0()
@@ -91,10 +91,21 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
                             move || remote().is_some(),
                             move || {
                                 let arrive = motion().entering(motion::rise());
-                                Type::Meta
-                                    .apply(text(move || remote().unwrap_or_default()))
-                                    .text_color(move || theme().primary)
-                                    .bind_motion(&arrive)
+                                let line = move || {
+                                    Type::Meta
+                                        .apply(text(move || remote().unwrap_or_default()))
+                                        .text_color(move || if quiet() { theme().muted_foreground } else { theme().primary })
+                                };
+                                // The failure's reason as a hint, only while it shows:
+                                // an empty hint would open a blank pill.
+                                let failed = move || r.running.get().is_none() && !r.background.get() && r.fetch_note.with(Option::is_some);
+                                view().bind_motion(&arrive).child(dynamic(move || {
+                                    if failed() {
+                                        untracked(|| view().tooltip(hint_bound(move || r.fetch_note.get().unwrap_or_default())).child(line()).into_element())
+                                    } else {
+                                        untracked(|| line().into_element())
+                                    }
+                                }))
                             },
                         )),
                 ),
@@ -108,14 +119,16 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
                 .gap_4()
                 .child(group([undo, redo]))
                 .child(group([
-                    tool(Icon::Fetch, "Fetch", Box::new(move || store.sync(Remote::Fetch)), Box::new(busy)),
-                    tool(Icon::Pull, "Pull", Box::new(move || store.sync(Remote::Pull)), Box::new(busy)),
-                    tool(Icon::Push, "Push", Box::new(move || store.sync(Remote::Push)), Box::new(busy)),
+                    tool(Icon::Fetch, "Fetch", "Fetch (⇧⌘F)", Box::new(move || store.sync(Remote::Fetch)), Box::new(busy)),
+                    view().tooltip(hint_bound(pull_tip)).child(
+                        tool_button(Icon::Pull, "Pull", move || store.sync(Remote::Pull(untracked(pull)))).disabled(busy),
+                    ),
+                    tool(Icon::Push, "Push", "Push (⌘P)", Box::new(move || store.sync(Remote::Push)), Box::new(busy)),
                 ]))
                 .child(group([later(Icon::Branch, "Branch"), later(Icon::Stash, "Stash"), later(Icon::Pop, "Pop")]))
                 .child(group([
                     later(Icon::Terminal, "Terminal"),
-                    tool(Icon::Github, "GitHub", Box::new(move || store.browse_github()), Box::new(|| false)),
+                    tool(Icon::Github, "GitHub", "GitHub", Box::new(move || store.browse_github()), Box::new(|| false)),
                 ])),
         )
         .child(group([

@@ -448,7 +448,11 @@ fn commit_list(store: Store) -> impl IntoElement {
         }
     });
     let keys = KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
-    let browsing = move || store.prompt.with_untracked(Option::is_none) && store.diff.with_untracked(Option::is_none);
+    let prefs = crate::prefs::prefs();
+    // Not while Settings covers the repository.
+    let browsing = move || {
+        !prefs.shown.get_untracked() && store.prompt.with_untracked(Option::is_none) && store.diff.with_untracked(Option::is_none)
+    };
     on_key_with("down", keys, move |_| {
         if browsing() {
             store.step_selection(1);

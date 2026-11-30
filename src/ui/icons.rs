@@ -49,6 +49,10 @@ pub enum Icon {
     Alert,
     /// Copy to the clipboard.
     Copy,
+    /// The light appearance (Settings).
+    Sun,
+    /// The dark appearance (Settings).
+    Moon,
 }
 
 impl Icon {
@@ -100,6 +104,8 @@ impl Icon {
             Icon::Unified => r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 12h8M8 15h5"/>"#,
             Icon::Split => r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16"/><path d="M7 9h2.5M7 12h2.5M14.5 9H17M14.5 12H17"/>"#,
             Icon::Alert => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5"/><path d="M12 16.2v.3"/>"#,
+            Icon::Sun => r#"<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>"#,
+            Icon::Moon => r#"<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>"#,
             Icon::Copy => r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>"#,
         }
     }

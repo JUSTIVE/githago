@@ -74,7 +74,12 @@ pub fn sidebar() -> impl IntoElement {
     let worktrees_open = signal(true);
     let stashes_open = signal(false);
     let filter = element_ref();
-    on_key("alt+mod+f", move |_| filter.focus());
+    let prefs = crate::prefs::prefs();
+    on_key("alt+mod+f", move |_| {
+        if !prefs.shown.get_untracked() {
+            filter.focus();
+        }
+    });
 
     let count = move |pick: fn(&crate::git::Snapshot) -> usize| move || store.snapshot.with(pick);
 

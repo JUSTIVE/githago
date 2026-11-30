@@ -496,7 +496,7 @@ pub fn field(placeholder: &'static str, value: Signal<String>) -> nsh_base::Inpu
 
 /// [`field`]'s look on an input the caller wires.
 pub fn flat_input(placeholder: &'static str) -> nsh_base::Input {
-    input()
+    tracks_editing(input())
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().primary))
@@ -692,4 +692,461 @@ pub fn empty_state(title: impl IntoReactive<SharedString>, ty: Type, hint: impl 
         .child(Type::Meta.apply(text(hint)).text_center().mt_2())
         .child(action.map(|a| view().mt_6().child(a)))
         .child(view().flex_grow(2.0))
+}
+
+// --- Settings' controls (docs/design/settings.md, section 3) -------------
+
+/// Whether a text field has the keyboard, for the Edit menu (its Undo and
+/// Redo are the field's then). Made once, at the root.
+#[derive(Clone, Copy)]
+struct Editing(Signal<bool>);
+
+/// Starts following whether a text field is edited ([`editing`]). Call
+/// once, in the root.
+pub fn provide_editing() {
+    provide_context(Editing(signal(false)));
+}
+
+/// A text field has the keyboard (tracked).
+pub fn editing() -> bool {
+    use_context::<Editing>().is_some_and(|Editing(e)| e.get())
+}
+
+/// `field` tells [`editing`] when it takes and loses the keyboard.
+pub fn tracks_editing(field: nsh_base::Input) -> nsh_base::Input {
+    let Some(Editing(editing)) = use_context::<Editing>() else { return field };
+    // A field that goes while focused hears no blur.
+    cleanup(move || editing.set(false));
+    field.on_focus(move || editing.set(true)).on_blur(move || editing.set(false))
+}
+
+/// A section of Settings: its title (Title, a header for screen readers),
+/// 16 below it the first setting, and 24 between settings.
+pub fn settings_section(title: &'static str, settings: impl IntoIterator<Item = View>) -> View {
+    view()
+        .gap_4()
+        .child(Type::Title.apply(text(title)).role(AccessibilityRole::Header))
+        .child(view().gap_6().children(settings))
+}
+
+/// One setting: its name (Heading), an optional description (Meta) 4
+/// under it, then the control 8 under that. All on the column's spine.
+pub fn setting(label: &'static str, description: Option<&'static str>, control: impl IntoElement) -> View {
+    view()
+        .gap_2()
+        .child(
+            view()
+                .gap_1()
+                .child(Type::Heading.apply(text(label)))
+                .child(description.map(|d| Type::Meta.apply(text(d)))),
+        )
+        .child(control)
+}
+
+/// A segmented choice of a few options (Appearance, Fetch automatically):
+/// one Tab stop whose arrows move and choose, one `secondary` fill that
+/// slides to the chosen segment. `options` are a glyph (or none), the
+/// segment's text, and what screen readers call it. Each change of
+/// `focus` (and its first value) gives the chosen segment the keyboard.
+pub fn choice(
+    label: &'static str,
+    options: Vec<(Option<Icon>, &'static str, &'static str)>,
+    selected: impl Fn() -> usize + Copy + 'static,
+    on_change: impl Fn(usize) + Copy + 'static,
+    focus: Option<Signal<u64>>,
+) -> impl IntoElement {
+    let refs: Vec<ElementRef> = options.iter().map(|_| element_ref()).collect();
+    let frames = signal(vec![(0.0_f32, 0.0_f32); options.len()]);
+    // A focus asked for before the segments are laid out waits for them:
+    // a view takes the keyboard once it is on screen.
+    let pending = stored(false);
+    if let Some(focus) = focus {
+        let refs = refs.clone();
+        effect(move || {
+            focus.get();
+            let at = untracked(selected);
+            if frames.with_untracked(|f| f.get(at).is_some_and(|b| b.1 > 0.0)) {
+                refs[at].focus();
+            } else {
+                pending.replace(true);
+            }
+        });
+    }
+    let x = animated_value(0.0);
+    let placed = stored(false);
+    effect(move || {
+        let at = selected();
+        let Some((to, width)) = frames.with(|f| f.get(at).copied()) else { return };
+        if width <= 0.0 {
+            return;
+        }
+        if reduce_motion() || !placed.replace(true) {
+            x.set(to);
+        } else {
+            x.timing(to, motion::BASE, Easing::EaseInOut);
+        }
+    });
+    let width = move || px(frames.with(|f| f.get(selected()).map_or(0.0, |b| b.1)));
+    let fill = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .h(px(size::MD))
+        .w(width)
+        .rounded(radius::md())
+        .bg(move || theme().secondary)
+        .accessibility_elements_hidden(true)
+        .bind_translate_x(&x);
+    // One Tab stop, the chosen segment; while one has the keyboard the
+    // arrows move it and choose (WAI-ARIA's radio group, as
+    // `nsh_base::radio_group`, which cannot be given the focus by a ref).
+    let count = options.len();
+    let focused = signal(false);
+    {
+        let refs = refs.clone();
+        effect(move || {
+            if !focused.get() {
+                return;
+            }
+            for (key, by) in [("right", 1), ("down", 1), ("left", count - 1), ("up", count - 1)] {
+                let refs = refs.clone();
+                on_key_with(key, KeyOptions { for_focus: true, ..KeyOptions::default() }, move |_| {
+                    let next = (untracked(selected) + by) % count;
+                    on_change(next);
+                    refs[next].focus();
+                });
+            }
+        });
+    }
+    let segments = options.into_iter().enumerate().map(move |(i, (glyph, caption, name))| {
+        let chosen = move || selected() == i;
+        let me = refs[i];
+        view()
+            .element_ref(&me)
+            .on_press(move || on_change(i))
+            .accessibility_state(move || {
+                let on = chosen();
+                AccessibilityState {
+                    checked: Some(if on { nsh_core::Checked::True } else { nsh_core::Checked::False }),
+                    selected: on,
+                    ..AccessibilityState::default()
+                }
+            })
+            .role(AccessibilityRole::Radio)
+            .label(name)
+            .focusable(chosen)
+            .on_focus(move || focused.set(true))
+            .on_blur(move || focused.set(false))
+            .on_layout(move |b: &Bounds<Points>| {
+                let frame = (b.origin.x.0, b.size.width.0);
+                frames.update(|f| {
+                    if let Some(slot) = f.get_mut(i) {
+                        *slot = frame;
+                    }
+                });
+                if frame.1 > 0.0 && untracked(selected) == i && pending.replace(false) {
+                    me.focus();
+                }
+            })
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .h(px(size::MD))
+            .px_3()
+            .rounded(radius::md())
+            .transition_colors()
+            .duration(motion::INSTANT)
+            .text_color(move || if chosen() { theme().foreground } else { theme().muted_foreground })
+            // An unselected segment's wash is `muted`; the chosen one has
+            // none, because the sliding fill is its background (a pointer
+            // left on a segment just chosen must not hide the slide). The
+            // variant is built once, so which it is reads `chosen` in the
+            // colour's binding, not here.
+            .hover(move |h| {
+                h.text_color(move || theme().foreground)
+                    .bg(move || if chosen() { theme().muted.opacity(0.0) } else { theme().muted })
+            })
+            .active(|s| s.bg(move || theme().input).scale(motion::PRESS))
+            .focus_visible(focus_ring)
+            .disabled_style(|s| s.opacity(0.35))
+            .child(glyph.map(|g| icon(g, size::GLYPH_SM)))
+            .child(text(caption).text_sm())
+    });
+    view()
+        .role(AccessibilityRole::Radiogroup)
+        .label(label)
+        .relative()
+        .flex_row()
+        .self_start()
+        .gap(px(2.0))
+        .child(fill)
+        .children(segments.collect::<Vec<_>>())
+}
+
+/// An accent's swatch in a row of them (inside a radio group the caller
+/// names "Accent"): a 20 pt disc of its colour, a check on the chosen one.
+pub fn swatch(accent: t::Accent, selected: impl Fn() -> bool + Copy + 'static, on_choose: impl Fn() + 'static) -> impl IntoElement {
+    let check = motion();
+    let first = stored(true);
+    effect(move || {
+        let on = selected();
+        let instant = reduce_motion() || first.replace(false);
+        let (opacity, scale) = if on { (1.0, 1.0) } else { (0.0, 0.6) };
+        if instant {
+            check.value(MotionChannel::Opacity).set(opacity);
+            check.value(MotionChannel::Scale).set(scale);
+        } else {
+            // In: grows from (0, 0.6) to rest; out: shrinks from rest to it.
+            let hidden = [(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, 0.6)];
+            if on {
+                check.play(motion::enter(motion::BASE, Easing::EaseOut, &hidden));
+            } else {
+                check.play(motion::exit(motion::FAST, Easing::EaseIn, &hidden));
+            }
+        }
+    });
+    nsh_base::radio()
+        .checked(selected)
+        .on_change(move |_: &bool| on_choose())
+        .accessibility_label(accent.name())
+        .hit_slop(EdgeInsets::all(px(4.0)))
+        .size(px(20.0))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(move || accent.swatch())
+        .outline_offset(px(2.0))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.outline(px(2.0)).outline_color(move || theme().input))
+        .active(|s| s.scale(0.9))
+        .focus_visible(|s| s.outline(px(2.0)).outline_offset(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.35))
+        .child(icon(Icon::Check, 12.0).text_color(move || accent.swatch_foreground()).bind_motion(&check))
+}
+
+/// A switch and its label: the track (28 × 16, `input`, `primary` while
+/// on) on the spine, its thumb gliding 12 pt, then 12 pt and the label
+/// (Heading) with its description (Meta) 4 under it.
+pub fn switch(
+    label: &'static str,
+    description: Option<&'static str>,
+    on: impl Fn() -> bool + Copy + 'static,
+    on_change: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    nsh_base::switch()
+        .checked(on)
+        .on_change(move |v: &bool| on_change(*v))
+        .accessibility_label(label)
+        .flex_row()
+        .items_start()
+        .gap_3()
+        .self_start()
+        .rounded(radius::sm())
+        .focus_visible(|s| s.outline(px(2.0)).outline_offset(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.35))
+        .track_style(|s| {
+            s.w(px(28.0))
+                .h(px(16.0))
+                .mt(px(2.0))
+                .p(px(2.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(move || theme().input)
+                .transition_colors()
+                .duration(motion::FAST)
+                .checked(|s| s.bg(move || theme().primary))
+        })
+        .thumb_style(|s| {
+            s.size(px(12.0))
+                .rounded_full()
+                .bg(move || theme().muted_foreground)
+                .transition_transform()
+                .duration(if reduce_motion() { 0.0 } else { motion::FAST })
+                .checked(|s| s.bg(move || theme().primary_foreground).translate_x(px(12.0)))
+        })
+        .child(
+            view()
+                .gap_1()
+                .child(Type::Heading.apply(text(label)))
+                .child(description.map(|d| Type::Meta.apply(text(d)))),
+        )
+}
+
+/// A radio of a vertical group (Pull): a 16 pt disc (`primary` with a dot
+/// while checked), 8 pt, its label (Body) and description (Meta) under
+/// it, which screen readers hear as its hint.
+pub fn radio(
+    label: &'static str,
+    description: &'static str,
+    checked: impl Fn() -> bool + Copy + 'static,
+    on_choose: impl Fn() + 'static,
+) -> impl IntoElement {
+    let dot = animated_value(if untracked(checked) { 1.0 } else { 0.0 });
+    effect(move || {
+        let to = if checked() { 1.0 } else { 0.0 };
+        if reduce_motion() {
+            dot.set(to);
+        } else {
+            dot.timing(to, motion::FAST, Easing::EaseOut);
+        }
+    });
+    nsh_base::radio()
+        .checked(checked)
+        .on_change(move |_: &bool| on_choose())
+        .accessibility_label(label)
+        .group()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .self_start()
+        .rounded(radius::sm())
+        .focus_visible(|s| s.outline(px(2.0)).outline_offset(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.35))
+        .child(
+            view()
+                .size(px(16.0))
+                .mt(px(2.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .transition_colors()
+                .duration(motion::INSTANT)
+                .bg(move || if checked() { theme().primary } else { theme().input })
+                .group_hover(move |s| {
+                    if checked() { s.bg(move || theme().primary.opacity(0.9)) } else { s.bg(move || theme().muted_foreground.opacity(0.35)) }
+                })
+                .group_active(|s| s.scale(motion::PRESS_ICON))
+                .accessibility_elements_hidden(true)
+                .child(view().size(px(6.0)).rounded_full().bg(move || theme().primary_foreground).bind_scale(&dot)),
+        )
+        .child(view().gap_1().child(Type::Body.apply(text(label))).child(Type::Meta.apply(text(description))))
+}
+
+/// A command to run in Terminal (`gh auth login`), on a `secondary` well,
+/// selectable, with Copy, whose glyph swaps to a check once copied.
+pub fn command_line(command: &'static str) -> View {
+    let copied = signal(false);
+    let label = move || SharedString::from(if copied.get() { "Copied" } else { "Copy command" });
+    let glyph = |which: Icon, shown: bool| {
+        let m = motion();
+        // The first pass places the glyph without playing; after it, the
+        // incoming glyph grows in from (0, 0.6) and the outgoing one
+        // shrinks out to it.
+        let first = stored(true);
+        effect(move || {
+            let on = copied.get() == shown;
+            let hidden = [(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, 0.6)];
+            if reduce_motion() || first.replace(false) {
+                let (opacity, scale) = if on { (1.0, 1.0) } else { (0.0, 0.6) };
+                m.value(MotionChannel::Opacity).set(opacity);
+                m.value(MotionChannel::Scale).set(scale);
+            } else if on {
+                m.play(motion::enter(motion::BASE, Easing::EaseOut, &hidden));
+            } else {
+                m.play(motion::exit(motion::BASE, Easing::EaseOut, &hidden));
+            }
+        });
+        icon(which, size::GLYPH_SM).bind_motion(&m)
+    };
+    let copy = icon_frame("Copy command".into(), IconSize::Sm)
+        .accessibility_label(move || Some(label()))
+        .on_press(move || {
+            set_clipboard(command);
+            copied.set(true);
+            set_timeout(Duration::from_millis(1500), move || copied.set(false));
+        })
+        .child(
+            view()
+                .relative()
+                .size(px(size::GLYPH_SM))
+                .child(view().absolute().child(glyph(Icon::Copy, false)))
+                .child(view().absolute().child(glyph(Icon::Check, true))),
+        );
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .self_start()
+        .h(px(size::MD))
+        .pl_2()
+        .pr(px(2.0))
+        .rounded(radius::md())
+        .bg(move || theme().secondary)
+        .role(AccessibilityRole::Group)
+        .label(format!("Command: {command}"))
+        .child(Type::Mono.apply(text(command)).text_color(move || theme().foreground).selectable(true))
+        .child(view().tooltip(hint_bound(label)).child(copy))
+}
+
+/// A footer row of the rail (Open repository, Settings): a 24 pt
+/// `secondary` well with a glyph, then the label; the `rail_selection`
+/// fill and a medium label while `selected`.
+pub fn rail_item(
+    glyph: Icon,
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    base_button()
+        .on_press(on_press)
+        .accessibility_label(label)
+        .selected(selected)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(36.0))
+        .mx_2()
+        .px_2()
+        .rounded(radius::md())
+        .text_color(move || theme().muted_foreground)
+        .transition_colors()
+        .duration(motion::FAST)
+        .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
+        .active(|s| s.bg(move || theme().sidebar_accent))
+        .style_with(move |s| if selected() { s.bg(t::rail_selection).text_color(move || theme().foreground) } else { s })
+        .focus_visible(focus_ring)
+        .child(
+            view()
+                .size(px(size::SM))
+                .items_center()
+                .justify_center()
+                .rounded(radius::md())
+                .bg(move || theme().secondary)
+                .child(icon(glyph, size::GLYPH_SM)),
+        )
+        .child(Type::Body.apply(text(label)).style_with(move |s| if selected() { s.font_weight(FontWeight::MEDIUM) } else { s }))
+}
+
+/// `path` with the home folder written `~`.
+pub fn tilde(path: &std::path::Path) -> String {
+    let full = path.display().to_string();
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && full.starts_with(&home) => format!("~{}", &full[home.len()..]),
+        _ => full,
+    }
+}
+
+/// An open repository in Settings: its monogram, name (Body) and path
+/// (Mono, `~` for home, truncating at its end), and `actions` at the end,
+/// always shown. Not pressable itself.
+pub fn repository_row(name: &str, path: &std::path::Path, actions: Vec<nsh_base::ButtonElement>) -> View {
+    let full = path.display().to_string();
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_h(px(44.0))
+        .label(format!("{name}, {full}"))
+        .child(monogram(name, size::SM))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(Type::Body.apply(text(name.to_owned())).truncate())
+                .child(view().tooltip(hint(full)).child(Type::Mono.apply(text(tilde(path))).truncate().selectable(true))),
+        )
+        .child(view().flex_row().items_center().gap_1().flex_shrink_0().children(actions))
 }
