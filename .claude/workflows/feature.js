@@ -191,7 +191,8 @@ if (open.length) {
     `The githago change "${request}" passed review. Commit it and push.\n` +
       `- Stage only the change's files and any specs/ or docs/design/ files the review produced (never .omc/ or target/).\n` +
       `- Commit message: a subject under 72 characters, then a body saying what changed and why, ` +
-      `and what the reviews checked (design, TLA+ models and their results, performance numbers). ` +
+      `and what the reviews that ran (${REVIEWERS.map((r) => r.key).join(', ')}) checked: ` +
+      `TLA+ models and their results, performance numbers${visual ? ', design criteria' : ''}. Name no review that did not run. ` +
       `End with the line: Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n` +
       `- git push to the current branch's upstream.\nFiles: ${impl.files.join(', ')}`,
     { label: 'commit and push', phase: 'Ship', agentType: 'implementer', schema: SHIPPED },

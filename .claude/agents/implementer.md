@@ -33,7 +33,8 @@ Rules:
 - If a `specs/*.tla` model covers code you change, keep the model's action comments
   true, or say in your report that the model needs updating.
 
-Before you finish, run and make pass:
+Before you finish, run and make pass (`cargo clean -p githago` first if anyone else
+may have built in this checkout, so no stale test binary is run):
 ```sh
 cargo build
 cargo test

@@ -44,7 +44,10 @@ data from git or the user), stale reads (a value read in a component body that s
 be a binding), races between a listener and a task, index-based state that a refresh
 invalidates, and git commands that can leave the repository mid-operation.
 
-Never weaken a property or the model to get a pass, and do not edit product code.
+Never weaken a property or the model to get a pass, and do not edit product code. To
+try a mutation of the code, change a copy (`cp -R` the repository into the scratchpad,
+with its own `CARGO_TARGET_DIR`), never the repository itself: a build of mutated
+code in the repository's `target/` leaves stale test binaries behind.
 
 Report findings, each with: severity (`blocker`: a promise can break; `major`; `minor`),
 the promise, the counterexample retold in the code's words (or the code path), the

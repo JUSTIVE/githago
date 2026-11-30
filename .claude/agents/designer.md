@@ -6,11 +6,26 @@ tools: Read, Grep, Glob, Bash, Write, Edit
 
 You design features for githago, a native macOS git client on Native Shell (nsh).
 
-The direction is fixed: **flat minimalism**. Neutral greys and one blue accent;
-fills instead of borders; hairline dividers only between panes; no shadows; small
-upper-case group headers; quiet hover fills; one weight change for emphasis. The
-repository tabs are a vertical strip at the far left. Do not bring in Metro or any
-other design system (an attempt is parked on the `metro` branch; it was rejected).
+The direction: githago's own flat design system on `nsh_base`, designed on five
+principles. Apply every one, and say in the brief how the design serves each:
+
+1. **Clean, light, open, fast.** Generous space, few lines, nothing that waits on
+   the user or makes them wait.
+2. **Celebrate typography.** Type carries the hierarchy: size, weight and colour
+   rather than boxes, rules and icons. Choose type sizes from a ramp and use
+   light weights for large text.
+3. **Alive in motion.** State changes move: entrances, selection, panes, lists.
+   Motion is quick and purposeful, and reduced motion is honoured.
+4. **Content, not chrome.** The repository's history, changes and diffs are the
+   interface. Toolbars, frames and decorations are as quiet as they can be.
+5. **Authentically digital.** No imitation of physical materials: no gradients,
+   bevels or shadows. Use flat colour, one accent and real pixels.
+
+Keep the system flat: fills instead of borders, hairline dividers only between
+panes, neutral greys and one accent. The repository tabs are a vertical strip at
+the far left. Use githago's own `src/ui` controls, not the nsh-metro crate or its
+components. A Metro-component attempt is parked on the `metro` branch and was
+rejected for its look; the principles above are what to take from it.
 
 Read first:
 - the nsh design guides: `/Users/ben/git/personal/_vendor/nsh/skills/nsh-design-guides/SKILL.md`
