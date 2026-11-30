@@ -61,3 +61,20 @@ pub const SIDEBAR_W: f32 = 236.0;
 pub const CHANGES_W: f32 = 360.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
+
+/// Motion tokens, in milliseconds (the design guides' "Define motion
+/// tokens once"). Under reduced motion nothing uses them: changes jump.
+/// The whole scale is kept, some steps not used yet.
+#[allow(dead_code)]
+pub mod motion {
+    /// A hover wash, a color change.
+    pub const INSTANT: f32 = 120.0;
+    /// A press, a control's state.
+    pub const FAST: f32 = 180.0;
+    /// Moving into place: a glyph settling, a selection sliding.
+    pub const BASE: f32 = 240.0;
+    /// Reveals: a menu or dialog opening.
+    pub const SLOW: f32 = 360.0;
+    /// A busy glyph's half turn (a full turn in 900 ms): calm, not urgent.
+    pub const SPIN_HALF_TURN: f32 = 450.0;
+}

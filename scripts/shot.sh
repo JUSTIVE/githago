@@ -4,7 +4,8 @@
 #
 #   scripts/shot.sh <repository> <out.png> [scene] [light|dark]
 #
-# scene: history (default), commit, diff, split, prompt, error
+# scene: history (default), commit, diff, split, prompt, error, load-error,
+# loading
 # (src/shell/scene.rs). The image is scaled to 1600 px wide.
 set -eu
 repo=$1 out=$2 scene=${3:-history} appearance=${4:-dark}

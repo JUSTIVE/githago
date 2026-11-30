@@ -219,7 +219,13 @@ impl Store {
         this.loading.set(true);
         let owner = self.owner.with(|o| *o);
         owner.run(|| spawn(async move {
-            let result = blocking(move || Snapshot::load(&dir)).await;
+            let result = blocking(move || {
+                let snapshot = Snapshot::load(&dir);
+                #[cfg(debug_assertions)]
+                load_hold::after_read();
+                snapshot
+            })
+            .await;
             let (apply, in_flight) = this.loads.with(|l| (l.finish(generation), l.in_flight()));
             batch(|| {
                 if apply {
@@ -237,7 +243,19 @@ impl Store {
         }));
     }
 
-    /// Asks GitHub for the pull requests and issues again.
+    /// The error bar's Dismiss: clears both errors, then reads the
+    /// repository again, so a window left stale by a failed read always
+    /// has a load in flight or the error (specs/StoreRefreshError.tla,
+    /// `Dismiss`). A read that fails again brings the error back.
+    pub fn dismiss_error(&self) {
+        batch(|| {
+            self.error.set(None);
+            self.load_error.set(None);
+        });
+        self.refresh();
+    }
+
+        /// Asks GitHub for the pull requests and issues again.
     pub fn refresh_hub(&self) {
         let this = *self;
         let dir = self.dir.with(|d| d.clone());
@@ -263,7 +281,7 @@ impl Store {
         let this = *self;
         let root = self.root();
         this.busy.set(true);
-        let owner = self.owner.with(|o| o.clone());
+        let owner = self.owner.with(|o| *o);
         owner.run(|| spawn(async move {
             let result = blocking(move || work(&root)).await.unwrap_or_else(|e| Err(e.to_string()));
             batch(|| {
@@ -424,6 +442,61 @@ impl Store {
 
     pub fn change_count(&self) -> usize {
         self.snapshot.with(|s| s.staged.len() + s.unstaged.len())
+    }
+}
+
+/// Debug builds only, for tests: holds a load after it has read the
+/// repository and before `Loads::finish`, so a test can make loads finish
+/// in the order it chooses (`tests/refresh.rs`). Release builds have no
+/// such hook.
+#[cfg(debug_assertions)]
+pub mod load_hold {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+
+    /// The gate the next load to read waits at, if a test set one.
+    static NEXT: Mutex<Option<Gate>> = Mutex::new(None);
+
+    /// A load held by [`hold_next`].
+    pub struct Held {
+        read: mpsc::Receiver<()>,
+        release: mpsc::Sender<()>,
+    }
+
+    /// The next load to read the repository waits, once it has read it,
+    /// until the returned [`Held`] is released (or dropped).
+    pub fn hold_next() -> Held {
+        let (read_tx, read) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        *NEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((read_tx, release_rx));
+        Held { read, release }
+    }
+
+    impl Held {
+        /// Waits until the held load has read the repository.
+        ///
+        /// # Errors
+        ///
+        /// When no load has read it within `timeout`.
+        pub fn wait_read(&self, timeout: Duration) -> Result<(), String> {
+            self.read.recv_timeout(timeout).map_err(|e| format!("the held load did not read: {e}"))
+        }
+
+        /// Lets the held load finish.
+        pub fn release(self) {
+            let _ = self.release.send(());
+        }
+    }
+
+    /// Called on the blocking thread after `Snapshot::load`.
+    pub(super) fn after_read() {
+        let gate = NEXT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some((read, release)) = gate {
+            let _ = read.send(());
+            let _ = release.recv();
+        }
     }
 }
 

@@ -100,7 +100,8 @@ LoadingInFlight == loading = (loads /= {})
 
 ShowsDisk == loads = {} => shown = disk
 
-\* The regression: when the last live load finishes, the spinner goes off.
+\* The regression: when the last live load finishes, `loading` goes off
+\* (and the toolbar's Refresh glyph settles).
 \* (Before the fix every Finish cleared `loading`, so this held there.)
 OffAfterLastFinish ==
     [][(\E l \in loads : Finish(l)) /\ loads' = {} => ~loading']_vars

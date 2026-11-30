@@ -15,12 +15,13 @@ mod sidebar;
 mod toolbar;
 
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, prelude::*};
 
 use crate::store::store;
 use crate::workspace::workspace;
 use crate::ui::controls::icon_button;
 use crate::ui::icons::Icon;
+use crate::ui::theme as t;
 
 /// The window: the repository tabs down the left, and the open
 /// repository beside them, made again when another tab is shown.
@@ -66,10 +67,20 @@ fn repository() -> impl IntoElement {
     let store = store();
     #[cfg(debug_assertions)]
     scene::apply(store);
+    let refresh = element_ref();
+    // The Dismiss button has the keyboard focus (Tab took it there).
+    let dismiss = element_ref();
+    let dismiss_focused = stored(false);
+    dismiss.on_focus_in(move || {
+        dismiss_focused.replace(true);
+    });
+    dismiss.on_focus_out(move || {
+        dismiss_focused.replace(false);
+    });
     view()
         .relative()
         .flex_1()
-        .child(toolbar::toolbar())
+        .child(toolbar::toolbar(refresh))
         .child(when(
             move || store.error.get().or(store.load_error.get()).is_some(),
             move || {
@@ -86,10 +97,24 @@ fn repository() -> impl IntoElement {
                             .text_sm()
                             .selectable(true),
                     )
-                    .child(icon_button(Icon::Close, "Dismiss", move || {
-                        store.error.set(None);
-                        store.load_error.set(None);
-                    }))
+                    .child(
+                        icon_button(Icon::Close, "Dismiss", move || {
+                            // The user closed it: the panes below glide up.
+                            if !reduce_motion() {
+                                animate_layout(LayoutAnimation::all(LayoutTransition::new(
+                                    LayoutCurve::EaseInEaseOut,
+                                    t::motion::BASE,
+                                )));
+                            }
+                            store.dismiss_error();
+                            // The button goes with the bar: the keyboard's
+                            // focus moves to Refresh, which says it is reading.
+                            if dismiss_focused.replace(false) {
+                                refresh.focus();
+                            }
+                        })
+                        .element_ref(&dismiss),
+                    )
             },
         ))
         .child(

@@ -51,6 +51,64 @@ pub fn icon_button(glyph: Icon, label: &'static str, on_press: impl Fn() + 'stat
         .child(icon(glyph, 15.0))
 }
 
+/// [`icon_button`] that says it is working: while `busy` holds, its glyph
+/// turns (a half turn per [`t::motion::SPIN_HALF_TURN`], linear) and
+/// screen readers hear `busy_label` ("Refreshing") instead of `label`.
+/// When `busy` ends the glyph eases on to the next half turn and rests;
+/// `glyph` must look the same turned by 180° (the refresh arrows do). Under reduced motion the
+/// glyph does not turn; it takes the accent while busy instead. It stays
+/// pressable while busy.
+pub fn busy_icon_button(
+    glyph: Icon,
+    label: &'static str,
+    busy_label: &'static str,
+    busy: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let angle = animated_value(0.0);
+    let spin = Animation::timing(&angle, 180.0, Timing::new(t::motion::SPIN_HALF_TURN, Easing::Linear)).looped(None);
+    effect(move || {
+        let on = busy();
+        if on && !reduce_motion() {
+            // Each turn runs 0 → 180 from where it started: start at 0
+            // (the same look as 180, where a settle ends).
+            angle.set(0.0);
+            spin.start();
+        } else {
+            spin.stop();
+            // Ease on to the next half turn, where the glyph looks as at rest.
+            let at = angle.value();
+            spawn(async move {
+                let at = at.await.rem_euclid(180.0);
+                if at > 0.5 && !busy() {
+                    let ms = (t::motion::SPIN_HALF_TURN * (180.0 - at) / 180.0).min(t::motion::BASE);
+                    angle.timing(180.0, ms, Easing::EaseOut).await;
+                }
+                if !busy() || reduce_motion() {
+                    angle.set(0.0);
+                }
+            });
+        }
+    });
+    button()
+        .on_press(on_press)
+        .accessibility_label(move || Some(SharedString::from(if busy() { busy_label } else { label })))
+        .items_center()
+        .justify_center()
+        .size(px(24.0))
+        .rounded(move || theme().radius)
+        .text_color(move || theme().muted_foreground)
+        .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
+        .active(|s| s.opacity(0.6))
+        .focus_visible(focus_ring)
+        .disabled_style(|s| s.opacity(0.35))
+        .child(
+            icon(glyph, 15.0)
+                .bind_transform(nsh_core::TransformKind::Rotate, &angle)
+                .style_with(move |s| if busy() && reduce_motion() { s.text_color(move || theme().primary) } else { s }),
+        )
+}
+
 /// A text button: `primary` is filled with the accent, the other a quiet
 /// grey fill. Neither has a border.
 pub fn text_button(label: impl IntoReactive<SharedString>, primary: bool, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {

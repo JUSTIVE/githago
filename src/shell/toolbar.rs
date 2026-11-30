@@ -10,7 +10,7 @@ use nsh_core::{
 
 use crate::git::Remote;
 use crate::store::store;
-use crate::ui::controls::{icon_button, tool_button};
+use crate::ui::controls::{busy_icon_button, icon_button, tool_button};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme as t;
 
@@ -25,7 +25,9 @@ pub fn hide_title_bar() {
     current_window().set(attributes);
 }
 
-pub fn toolbar() -> impl IntoElement {
+/// The toolbar; `refresh` is put on its Refresh button, for the error
+/// bar's Dismiss to give it the focus.
+pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
     let store = store();
     let noop = || {};
     let busy = move || store.busy.get();
@@ -92,10 +94,14 @@ pub fn toolbar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(icon_button(Icon::Fetch, "Refresh", move || {
-                    store.refresh();
-                    store.refresh_hub();
-                }))
+                .child(
+                    // Turns while the repository is read (`Store.loading`).
+                    busy_icon_button(Icon::Fetch, "Refresh", "Refreshing", move || store.loading.get(), move || {
+                        store.refresh();
+                        store.refresh_hub();
+                    })
+                    .element_ref(&refresh),
+                )
                 .child(icon_button(Icon::Search, "Search", noop)),
         )
 }

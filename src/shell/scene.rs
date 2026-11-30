@@ -9,6 +9,8 @@
 //! | `split` | the same diff, side by side |
 //! | `prompt` | the new-branch dialog |
 //! | `error` | the error bar |
+//! | `load-error` | the error bar, as a failed read of the repository leaves it |
+//! | `loading` | a load in flight for good: the Refresh glyph turning |
 
 use std::time::Duration;
 
@@ -47,6 +49,11 @@ pub fn apply(store: Store) {
             on_confirm: std::rc::Rc::new(|_| {}),
         }),
         "error" => store.error.set(Some("fatal: an example error from git, to see the bar.".into())),
+        "load-error" => store.load_error.set(Some(
+            "fatal: Unable to create '.git/index.lock': File exists. An example error reading the repository.".into(),
+        )),
+        // Left on: no load finishes to turn it off.
+        "loading" => store.loading.set(true),
         _ => {}
     });
 }

@@ -7,18 +7,25 @@
 \*
 \* The promise: once no load is in flight, the error line (load_error)
 \* shows exactly when the newest-started load failed, and when it did not,
-\* the window shows the repository as it is on disk. Dismissing the error
-\* (shell/mod.rs) is left out.
+\* the window shows the repository as it is on disk. The user can dismiss
+\* the error (the error bar's Dismiss, shell/mod.rs).
 \*
 \* Guarded = TRUE is the code (StoreRefreshError.cfg). Guarded = FALSE is
 \* the code before the generation fix (StoreRefreshErrorUnguarded.cfg):
 \* an older load's failure finishing last overwrites a newer success. It
 \* must fail.
+\*
+\* DismissRefreshes = TRUE is the code: Dismiss clears the error and calls
+\* Store::refresh. DismissRefreshes = FALSE is the code before that
+\* (StoreRefreshErrorDismissStale.cfg): Dismiss only cleared the error, so
+\* with no load in flight the window showed a stale repository and no
+\* error. It must fail.
 EXTENDS Integers, FiniteSets
 
-CONSTANTS MaxChanges, Guarded
+CONSTANTS MaxChanges, Guarded, DismissRefreshes
 
-Gens == 1..(MaxChanges + 2)
+\* Room for a refresh, the changes' refreshes and a dismiss's refresh.
+Gens == 1..(MaxChanges + 3)
 FAIL == -2
 
 VARIABLES
@@ -73,8 +80,21 @@ Finish(l) ==
           ELSE UNCHANGED <<shown, err, applied>>
     /\ UNCHANGED <<disk, nextGen>>
 
+\* The error bar's Dismiss (Store::dismiss_error, shell/mod.rs): clears load_error (and the
+\* operation error, not modelled) in one batch, then, in the code, calls
+\* Store::refresh, which starts a load as StartLoad does.
+Dismiss ==
+    /\ err
+    /\ nextGen \in Gens
+    /\ err' = FALSE
+    /\ IF DismissRefreshes
+          THEN /\ loads' = loads \cup {[gen |-> nextGen, read |-> -1]}
+               /\ nextGen' = nextGen + 1
+          ELSE UNCHANGED <<loads, nextGen>>
+    /\ UNCHANGED <<disk, shown, applied, fate>>
+
 Next ==
-    \/ StartLoad \/ Change
+    \/ StartLoad \/ Change \/ Dismiss
     \/ \E l \in loads : Read(l) \/ Finish(l)
 
 Spec == Init /\ [][Next]_vars
@@ -83,8 +103,8 @@ TypeOK ==
     /\ disk \in 0..MaxChanges
     /\ shown \in 0..MaxChanges
     /\ err \in BOOLEAN
-    /\ applied \in 0..(MaxChanges + 2)
-    /\ nextGen \in 1..(MaxChanges + 3)
+    /\ applied \in 0..(MaxChanges + 3)
+    /\ nextGen \in 1..(MaxChanges + 4)
     /\ \A l \in loads : l.gen \in Gens /\ l.read \in {-1, FAIL} \cup (0..MaxChanges)
     /\ fate \in [Gens -> {"none", "ok", "fail"}]
 
@@ -95,4 +115,9 @@ ErrorTruthful ==
     (loads = {} /\ nextGen > 1) =>
         /\ err = (fate[Newest] = "fail")
         /\ (fate[Newest] = "ok" => shown = disk)
+
+\* Dismiss's promise, said directly: with nothing in flight and no error
+\* line, the window shows the repository as it is on disk (never a stale
+\* repository with no hint). Added in the review of the Dismiss change.
+NoSilentStale == (loads = {} /\ ~err) => shown = disk
 ====

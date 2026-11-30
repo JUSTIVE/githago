@@ -90,6 +90,8 @@ TypeOK ==
 \* The promise: with nothing in flight, the window is up to date.
 ShowsDisk == loads = {} => shown = disk
 
-\* The spinner shows exactly while a load is in flight.
+\* `loading` is true exactly while a load is in flight. The toolbar's
+\* Refresh glyph (ui::controls::busy_icon_button) turns while it is, and
+\* settles within motion::BASE after.
 LoadingInFlight == loading = (loads /= {})
 ====

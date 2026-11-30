@@ -6,6 +6,9 @@ pub mod github;
 pub mod graph;
 mod shell;
 mod store;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use store::load_hold;
 mod workspace;
 mod ui;
 
