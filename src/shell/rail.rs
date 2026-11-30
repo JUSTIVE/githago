@@ -63,6 +63,9 @@ fn tab(ws: Workspace, prefs: Prefs, id: u64, store: Store) -> impl IntoElement {
                         .items_center()
                         .gap_1()
                         .text_color(move || theme().muted_foreground)
+                        // A tab not shown yet has not been read: no branch
+                        // until it is.
+                        .opacity(move || if store.loaded.get() { 1.0_f32 } else { 0.0 })
                         .child(icon(Icon::Branch, 12.0))
                         .child(Type::Meta.apply(text(move || store.head_name())).truncate().min_w(px(0.0)))
                         .child(

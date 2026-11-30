@@ -60,6 +60,25 @@ everystate AutoFetchRetry.tla                                               # th
 everystate -config AutoFetchRetryAsWritten.cfg AutoFetchRetry.tla           # the code before (last_fetch on success only): must exit 12
 everystate -config AutoFetchReopen.cfg AutoFetchReopen.tla                  # the code (gate per repository path): passes
 everystate -config AutoFetchReopenAsWritten.cfg AutoFetchReopen.tla         # the code before (gate per store; close, reopen the folder): must exit 12
+everystate LazyTabs.tla                                                     # the code (a tab reads once shown): passes
+everystate -config LazyTabsEager.cfg LazyTabs.tla                           # the code before (every tab read at launch): must exit 12
+everystate -config LazyTabsCloseNoStart.cfg LazyTabs.tla                    # mutation (close shows the next tab without starting it): must exit 12
+everystate HistoryPage.tla                                                  # the code (a page more, read with the limit at its start): passes
+everystate -config HistoryPageUnguarded.cfg HistoryPage.tla                 # mutation (every finished load applied): must exit 12
+everystate -config HistoryPageNoLoad.cfg HistoryPage.tla                    # mutation (load_more raises the limit, no load): must exit 12
+everystate -config WorkspaceSaveQuit.cfg WorkspaceSaveQuit.tla              # the code (tmp file + rename, and a write at quit): passes
+everystate -config WorkspaceSaveQuitAsWritten.cfg WorkspaceSaveQuit.tla     # the first version (std::fs::write off the engine thread): must exit 12 (WholeFile)
+everystate -config WorkspaceSaveQuitBefore.cfg WorkspaceSaveQuit.tla        # the code before the batch (write on the engine thread): passes
+everystate -config WorkspaceSaveQuitNoQuitWrite.cfg WorkspaceSaveQuit.tla   # mutation (no write at quit): must exit 12 (Newest)
+everystate -config WorkspaceSaveQuitNotAtomic.cfg WorkspaceSaveQuit.tla     # mutation (a write at quit, std::fs::write): must exit 12 (WholeFile, a crash mid-write)
+everystate -config FetchNoReload.cfg FetchNoReload.tla                      # the code (refs after the fetch vs the snapshot shown): passes
+everystate -config FetchNoReloadAsWritten.cfg FetchNoReload.tla             # the first version (fetched_refs before vs after): must exit 12 (Fresh)
+everystate -config FetchNoReloadBefore.cfg FetchNoReload.tla                # the code before the batch (every fetch read again): passes
+everystate -config WorkspaceQuitRace.cfg WorkspaceQuitRace.tla            # the code (lock + seq check; save task still writing during the quit): passes
+everystate -config WorkspaceQuitRaceUnguarded.cfg WorkspaceQuitRace.tla   # mutation (no seq check): must exit 12 (Newest)
+everystate -config WorkspaceQuitRaceUnlocked.cfg WorkspaceQuitRace.tla    # mutation (no lock: one shared .tmp): must exit 12 (WholeFile)
+everystate -config FetchLoadsRace.cfg FetchLoadsRace.tla                   # the code (fetched vs the snapshot, loads in flight): must exit 12 (Fresh)
+everystate -config FetchLoadsRaceInFlight.cfg FetchLoadsRace.tla           # a suggested fix (also read again while a load is in flight): passes
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -90,6 +109,12 @@ mean something.
 | `SettingsSave` | `Prefs::update` (`saving` / `dirty`: one save at a time, a re-save of the values then, `note` from the last save) (`src/prefs.rs`), `Settings::save` (`settings.json.tmp`, then rename) (`src/settings.rs`) | once no save is in flight, settings.json holds what the user last chose or the page says the save failed; "Couldn't save settings" shows only when the file is not what is in memory | 2026-12-01, the review fixes of the Settings change (uncommitted on `96d7d9d`): at `MaxUpdates = 3`, `SettingsSave.cfg` (`Serial = TRUE`, the code) passes (91 distinct states); the code before (a task per change) exits 12: `SettingsSaveAsWritten.cfg` (with disk failures), `SettingsSaveAsWrittenNoDisk.cfg` on `HonestNote` (the first rename moves the newer values, the second finds no tmp file), `SettingsSaveAsWrittenLost.cfg` on `Persisted` (a lost update: settings.json says Light, memory Dark, no note). A write is one step (a torn write is left out, and would only add failures) |
 | `AutoFetchRetry` | `auto_fetch`'s check (`src/shell/mod.rs`), `settings::fetch_due`, `Store::fetch_since` (the later of `last_fetch` and `last_attempt`) / `background_fetch` (`last_attempt` as it starts) (`src/store.rs`) | a background fetch starts at most once per chosen interval, so a failing remote is not asked on every 30 s check | 2026-12-01, the review fixes of the Settings change: `AutoFetchRetry.cfg` (`CountAttempts = TRUE`, the code) passes (92 distinct states) at `Every = 2`, `MaxTime = 6`; `AutoFetchRetryAsWritten.cfg` (the code before: `last_fetch` on success only) exits 12 on `RateKept`. Time in checks; fetch duration and failure free. tests/auto_fetch_retry.rs checks the same against a refusing local remote |
 | `AutoFetchReopen` | `Workspace::close` -> `Store::mark_closed` (stops the background fetch), `Workspace::open` / `add` (a new `Store` for a folder whose closed tab still runs git) (`src/workspace.rs`, Settings' Remove in `src/shell/settings.rs`), `Store::background_fetch`, `run_then`, `start`, `RepoGate` (`src/store.rs`); `tests/auto_fetch_reopen.rs` | a background fetch of a repository never runs together with a user operation on that repository, nor with a second background fetch of it | 2026-12-01, rigor review of the Settings review fixes (uncommitted on `96d7d9d`): `AutoFetchReopenAsWritten.cfg` (`PerRepo = FALSE`, the code) exits 12 on `RepoNoOverlap` at 3 tabs of one folder (trace: tab 1's background fetch starts, the tab is closed or Removed in Settings, the folder is opened again as tab 2, a user op on tab 2 starts beside the old git fetch; or tab 1's Pull runs, the tab is closed, tab 2's background fetch starts beside it); `AutoFetchReopen.cfg` (`PerRepo = TRUE`, a suggested fix: a fetch-in-flight mark per repository path) passes (273 distinct states). Fixed in the same change: `RepoGate` per repository path, `mark_closed` stops the fetch, and `Finish` also drops the queued operations of the path's closed stores; rerun 2026-12-01: `AutoFetchReopen.cfg` (`PerRepo = TRUE`, now the code) exits 0 with 231 distinct states, `AutoFetchReopenAsWritten.cfg` (the code before, the must-fail mutation) exits 12. Worktrees of one repository (different paths, shared refs) are left out |
+| `LazyTabs` | `Workspace::new` / `add` / `show` / `open` / `close`, `Store::shown` (`src/workspace.rs`, `src/store.rs`); `tests/lazy_tabs.rs` | a tab reopened at launch runs no git (nor gh) until it has been shown; the tab on screen has had its reads started (never stuck at its skeletons) | 2026-12-01, the performance batch (uncommitted on `83d5e90`): `LazyTabs.cfg` (the code) passes (136 distinct states) with 3 reopened tabs and one opened later; `LazyTabsEager.cfg` (`Lazy = FALSE`, the code before: `add` read every tab) exits 12 on `HiddenQuiet`; `LazyTabsCloseNoStart.cfg` (`CloseStarts = FALSE`: `close` shows the next tab without `Store::shown`) exits 12 on `ShownStarted` |
+| `HistoryPage` | `Store::load_more`, `Loads.limit`, `Store::refresh` (the limit read as a load starts), `Loads`, `Snapshot::load_upto` / `Snapshot.more` (`src/store.rs`, `src/git.rs`), the history's `on_load_more` (`src/shell/history.rs`); `tests/history_pages.rs` | with no load in flight, the history shown was read with the limit asked for now: a page asked for is never lost to an older, shorter load, and a refresh never cuts the history back | 2026-12-01, the performance batch (uncommitted on `83d5e90`): `HistoryPage.cfg` (the code) passes (1255 distinct states) at `MaxRepo = 3` pages, `MaxLoads = 5`, the repository growing; `HistoryPageUnguarded.cfg` (`Guarded = FALSE`) exits 12 on `Settled` (the first page's load lands after the second's); `HistoryPageNoLoad.cfg` (`MoreLoads = FALSE`: the limit raised, the load left to the next refresh) exits 12 on `Settled` |
+| `WorkspaceSaveQuit` | `Workspace::save` (`saving` / `dirty`, the write in `blocking`), `Saved::write` (tmp file + rename), `Saved::write_newest` (one write at a time, an older list never over a newer), the `on_app_quit` listener in `Workspace::new` (`src/workspace.rs`); the quit (NSApp terminate exits the process) and a crash | after a quit or crash, workspace.json is a whole list (`WholeFile`); after a quit, the list as it was then (`Newest`) | 2026-12-01, rigor review of the performance batch (uncommitted on `83d5e90`), then its fix, `MaxChanges = 3`: `WorkspaceSaveQuit.cfg` (`Atomic`, `QuitWrite`, the code) passes both (80 distinct states); `WorkspaceSaveQuitAsWritten.cfg` (`std::fs::write`, no write at quit: the first version) exits 12 on `WholeFile` (a tab closed, the save task truncates workspace.json, Cmd-Q before the bytes are written: next launch reads no tabs); `WorkspaceSaveQuitBefore.cfg` (`Sync = TRUE`, the code before the batch) passes both (12 distinct states); `WorkspaceSaveQuitNoQuitWrite.cfg` exits 12 on `Newest` (a quit before the task runs); `WorkspaceSaveQuitNotAtomic.cfg` exits 12 on `WholeFile` (a crash mid-write). A write at quit cut off by `QUIT_TIMEOUT` (200 ms) leaves the previous whole list (not modelled: the same file as a crash before it) |
+| `FetchNoReload` | `git::background_fetch` / `fetched_refs` (`src/git.rs`), `Store::background_fetch`'s `fetched` and `refresh` (`src/store.rs`); a fetch made outside githago | once a background fetch has finished and its read (if any) landed, with nothing changed on disk since, the window shows the refs on disk | 2026-12-01, rigor review of the performance batch, then its fix, `MaxPush = 2`: `FetchNoReload.cfg` (`Compare = "snapshot"`, the code: the refs after the fetch against the shown snapshot's `remote` and `tags`) passes (145 distinct states); `FetchNoReloadAsWritten.cfg` (`"beforeafter"`, the first version) exits 12 on `Fresh` (a push, a terminal or editor `git fetch`, then githago's background fetch sees the same refs before and after and reads nothing: the remote branches and ahead/behind stay stale); `FetchNoReloadBefore.cfg` (`"always"`, the code before the batch) passes (173 distinct states). Local commits made outside githago are left out (no watcher: A2) |
+| `WorkspaceQuitRace` | `Saved::write_newest` (the `WRITTEN` lock, the seq check), `next_seq`, `Workspace::save`'s loop, the `on_app_quit` listener (`src/workspace.rs`); the save task's blocking write still running while the engine waits for the quit write, and the process exiting at any point after the quit (`QUIT_TIMEOUT`) | once the process has exited, workspace.json is a whole list (`WholeFile`); once the quit write has landed, it is the list at the quit (`Newest`) | 2026-12-01, rigor review of the performance batch's fix round, `MaxChanges = 3`: `WorkspaceQuitRace.cfg` (the code) passes (584 distinct states); `WorkspaceQuitRaceUnguarded.cfg` exits 12 on `Newest` (a save task's list 1 waits for the lock behind the quit's list 2, then lands over it); `WorkspaceQuitRaceUnlocked.cfg` exits 12 on `WholeFile` (the quit write truncates the shared workspace.json.tmp, the save task renames it over workspace.json, exit). A write that fails but still records its seq is left out |
+| `FetchLoadsRace` | `Store::background_fetch`'s `fetched` (the refs after the fetch against `this.snapshot`), `Store::refresh`, `Loads::start` / apply (`src/store.rs`), `Snapshot::load_upto`'s ref read on its blocking thread; `refresh` calls in flight while the fetch runs | once the fetch has finished and no load is in flight, the window shows the refs on disk | 2026-12-01, rigor review of the performance batch's fix round, `MaxLoads = 2`: `FetchLoadsRace.cfg` (the code) exits 12 on `Fresh` (open finding below); `FetchLoadsRaceInFlight.cfg` (also read again when `in_flight > 0`) passes (168 distinct states). Fetches made outside githago are in `FetchNoReload` |
 
 All the configurations above were rerun in the rigor review of the safety
 batch (uncommitted on `d766067`), with the results each row gives. The
@@ -102,6 +127,17 @@ review fixes (uncommitted on `96d7d9d`) with the results each row gives.
 `run_then` now has a second path (queued behind a background fetch, started
 by the fetch's turn); `UndoRun` leaves that path out (its `Start` is the
 later `start`, with `busy` already held), and `AutoFetch` covers it.
+
+In the performance batch (uncommitted on `83d5e90`) all configurations
+above were rerun with the results each row gives. What changed under the
+existing models: `Store::background_fetch` reads the repository again
+only when the refs after the fetch differ from the shown snapshot's
+(`git::background_fetch` returns `refs/remotes` and `refs/tags` after it;
+`FetchNoReload`); `AutoFetch` leaves that
+read out, so its actions still match. `Workspace::save` now runs off the
+engine thread in `SettingsSave`'s Serial pattern (see that model's
+header). `Store::refresh` reads `Loads.limit` as it starts (`HistoryPage`);
+its generations are unchanged (`StoreRefresh`).
 
 ## Open findings
 
@@ -138,7 +174,41 @@ later `start`, with `busy` already held), and `AutoFetch` covers it.
   the id the op made and play on equality (`CommitLanding.cfg` passes),
   or clear `landing` when the load after the Commit is applied.
 
+- **FetchLoadsRace: a background fetch can skip its read while two loads
+  are in flight, and the older read lands last** (minor; rigor review of
+  the performance batch's fix round). Two `refresh` calls start (gen 1, 2);
+  gen 2's blocking thread reads the refs before githago's `git fetch`
+  moves `origin/main`, gen 1's after; gen 1 lands (shown = new refs); the
+  fetch's `fetched` compares equal and starts no read; gen 2 lands (it
+  started later, so `Loads` applies it) and shows the old `origin/main`
+  and ahead/behind until the next read. Before the batch the read after
+  every fetch started last and so landed last. `FetchLoadsRace.cfg` exits
+  12. Fix: `fetched` is also true while `loads.in_flight > 0`
+  (`FetchLoadsRaceInFlight.cfg` passes).
+
 ## Resolved findings
+
+- **WorkspaceSaveQuit: a quit during the off-thread save could empty
+  workspace.json** (major; rigor review of the performance batch, fixed in
+  its review round). `Saved::write` now writes `workspace.json.tmp` and
+  renames it over (as `Settings::save`); `write_newest` holds one lock per
+  process and skips a list older than one already written; the
+  `on_app_quit` listener writes the list once more as the app quits (off
+  the engine thread, waited for `QUIT_TIMEOUT` at most). `WorkspaceSaveQuit.cfg`
+  passes `WholeFile` and `Newest`; the first version (`AsWritten`) and both
+  halves of the fix taken away (`NoQuitWrite`, `NotAtomic`) exit 12.
+  `workspace::tests::saved_lists_round_trip` checks the rename and that
+  an older list never lands over a newer one. The quit write is not run
+  by a headless test (tests keep the list in memory).
+- **FetchNoReload: a fetch made outside githago was never shown by the
+  background fetch** (major; same review, fixed in its review round).
+  `git::background_fetch` returns the remote branches and tags after its
+  fetch (read as `Snapshot::load` reads them) and `Store::background_fetch`
+  reads the repository again when they differ from the shown snapshot's
+  (or cannot be read). `FetchNoReload.cfg` passes; the first version
+  (`AsWritten`) exits 12. Tests: `git::tests::fetched_refs_compare_with_the_snapshot`,
+  and tests/fetch_no_reload.rs now also pushes and fetches in a terminal
+  before githago's fetch, which must read again.
 
 - **Discard: a file name was read as a pathspec, so more files were
   thrown away than the confirm named** (major; found in the rigor review

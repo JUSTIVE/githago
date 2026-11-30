@@ -151,6 +151,9 @@ pub struct Snapshot {
     /// The checked-out branch, or `None` when HEAD is detached.
     pub head: Option<String>,
     pub commits: Vec<Commit>,
+    /// The history was cut at the limit it was read with: older commits
+    /// may follow (the history loads them when scrolled near its end).
+    pub more: bool,
     pub unstaged: Vec<FileChange>,
     pub staged: Vec<FileChange>,
     pub local: Vec<Ref>,
@@ -160,50 +163,76 @@ pub struct Snapshot {
     pub worktrees: Vec<Worktree>,
 }
 
-/// How many commits the history loads.
-const HISTORY_LIMIT: &str = "2000";
+/// How many commits the history loads at first, and how many more each
+/// time it is scrolled near its end ([`Snapshot::load_upto`]).
+pub const HISTORY_PAGE: usize = 2000;
 
 impl Snapshot {
-    /// Reads the repository that contains `dir`.
+    /// Reads the repository that contains `dir`, its history to the first
+    /// [`HISTORY_PAGE`] commits.
     pub fn load(dir: &Path) -> Result<Self, String> {
+        Self::load_upto(dir, HISTORY_PAGE)
+    }
+
+    /// Reads the repository that contains `dir`, its history to `limit`
+    /// commits. Once the top level is known, the six reads run at once,
+    /// each its own git process on a thread of its own, so a refresh
+    /// costs about its slowest read (the log), not their sum.
+    ///
+    /// # Errors
+    ///
+    /// git's reason when `dir` is not in a work tree, or its status or
+    /// refs cannot be read.
+    pub fn load_upto(dir: &Path, limit: usize) -> Result<Self, String> {
+        #[cfg(debug_assertions)]
+        probe::loaded(dir);
         let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim());
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let head = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok().map(|s| s.trim().to_owned());
+        let n = limit.max(1).to_string();
+        let at = root.as_path();
+        let (head, commits, status, refs, stashes, worktrees) = std::thread::scope(|s| {
+            let head = s.spawn(|| git(at, &["symbolic-ref", "--quiet", "--short", "HEAD"]));
+            let log = s.spawn(|| {
+                git(
+                    at,
+                    &[
+                        "log",
+                        "--branches",
+                        "--remotes",
+                        "--tags",
+                        "HEAD",
+                        "--topo-order",
+                        "-n",
+                        &n,
+                        "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e",
+                    ],
+                )
+                .map(|out| parse_log(&out))
+            });
+            let status = s.spawn(|| git(at, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).map(|out| parse_status(&out)));
+            let refs = s.spawn(|| {
+                git(at, &["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(HEAD)", "refs/heads", "refs/remotes", "refs/tags"])
+                    .map(|out| parse_refs(&out))
+            });
+            let stashes = s.spawn(|| git(at, &["stash", "list", "--format=%gd%x1f%s"]).map(|out| parse_stashes(&out)));
+            let worktrees = s.spawn(|| git(at, &["worktree", "list", "--porcelain"]).map(|out| parse_worktrees(&out)));
+            (joined(head), joined(log), joined(status), joined(refs), joined(stashes), joined(worktrees))
+        });
+        let head = head.ok().map(|s| s.trim().to_owned());
         // A repository with no commits has no history yet; that is not an error.
-        let commits = git(
-            &root,
-            &[
-                "log",
-                "--branches",
-                "--remotes",
-                "--tags",
-                "HEAD",
-                "--topo-order",
-                "-n",
-                HISTORY_LIMIT,
-                "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e",
-            ],
-        )
-        .map(|out| parse_log(&out))
-        .unwrap_or_default();
-        let (staged, unstaged) =
-            parse_status(&git(&root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?);
-        let refs = git(
-            &root,
-            &[
-                "for-each-ref",
-                "--format=%(refname)%1f%(objectname)%1f%(HEAD)",
-                "refs/heads",
-                "refs/remotes",
-                "refs/tags",
-            ],
-        )?;
-        let (local, remote, tags) = parse_refs(&refs);
-        let stashes = git(&root, &["stash", "list", "--format=%gd%x1f%s"]).map(|s| parse_stashes(&s)).unwrap_or_default();
-        let worktrees =
-            git(&root, &["worktree", "list", "--porcelain"]).map(|s| parse_worktrees(&s)).unwrap_or_default();
-        Ok(Self { root, name, head, commits, unstaged, staged, local, remote, tags, stashes, worktrees })
+        let commits = commits.unwrap_or_default();
+        let (staged, unstaged) = status?;
+        let (local, remote, tags) = refs?;
+        let stashes = stashes.unwrap_or_default();
+        let worktrees = worktrees.unwrap_or_default();
+        let more = commits.len() >= limit;
+        Ok(Self { root, name, head, commits, more, unstaged, staged, local, remote, tags, stashes, worktrees })
     }
+}
+
+/// A reader thread's result; a panic in it is an error like git's.
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T, String>>) -> Result<T, String> {
+    handle.join().unwrap_or_else(|_| Err("git: a reader stopped unexpectedly".to_owned()))
 }
 
 /// A change the user asked for. Each runs one `git` command in the
@@ -607,8 +636,26 @@ const FETCH: &[&str] = &["fetch", "--all", "--prune"];
 /// # Errors
 ///
 /// git's reason when the fetch fails, or "Stopped." once stopped.
-pub fn background_fetch(root: &Path, stop: &Stop) -> Result<(), String> {
-    git_stoppable(root, FETCH, stop).map(drop)
+/// Otherwise the refs a fetch moves as they are after it (remote branches
+/// and tags, read as [`Snapshot::load`] reads them), or `None` when they
+/// cannot be read. The caller compares them with the snapshot it shows,
+/// not with the refs before this fetch, so a fetch made outside githago
+/// (a terminal, an editor) is shown too (specs/FetchNoReload.tla).
+pub fn background_fetch(root: &Path, stop: &Stop) -> Result<Option<FetchedRefs>, String> {
+    git_stoppable(root, FETCH, stop)?;
+    Ok(fetched_refs(root).ok())
+}
+
+/// (remote branches, tags), a remote's `HEAD` left out as in [`Snapshot`].
+pub type FetchedRefs = (Vec<Ref>, Vec<Ref>);
+
+/// The refs a fetch moves (remote branches and tags) and where they point,
+/// in the format and order of [`Snapshot::load`]'s read, so they compare
+/// equal to its `remote` and `tags` when nothing moved.
+fn fetched_refs(root: &Path) -> Result<FetchedRefs, String> {
+    let out = git(root, &["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(HEAD)", "refs/remotes", "refs/tags"])?;
+    let (_, remote, tags) = parse_refs(&out);
+    Ok((remote, tags))
 }
 
 /// `git pull` with `strategy`. A merge or rebase that stops on a conflict
@@ -683,6 +730,8 @@ pub(crate) fn git_stoppable(dir: &Path, args: &[&str], stop: &Stop) -> Result<St
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
     let stopped = || "Stopped.".to_owned();
     let mut child = {
         let mut s = stop.0.lock().map_err(|e| e.to_string())?;
@@ -796,6 +845,8 @@ fn with_paths<'a>(args: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
 pub(crate) fn git_with_input(dir: &Path, args: &[&str], input: &str) -> Result<String, String> {
     use std::io::Write;
     use std::process::Stdio;
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
     let mut child = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -822,6 +873,8 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// `git` that also accepts exit code `ok` (besides 0) as success. It never
 /// asks for credentials on a terminal: there is none.
 pub(crate) fn git_allowing(dir: &Path, args: &[&str], ok: i32) -> Result<String, String> {
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -946,6 +999,59 @@ pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
     list
 }
 
+/// Debug builds only, for tests: how many git (and gh) processes githago
+/// started in a folder, and how many times it read a repository, so a
+/// test can tell that a hidden tab ran none (`tests/lazy_tabs.rs`) or that
+/// a background fetch was not followed by a read (`tests/fetch_no_reload.rs`).
+#[cfg(debug_assertions)]
+pub mod probe {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    #[derive(Default, Clone, Copy)]
+    struct Count {
+        runs: usize,
+        loads: usize,
+    }
+
+    static COUNTS: Mutex<BTreeMap<PathBuf, Count>> = Mutex::new(BTreeMap::new());
+
+    fn key(dir: &Path) -> PathBuf {
+        std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+    }
+
+    fn count(dir: &Path, f: impl FnOnce(&mut Count)) {
+        let key = key(dir);
+        f(COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key).or_default());
+    }
+
+    fn read(dir: &Path) -> Count {
+        let key = key(dir);
+        COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).copied().unwrap_or_default()
+    }
+
+    /// A git or gh process is started in `dir`.
+    pub(crate) fn ran(dir: &Path) {
+        count(dir, |c| c.runs += 1);
+    }
+
+    /// The repository at `dir` is read (`Snapshot::load_upto`).
+    pub(crate) fn loaded(dir: &Path) {
+        count(dir, |c| c.loads += 1);
+    }
+
+    /// The git and gh processes started in `dir` so far.
+    pub fn runs_in(dir: &Path) -> usize {
+        read(dir).runs
+    }
+
+    /// The reads of the repository at `dir` so far.
+    pub fn loads_of(dir: &Path) -> usize {
+        read(dir).loads
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -987,6 +1093,23 @@ mod tests {
         // Whatever the user's config says, the strategy's flags win.
         run(&mine, &["config", "pull.rebase", "true"]);
         (base, mine)
+    }
+
+    /// The refs after a background fetch compare equal to the snapshot's
+    /// when nothing moved, and differ once a fetch made elsewhere (or this
+    /// one) brings a new remote commit, even when nothing moved during
+    /// this fetch itself (specs/FetchNoReload.tla).
+    #[test]
+    fn fetched_refs_compare_with_the_snapshot() {
+        let (base, mine) = diverged("fetched");
+        let shown = Snapshot::load(&mine).unwrap();
+        // `theirs` pushed after `mine` last fetched: a terminal fetches.
+        git(&mine, &["fetch", "--quiet", "origin"]).unwrap();
+        let (remote, tags) = background_fetch(&mine, &Stop::default()).unwrap().unwrap();
+        assert!(shown.remote != remote || shown.tags != tags, "the shown snapshot is stale");
+        let now = Snapshot::load(&mine).unwrap();
+        assert_eq!((now.remote, now.tags), (remote, tags), "read again, the same refs");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1114,6 +1237,28 @@ mod tests {
     }
 
     /// Stage, unstage, commit and amend in a fresh repository.
+    #[test]
+    fn a_history_is_read_to_its_limit() {
+        let dir = std::env::temp_dir().join(format!("githago-test-pages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet", "-b", "main"]).unwrap();
+        git(&dir, &["config", "user.name", "Test"]).unwrap();
+        git(&dir, &["config", "user.email", "test@example.com"]).unwrap();
+        for i in 1..=3 {
+            git(&dir, &["commit", "--quiet", "--allow-empty", "-m", &format!("c{i}")]).unwrap();
+        }
+        let two = Snapshot::load_upto(&dir, 2).unwrap();
+        assert_eq!(two.commits.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["c3", "c2"]);
+        assert!(two.more, "cut at its limit: older commits may follow");
+        let all = Snapshot::load_upto(&dir, 5).unwrap();
+        assert_eq!(all.commits.len(), 3);
+        assert!(!all.more);
+        // The rest of the snapshot does not depend on the limit.
+        assert_eq!(Snapshot { commits: Vec::new(), more: false, ..two }, Snapshot { commits: Vec::new(), more: false, ..all });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn ops_on_a_real_repository() {
         let dir = std::env::temp_dir().join(format!("githago-test-{}", std::process::id()));

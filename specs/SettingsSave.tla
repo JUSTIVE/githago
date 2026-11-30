@@ -21,6 +21,12 @@
 \* finishing save, finding them dirty, saves once more with the values
 \* then, setting `note` only from the last save. Serial = FALSE (a task per
 \* change, the code before the fix) is the mutation and must fail.
+\*
+\* src/workspace.rs `Workspace::save` (the tab list, workspace.json, on a
+\* tab shown, opened or closed) follows the same Serial pattern
+\* (`Workspace.saving`, `Workspace.dirty`), off the engine thread; it
+\* writes the file directly and sets no note, so of the promises it keeps
+\* Persisted with DiskFails = FALSE (the file ends with the newest list).
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS MaxUpdates, Serial, DiskFails

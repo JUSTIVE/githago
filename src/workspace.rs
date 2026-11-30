@@ -34,6 +34,12 @@ pub struct Workspace {
     /// The app's root: stores are made under it, so a repository's state
     /// lives until its tab closes, whatever was showing when it opened.
     owner: Stored<Owner>,
+    /// A save of the list is running: one at a time, off the engine
+    /// thread, each writing the list as it is then (the pattern of
+    /// specs/SettingsSave.tla, `Serial`).
+    saving: Stored<bool>,
+    /// The list changed while a save ran: it saves once more when done.
+    dirty: Stored<bool>,
 }
 
 /// What the workspace file holds: the paths, in tab order, and the one shown.
@@ -48,12 +54,36 @@ impl Saved {
         std::fs::read_to_string(file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
+    /// Writes the whole file: a temporary file first, renamed over the old
+    /// one (as `Settings::save`), so a quit, kill or crash mid-write leaves
+    /// the old list or the new one, never an empty or cut file
+    /// (specs/WorkspaceSaveQuit.tla, `Atomic`).
     pub fn write(&self, file: &Path) {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(file, json);
+        let Ok(json) = serde_json::to_string_pretty(self) else { return };
+        let temp = file.with_extension("json.tmp");
+        if std::fs::write(&temp, json).is_ok() {
+            let _ = std::fs::rename(&temp, file);
+        }
+    }
+
+    /// [`Saved::write`], unless a list taken later (a higher `seq`) has
+    /// already been written to `file`. One write at a time per process, so
+    /// the save task's write and the one at quit never share the temporary
+    /// file, and an older list never lands over a newer one.
+    fn write_newest(&self, file: &Path, seq: u64) {
+        static WRITTEN: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+        let mut written = WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = written.iter().position(|(f, _)| f == file);
+        if at.is_some_and(|i| written[i].1 > seq) {
+            return;
+        }
+        self.write(file);
+        match at {
+            Some(i) => written[i].1 = seq,
+            None => written.push((file.to_owned(), seq)),
         }
     }
 
@@ -95,12 +125,33 @@ impl Workspace {
             next_id: stored(1),
             file: stored(file),
             owner: stored(Owner::current()),
+            saving: stored(false),
+            dirty: stored(false),
         };
         for dir in saved.repos {
             this.add(dir);
         }
         let ids = this.repos.with_untracked(|r| r.iter().map(|r| r.id).collect::<Vec<_>>());
-        this.active.set(saved.active.and_then(|i| ids.get(i).copied()).or(ids.first().copied()));
+        let active = saved.active.and_then(|i| ids.get(i).copied()).or(ids.first().copied());
+        this.active.set(active);
+        // Only the tab shown reads its repository now; the others wait
+        // until they are shown (specs/LazyTabs.tla, `Launch`).
+        if let Some(repo) = active.and_then(|id| this.get(id)) {
+            repo.store.shown();
+        }
+        // As the app quits, the list is written once more as it is then:
+        // a change whose save had not run yet is kept, and a save task cut
+        // off by the quit loses nothing (specs/WorkspaceSaveQuit.tla,
+        // `QuitWrite`). The engine waits for it `QUIT_TIMEOUT` at most;
+        // past that the file holds the previous whole list.
+        nsh_core::element::desktop::on_app_quit(move || {
+            let last = this.file.with(|f| f.clone()).map(|file| (this.saved(), next_seq(), file));
+            async move {
+                if let Some((saved, seq, file)) = last {
+                    let _ = blocking(move || saved.write_newest(&file, seq)).await;
+                }
+            }
+        });
         this
     }
 
@@ -110,9 +161,8 @@ impl Workspace {
             *n
         });
         let owner = self.owner.with(|o| *o);
+        // Nothing is read until the tab is shown (`Store::shown`).
         let store = owner.run(|| Store::new(dir));
-        store.refresh();
-        store.refresh_hub();
         self.repos.update(|r| r.push(Repo { id, store }));
         id
     }
@@ -127,8 +177,9 @@ impl Workspace {
     pub fn show(&self, id: u64) {
         self.active.set(Some(id));
         if let Some(repo) = self.get(id) {
-            // Back to a tab: what changed on disk meanwhile shows.
-            repo.store.refresh();
+            // A tab's first showing reads it; back to a tab, what changed
+            // on disk meanwhile shows (specs/LazyTabs.tla, `Show`).
+            repo.store.shown();
         }
         self.save();
     }
@@ -148,6 +199,11 @@ impl Workspace {
         if self.active.get_untracked() == Some(id) {
             let next = ids.get(at + 1).or_else(|| at.checked_sub(1).and_then(|i| ids.get(i))).copied();
             self.active.set(next);
+            // The tab shown in its place may never have been shown: it
+            // reads now (specs/LazyTabs.tla, `Close`).
+            if let Some(repo) = next.and_then(|id| self.get(id)) {
+                repo.store.shown();
+            }
         }
         self.save();
     }
@@ -195,14 +251,50 @@ impl Workspace {
         });
     }
 
-    fn save(&self) {
-        let Some(file) = self.file.with(|f| f.clone()) else { return };
+    /// The list as it is now.
+    fn saved(&self) -> Saved {
         let (repos, active) = self.repos.with_untracked(|r| {
             let active = self.active.get_untracked();
             (r.iter().map(|r| r.store.dir.with(|d| d.clone())).collect::<Vec<_>>(), r.iter().position(|r| Some(r.id) == active))
         });
-        Saved { repos, active }.write(&file);
+        Saved { repos, active }
     }
+
+    /// Saves the list off the engine thread. One save runs at a time (they
+    /// write the same file); a change made meanwhile marks the list dirty,
+    /// and the running save writes it again as it is then, so the file
+    /// ends with the newest list (as `Prefs::update` does).
+    fn save(&self) {
+        let Some(file) = self.file.with(|f| f.clone()) else { return };
+        if self.saving.with(|s| *s) {
+            self.dirty.replace(true);
+            return;
+        }
+        self.saving.replace(true);
+        let this = *self;
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(async move {
+                loop {
+                    this.dirty.replace(false);
+                    let (saved, seq) = (this.saved(), next_seq());
+                    let file = file.clone();
+                    let _ = blocking(move || saved.write_newest(&file, seq)).await;
+                    if !this.dirty.with(|d| *d) {
+                        this.saving.replace(false);
+                        break;
+                    }
+                }
+            })
+        });
+    }
+}
+
+/// The order lists are taken in (on the engine thread), for
+/// [`Saved::write_newest`].
+fn next_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn workspace() -> Workspace {
@@ -221,6 +313,12 @@ mod tests {
         assert_eq!(saved.active, Some(0));
         saved.write(&file);
         assert_eq!(Saved::read(&file), saved);
+        assert!(!file.with_extension("json.tmp").exists(), "renamed over");
+        // An older list taken before a newer one was written is not written.
+        let newer = saved.clone().with("/c".into());
+        newer.write_newest(&file, 20);
+        saved.write_newest(&file, 10);
+        assert_eq!(Saved::read(&file), newer);
         assert_eq!(Saved::read(Path::new("/nonexistent/x.json")), Saved::default());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }

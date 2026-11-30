@@ -122,3 +122,9 @@ impl Icon {
 pub fn icon(icon: Icon, size: f32) -> Svg {
     svg(ImageSrc::svg_markup(&icon.markup())).size(px(size)).flex_shrink_0()
 }
+
+/// [`icon`] whose glyph follows `glyph` (a reused list cell's).
+pub fn icon_bound(glyph: impl Fn() -> Icon + 'static, size: f32) -> Svg {
+    let glyph = computed(glyph);
+    svg(move || ImageSrc::svg_markup(&glyph.get().markup())).size(px(size)).flex_shrink_0()
+}

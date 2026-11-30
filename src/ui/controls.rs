@@ -7,7 +7,7 @@ use std::time::Duration;
 use nsh_base::{button as base_button, checkbox as base_checkbox, input, theme, tooltip};
 use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::StyleRefinement, prelude::*};
 
-use super::icons::{Icon, icon};
+use super::icons::{Icon, icon, icon_bound};
 use super::theme::{self as t, motion, radius, size, typography::Type};
 
 pub fn focus_ring(s: StyleRefinement) -> StyleRefinement {
@@ -110,6 +110,11 @@ fn icon_frame(label: SharedString, sz: IconSize) -> nsh_base::ButtonElement {
 /// A small square button holding one glyph (SM).
 pub fn icon_button(glyph: Icon, label: impl Into<SharedString>, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
     icon_button_sized(glyph, label, IconSize::Sm, on_press)
+}
+
+/// [`icon_button`] whose label follows `label` (a reused list cell's).
+pub fn icon_button_bound(glyph: Icon, label: impl Fn() -> SharedString + 'static, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    icon_frame(SharedString::default(), IconSize::Sm).accessibility_label(move || Some(label())).on_press(on_press).child(icon(glyph, size::GLYPH_SM))
 }
 
 /// An icon button of size `sz`.
@@ -421,23 +426,30 @@ pub fn sidebar_row(
 /// spine, its directory (muted, truncating first) and name, and actions
 /// at the end (discard, stage, unstage) revealed on hover, on the
 /// keyboard's focus or while the row is selected. A press opens its diff.
-pub fn file_row(
-    glyph: Icon,
-    tone: fn() -> AdaptiveColor,
-    path: &str,
+///
+/// Made for a `virtual_list` cell, which shows other files as it is
+/// reused: its glyph, tone and path follow the closures.
+pub fn file_row_bound(
+    glyph: impl Fn() -> Icon + 'static,
+    tone: impl Fn() -> AdaptiveColor + 'static,
+    path: impl Fn() -> SharedString + 'static,
     selected: impl Fn() -> bool + 'static,
     on_open: impl Fn() + 'static,
     actions: Vec<nsh_base::ButtonElement>,
 ) -> nsh_base::ButtonElement {
     let selected = computed(selected);
     let selected = move || selected.get();
-    let (dir, name) = match path.rfind('/') {
-        Some(i) => (path[..=i].to_owned(), path[i + 1..].to_owned()),
-        None => (String::new(), path.to_owned()),
+    let path = computed(path);
+    // The folder (to its last slash) and the file's name.
+    let split = move |dir: bool| {
+        path.with(|p| {
+            let at = p.rfind('/').map_or(0, |i| i + 1);
+            SharedString::from(if dir { &p[..at] } else { &p[at..] }.to_owned())
+        })
     };
     base_button()
         .on_press(on_open)
-        .accessibility_label(path.to_owned())
+        .accessibility_label(move || Some(path.get()))
         .selected(selected)
         .group()
         .relative()
@@ -453,14 +465,21 @@ pub fn file_row(
         .active(|s| s.bg(move || theme().secondary))
         .focus_visible(focus_ring_inset)
         .child(selection_fill(selected, || false))
-        .child(icon(glyph, size::GLYPH_SM).text_color(tone).accessibility_elements_hidden(true))
+        .child(icon_bound(glyph, size::GLYPH_SM).text_color(tone).accessibility_elements_hidden(true))
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
                 .flex_row()
-                .child(Type::Body.apply(text(dir)).flex_shrink(1.0).min_w(px(0.0)).truncate().text_color(move || theme().muted_foreground))
-                .child(Type::Body.apply(text(name)).flex_shrink_0()),
+                .child(
+                    Type::Body
+                        .apply(text(move || split(true)))
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(Type::Body.apply(text(move || split(false))).flex_shrink_0()),
         )
         .children(actions.into_iter().map(move |a| {
             a.opacity(0.0)

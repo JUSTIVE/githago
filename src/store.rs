@@ -62,13 +62,24 @@ impl<T> Load<T> {
 /// The repository loads in flight, in the order they started: a load is
 /// applied only if no later-started one has been (specs/StoreRefresh.tla,
 /// `Guarded = TRUE`).
-#[derive(Default, Debug)]
+#[derive(Debug)]
 struct Loads {
-    /// The generation the last started load got.
+    /// The generation the last started load got: 0 until the tab is
+    /// first shown (`Store::shown`).
     started: u64,
     /// The generation of the last load applied.
     applied: u64,
     in_flight: usize,
+    /// How many commits a load reads: a page more each time the history
+    /// is scrolled near its end (`Store::load_more`). It only grows, and a
+    /// load reads it as it starts (specs/HistoryPage.tla).
+    limit: usize,
+}
+
+impl Default for Loads {
+    fn default() -> Self {
+        Self { started: 0, applied: 0, in_flight: 0, limit: git::HISTORY_PAGE }
+    }
 }
 
 impl Loads {
@@ -222,7 +233,9 @@ pub struct Store {
     landing: Stored<Option<String>>,
     /// The composer holds the message amending put there.
     amend_loaded: Stored<bool>,
-    /// The repository loads `refresh` has started and applied.
+    /// The repository loads `refresh` has started and applied, and the
+    /// history's limit. None has started until the tab is shown: a tab
+    /// reopened at launch reads nothing before (specs/LazyTabs.tla).
     loads: Stored<Loads>,
     /// The app's root, which the store's tasks belong to: an action
     /// started from a menu or dialog outlives it.
@@ -341,12 +354,12 @@ impl Store {
     pub fn refresh(&self) {
         let this = *self;
         let dir = self.dir.with(|d| d.clone());
-        let generation = self.loads.with(Loads::start);
+        let (limit, generation) = self.loads.with(|l| (l.limit, l.start()));
         this.loading.set(true);
         let owner = self.owner.with(|o| *o);
         owner.run(|| spawn(async move {
             let result = blocking(move || {
-                let snapshot = Snapshot::load(&dir);
+                let snapshot = Snapshot::load_upto(&dir, limit);
                 #[cfg(debug_assertions)]
                 load_hold::after_read();
                 snapshot
@@ -379,6 +392,30 @@ impl Store {
                 this.loading.set(in_flight);
             });
         }));
+    }
+
+    /// The tab is shown (`Workspace::show`, the tab shown at launch or
+    /// after a close): the first time, its first read and GitHub's lists
+    /// start; after that, a read shows what changed on disk meanwhile
+    /// (specs/LazyTabs.tla, `Show`).
+    pub fn shown(&self) {
+        if self.loads.with(|l| l.started == 0) {
+            self.refresh_hub();
+        }
+        self.refresh();
+    }
+
+    /// The history was scrolled near its end: once the last read filled
+    /// its page (older commits may follow), the next read takes a page
+    /// more. Asked again before that read lands, it does nothing: the
+    /// limit is already past the rows (specs/HistoryPage.tla, `More`).
+    pub fn load_more(&self) {
+        let (more, len) = self.snapshot.with_untracked(|s| (s.more, s.commits.len()));
+        if !more || self.loads.with(|l| l.limit) > len {
+            return;
+        }
+        self.loads.with(|l| l.limit = len + git::HISTORY_PAGE);
+        self.refresh();
     }
 
     /// The error bar's Dismiss: clears both errors, then reads the
@@ -716,7 +753,15 @@ impl Store {
                 .unwrap_or_else(|e| Err(e.to_string()));
                 let closed = this.is_closed();
                 let stopped = stop.is_stopped();
-                let fetched = result.is_ok();
+                // Refs after the fetch that match those shown leave the
+                // window as it is; any other (a ref moved by this fetch or
+                // by one made outside githago, or unreadable) reads again
+                // (specs/FetchNoReload.tla, `Compare = "snapshot"`).
+                let fetched = match &result {
+                    Ok(Some((remote, tags))) => this.snapshot.with_untracked(|s| s.remote != *remote || s.tags != *tags),
+                    Ok(None) => true,
+                    Err(_) => false,
+                };
                 r.stop.replace(None);
                 // This store's own operation waited: it reads the
                 // repository again when done, so no refresh here.
@@ -745,7 +790,7 @@ impl Store {
                         return;
                     }
                     match result {
-                        Ok(()) => {
+                        Ok(_) => {
                             r.last_fetch.set(Some(nsh_core::time::now()));
                             r.fetch_note.set(None);
                         }

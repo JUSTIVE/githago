@@ -5,10 +5,11 @@ use nsh_base::{alert_dialog, input, theme};
 use nsh_core::prelude::*;
 
 use crate::git::{Change, DiffSource, Discard, FileChange};
-use crate::shell::details::{change_glyph, first_files, pane_header, show_all};
+use crate::shell::details::{file_list, first_files, glyph_of, pane_header, path_of, show_all};
 use crate::store::{FileView, Store, store};
 use crate::ui::controls::{tracks_editing, 
-    Size, Variant, button, checkbox, empty_state, file_row, glide, icon_button, section_header, segment, skeleton, skeleton_bar,
+    Size, Variant, button, checkbox, empty_state, file_row_bound, glide, icon_button, icon_button_bound, section_header, segment, skeleton,
+    skeleton_bar,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
@@ -78,28 +79,45 @@ pub fn confirm_discard(store: Store, discard: Discard) {
     });
 }
 
-fn change_row(store: Store, side: Side, file: FileChange) -> nsh_base::ButtonElement {
-    let path = file.path.clone();
-    let source = DiffSource::of_file(&file, side == Side::Staged);
-    let open = source.clone();
-    let (glyph, tone) = change_glyph(file.change);
+fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>) -> nsh_base::ButtonElement {
+    let path = path_of(file);
+    let source = computed(move || file.with(|f| f.as_ref().map(|f| DiffSource::of_file(f, side == Side::Staged))));
+    let (glyph, tone) = glyph_of(file);
     let (action_glyph, verb) = match side {
         Side::Unstaged => (Icon::Plus, "Stage"),
         Side::Staged => (Icon::Minus, "Unstage"),
     };
-    let action = icon_button(action_glyph, format!("{verb} {}", file.path), move || side.act(store, vec![path.clone()]))
-        .disabled(move || store.busy.get());
+    let action = icon_button_bound(action_glyph, move || SharedString::from(format!("{verb} {}", path())), move || {
+        side.act(store, vec![path().to_string()]);
+    })
+    .disabled(move || store.busy.get());
     let mut actions = Vec::new();
     // A conflicted file is resolved, not discarded.
-    if side == Side::Unstaged && file.change != Change::Conflicted {
-        let one = Discard { files: vec![(file.path.clone(), file.change == Change::Untracked)], all: false };
+    if side == Side::Unstaged {
+        let conflicted = move || file.with(|f| f.as_ref().is_some_and(|f| f.change == Change::Conflicted));
         actions.push(
-            icon_button(Icon::Trash, format!("Discard changes to {}", file.path), move || confirm_discard(store, one.clone()))
-                .disabled(move || store.busy.get()),
+            icon_button_bound(Icon::Trash, move || SharedString::from(format!("Discard changes to {}", path())), move || {
+                if let Some(f) = file.get_untracked() {
+                    confirm_discard(store, Discard { files: vec![(f.path, f.change == Change::Untracked)], all: false });
+                }
+            })
+            .disabled(move || store.busy.get())
+            .style_when(conflicted, Styled::hidden),
         );
     }
     actions.push(action);
-    file_row(glyph, tone, &file.path, move || store.diff.with(|d| d.as_ref() == Some(&source)), move || store.open_diff(open.clone()), actions)
+    file_row_bound(
+        glyph,
+        tone,
+        path,
+        move || source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
+        move || {
+            if let Some(source) = source.get_untracked() {
+                store.open_diff(source);
+            }
+        },
+        actions,
+    )
 }
 
 /// Two skeleton rows, for a group before the first read.
@@ -141,7 +159,7 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
             view()
                 .style_when(move || !open.get(), Styled::hidden)
                 .child(when(move || !store.loaded.get(), skeleton_rows))
-                .child(each(first_files(files, all), |f: &FileChange| f.path.clone(), move |f, _| change_row(store, side, f.get_untracked())))
+                .child(file_list(first_files(files, all), move |f| change_row(store, side, f)))
                 .child(show_all(files, all)),
         )
 }

@@ -98,12 +98,6 @@ impl Settings {
         }
     }
 
-    /// [`Settings::load`] that leaves a broken file where it is (`main.rs`
-    /// reads the appearance before the app, which then loads it properly).
-    pub fn load_quietly(file: &Path) -> Self {
-        std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Self>(&t).ok()).map(Self::checked).unwrap_or_default()
-    }
-
     /// Writes the whole file: a temporary file first, renamed over the old
     /// one, so a crash never leaves half a file.
     pub fn save(&self, file: &Path) -> Result<(), String> {

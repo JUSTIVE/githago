@@ -297,7 +297,10 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let chips = computed(move || info.with(|i| i.as_ref().map(|i| (i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
     let wip_above = computed(move || at.index() == 0 && store.change_count() > 0);
-    let selected = move || store.selected_row.get() == Some(at.index());
+    // One memo per row: a new selection reruns the bindings of the row it
+    // leaves and the row it lands on, not every binding of every row.
+    let is_selected = computed(move || store.selected_row.get() == Some(at.index()));
+    let selected = move || is_selected.get();
     // Where the message column starts: on the graph past the row's last
     // lane when it has chips, after the graph column otherwise.
     let start = computed(move || {
@@ -500,9 +503,24 @@ fn commit_list(store: Store) -> impl IntoElement {
                 .on_viewable_items_change(move |v: &ViewableItems| {
                     visible.replace(v.viewable);
                 })
+                // Near the end of a history cut at its page: the next page.
+                .on_load_more(move || store.load_more())
+                .footer(older_commits(store))
                 .element_ref(&list)
                 .flex_1(),
         )
+}
+
+/// Under the last row while older commits may follow: a quiet line that
+/// the next page is coming (it loads as the list nears its end).
+fn older_commits(store: Store) -> impl IntoElement {
+    view()
+        .h(px(t::ROW_H))
+        .flex_row()
+        .items_center()
+        .pl(move || px(g::width(store.lanes.get())))
+        .style_when(move || !store.snapshot.with(|s| s.more), Styled::hidden)
+        .child(Type::Meta.apply(text("Loading older commits…")))
 }
 
 /// What the history pane shows.

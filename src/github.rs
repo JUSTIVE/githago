@@ -43,8 +43,12 @@ const LIMIT: &str = "50";
 
 impl Hub {
     pub fn load(root: &Path) -> Self {
-        let pulls = gh(root, &["pr", "list", "--limit", LIMIT, "--json", "number,title,url,headRefName,isDraft,author"]);
-        let issues = gh(root, &["issue", "list", "--limit", LIMIT, "--json", "number,title,url,author"]);
+        // The two lists are asked at once: each is a round trip to GitHub.
+        let (pulls, issues) = std::thread::scope(|s| {
+            let pulls = s.spawn(|| gh(root, &["pr", "list", "--limit", LIMIT, "--json", "number,title,url,headRefName,isDraft,author"]));
+            let issues = gh(root, &["issue", "list", "--limit", LIMIT, "--json", "number,title,url,author"]);
+            (pulls.join().unwrap_or_else(|_| Err("gh: the pull request list stopped unexpectedly".to_owned())), issues)
+        });
         match (pulls, issues) {
             (Ok(pulls), Ok(issues)) => Self { pulls, issues, unavailable: None },
             // Issues can be turned off for a repository; pull requests still show.
@@ -135,6 +139,8 @@ fn gh<T: for<'de> Deserialize<'de>>(root: &Path, args: &[&str]) -> Result<Vec<T>
 }
 
 fn run(root: &Path, args: &[&str]) -> Result<String, String> {
+    #[cfg(debug_assertions)]
+    crate::git::probe::ran(root);
     let out = Command::new("gh")
         .current_dir(root)
         .args(args)

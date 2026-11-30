@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 use crate::git::{Change, Commit, DiffSource, FileChange};
 use crate::shell::history::format_date;
 use crate::store::{Load, Store, store};
-use crate::ui::controls::{Size, Tone, Variant, avatar, button, file_row, icon_button, skeleton, skeleton_bar};
+use crate::ui::controls::{Size, Tone, Variant, avatar, button, file_row_bound, icon_button, skeleton, skeleton_bar};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, size, typography::Type};
 
@@ -63,11 +63,48 @@ pub(super) fn show_all(files: Memo<Vec<FileChange>>, all: Signal<bool>) -> impl 
         ))
 }
 
-fn commit_file(store: Store, commit: &Commit, file: &FileChange) -> nsh_base::ButtonElement {
-    let source = DiffSource::Commit { id: commit.id.clone(), parent: commit.parents.first().cloned(), path: Some(file.path.clone()) };
-    let open = source.clone();
-    let (glyph, tone) = change_glyph(file.change);
-    file_row(glyph, tone, &file.path, move || store.diff.with(|d| d.as_ref() == Some(&source)), move || store.open_diff(open.clone()), Vec::new())
+/// The files of a list, virtualized in the pane's scroll: only the rows
+/// near its viewport are made, however many there are. `row` makes a
+/// cell's row from the file it shows now (a memo of the row's file).
+pub(super) fn file_list<R: IntoElement>(
+    files: Memo<Vec<FileChange>>,
+    row: impl Fn(Memo<Option<FileChange>>) -> R + 'static,
+) -> impl IntoElement {
+    virtual_list(move || files.with(Vec::len), move |at| row(computed(move || files.with(|f| f.get(at.index()).cloned()))))
+        .keys(move || files.with(|f| f.iter().map(|f| f.path.clone()).collect::<Vec<_>>()))
+        .estimated_item_size(px(size::LIST_ROW))
+        .viewport(ListViewport::Parent)
+}
+
+/// A file's change glyph and tone, of the file a cell shows now.
+pub(super) fn glyph_of(file: Memo<Option<FileChange>>) -> (impl Fn() -> Icon, impl Fn() -> AdaptiveColor) {
+    let change = move || file.with(|f| f.as_ref().map_or(Change::Modified, |f| f.change));
+    (move || change_glyph(change()).0, move || (change_glyph(change()).1)())
+}
+
+/// The path of the file a cell shows now.
+pub(super) fn path_of(file: Memo<Option<FileChange>>) -> impl Fn() -> SharedString + Copy {
+    move || file.with(|f| f.as_ref().map(|f| SharedString::from(f.path.clone())).unwrap_or_default())
+}
+
+fn commit_file(store: Store, commit: &Commit, file: Memo<Option<FileChange>>) -> nsh_base::ButtonElement {
+    let (id, parent) = (commit.id.clone(), commit.parents.first().cloned());
+    let source = computed(move || {
+        file.with(|f| f.as_ref().map(|f| DiffSource::Commit { id: id.clone(), parent: parent.clone(), path: Some(f.path.clone()) }))
+    });
+    let (glyph, tone) = glyph_of(file);
+    file_row_bound(
+        glyph,
+        tone,
+        path_of(file),
+        move || source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
+        move || {
+            if let Some(source) = source.get_untracked() {
+                store.open_diff(source);
+            }
+        },
+        Vec::new(),
+    )
 }
 
 /// What shows while the commit's details load: bars for the message and
@@ -174,9 +211,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                     .child(
                         view()
                             .pb_2()
-                            .child(each(first_files(files, all_files), |f: &FileChange| f.path.clone(), move |f, _| {
-                                commit_file(store, &row_commit, &f.get_untracked())
-                            }))
+                            .child(file_list(first_files(files, all_files), move |f| commit_file(store, &row_commit, f)))
                             .child(show_all(files, all_files)),
                     ),
             ),
