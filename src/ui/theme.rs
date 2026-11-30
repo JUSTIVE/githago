@@ -29,30 +29,60 @@ pub fn modified() -> AdaptiveColor {
 pub fn deleted() -> AdaptiveColor {
     token("deleted")
 }
-pub fn ref_chip() -> AdaptiveColor {
-    token("ref-chip")
-}
-pub fn ref_chip_ink() -> AdaptiveColor {
-    token("ref-chip-ink")
-}
 /// The repository tabs' strip, a step below the sidebar.
 pub fn rail() -> AdaptiveColor {
     token("rail")
+}
+/// The shown tab's fill on the rail: clear of the rail and of a tab's
+/// hover (`secondary`) in both appearances.
+pub fn rail_selection() -> AdaptiveColor {
+    token("rail-selection")
 }
 pub fn selection() -> AdaptiveColor {
     theme().selection()
 }
 
-/// The color of graph lane `i`.
+/// The color of graph lane `i`. The eight hues are ordered so that
+/// neighbouring lanes alternate warm and cool; each holds at least 3:1
+/// against `background`, `muted` (hover) and `selection` in its appearance.
 pub fn lane(i: usize) -> AdaptiveColor {
     const NAMES: [&str; 8] = ["lane-0", "lane-1", "lane-2", "lane-3", "lane-4", "lane-5", "lane-6", "lane-7"];
     token(NAMES[i % NAMES.len()])
 }
 
-/// The height of a history row.
-pub const ROW_H: f32 = 28.0;
-/// The width of one graph lane.
-pub const LANE_W: f32 = 14.0;
+/// The fill of a ref chip on lane `i`: the lane's hue, faint. Its text is
+/// `foreground`, so it reads in both appearances.
+pub fn lane_tint(i: usize) -> AdaptiveColor {
+    lane(i).opacity(LANE_TINT)
+}
+/// The strength of [`lane_tint`]; a HEAD chip takes twice it.
+pub const LANE_TINT: f32 = 0.16;
+
+/// A skeleton's bars while content is genuinely loading.
+pub fn skeleton() -> AdaptiveColor {
+    token("skeleton")
+}
+
+/// Radius tiers (the theme's `radius-sm`, `radius` and `radius-lg`):
+/// chips, checkboxes and tags; controls; surfaces that hold controls
+/// (the dialog).
+pub mod radius {
+    use nsh_base::theme;
+    use nsh_core::prelude::*;
+
+    pub fn sm() -> Points {
+        px(theme().number("radius-sm").unwrap_or(4.0))
+    }
+    pub fn md() -> Points {
+        theme().radius
+    }
+    pub fn lg() -> Points {
+        px(theme().number("radius-lg").unwrap_or(10.0))
+    }
+}
+
+/// The height of a history row (the WIP row too).
+pub const ROW_H: f32 = 32.0;
 /// The repository tabs' width.
 pub const RAIL_W: f32 = 184.0;
 /// The sidebar's width.
@@ -62,11 +92,178 @@ pub const CHANGES_W: f32 = 360.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
 
+/// The commit graph's geometry, in points (docs/design/redesign.md, "The
+/// graph"). One canvas per row draws it.
+pub mod graph {
+    /// The pitch of a lane while the graph has up to [`ROOMY_LANES`] lanes.
+    pub const PITCH: f32 = 16.0;
+    /// The narrowest pitch: wider graphs keep it and grow (open-webui's
+    /// 24 lanes draw at it, 208 pt wide).
+    pub const PITCH_MIN: f32 = 8.0;
+    /// Up to this many lanes the graph keeps [`PITCH`]; past it the pitch
+    /// shrinks so the graph stays [`ROOMY_LANES`] × [`PITCH`] wide, down to
+    /// [`PITCH_MIN`].
+    pub const ROOMY_LANES: usize = 12;
+    /// Space before the first lane and after the last.
+    pub const INSET: f32 = 8.0;
+    /// A lane's stroke.
+    pub const LINE: f32 = 2.0;
+    /// A commit's disc at [`PITCH`]; see [`node`] for narrower pitches.
+    pub const NODE: f32 = 10.0;
+    /// The ring around HEAD's node: its stroke and the gap inside it.
+    pub const HEAD_RING: f32 = 1.5;
+    pub const HEAD_GAP: f32 = 2.0;
+    /// The 1 pt line from a commit with refs to the graph's trailing edge,
+    /// leading the eye to its chips.
+    pub const REF_LINE: f32 = 1.0;
+    /// The WIP connector's dash and gap.
+    pub const DASH: f32 = 3.0;
+
+    /// The pitch for a graph `lanes` wide.
+    pub fn pitch(lanes: usize) -> f32 {
+        if lanes <= ROOMY_LANES {
+            PITCH
+        } else {
+            (PITCH * ROOMY_LANES as f32 / lanes as f32).max(PITCH_MIN)
+        }
+    }
+
+    /// A commit's disc (and a merge's ring) at `pitch`: 10 pt, never
+    /// closer than 2 pt to a neighbouring lane's line, never under 6 pt.
+    pub fn node(pitch: f32) -> f32 {
+        NODE.min(pitch - 2.0).max(6.0)
+    }
+
+    /// The graph column's width for `lanes` lanes.
+    /// It is the same for every row and does not change while scrolling.
+    pub fn width(lanes: usize) -> f32 {
+        lanes.max(1) as f32 * pitch(lanes.max(1)) + 2.0 * INSET
+    }
+
+    /// Where a row's ref line ends and its chips begin, from the column's
+    /// leading edge: [`INSET`] past the last lane the row draws (or past
+    /// HEAD's ring when that is further), so the line runs only as far as
+    /// the row's own lanes and never across empty columns.
+    pub fn chips_at(lanes: usize, row: &crate::graph::Row, head: bool) -> f32 {
+        let merge = row.is_merge();
+        let geo = geometry(lanes, head, merge);
+        let last = geo.x(row.span().max(1) - 1) + geo.pitch / 2.0;
+        let own = geo.x(row.lane as usize) + geo.edge;
+        (last.max(own) + INSET).min(width(lanes).max(own + INSET))
+    }
+
+    /// A merge's ring is never under this across, so its hollow stays at
+    /// least 4 pt wide at the narrowest pitch.
+    pub const MERGE_MIN: f32 = 8.0;
+    /// A merge ring's stroke once the pitch has narrowed its node.
+    pub const MERGE_LINE_THIN: f32 = 1.5;
+
+    /// The diameter of a commit's mark at `pitch`: [`node`] for a disc,
+    /// at least [`MERGE_MIN`] for a merge's ring.
+    pub fn mark(pitch: f32, merge: bool) -> f32 {
+        if merge { node(pitch).max(MERGE_MIN) } else { node(pitch) }
+    }
+
+    /// A merge ring's stroke at `pitch`: [`LINE`] at full size, thinner
+    /// where the pitch has narrowed the node, keeping its centre open.
+    pub fn merge_line(pitch: f32) -> f32 {
+        if node(pitch) < NODE { MERGE_LINE_THIN } else { LINE }
+    }
+
+    /// The radius of HEAD's ring, out to the middle of its stroke.
+    pub fn head_ring(pitch: f32, merge: bool) -> f32 {
+        mark(pitch, merge) / 2.0 + HEAD_GAP + HEAD_RING / 2.0
+    }
+
+    /// One row's measures for a graph `lanes` wide; lines stop at the
+    /// mark's edge, or short of HEAD's ring on HEAD's row.
+    pub fn geometry(lanes: usize, head: bool, merge: bool) -> crate::graph::Geometry {
+        let pitch = pitch(lanes.max(1));
+        let edge = if head { head_ring(pitch, merge) + HEAD_RING / 2.0 } else { mark(pitch, merge) / 2.0 };
+        crate::graph::Geometry { pitch, row_h: super::ROW_H, inset: INSET, edge }
+    }
+}
+
+/// The type ramp: every text in the app takes one of these roles. Sizes
+/// are nsh's presets (12, 14, 18, 24 pt); two weights in chrome (regular,
+/// medium), light for the large sizes.
+pub mod typography {
+    use nsh_base::theme;
+    use nsh_core::prelude::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Type {
+        /// 24/32 light: the one headline of an empty window or pane.
+        Hero,
+        /// 18/28 light: the object a pane is about (the repository in the
+        /// toolbar, a commit's summary, a dialog's question).
+        Title,
+        /// 14/20 medium: a pane's or row's name (the diff's file, an author).
+        Heading,
+        /// 14/20 regular: what is read (summaries, file names, messages).
+        Body,
+        /// 12/16 regular, muted: dates, counts, origins, hints.
+        Meta,
+        /// 12/16 medium, upper case, tracked 0.6, muted: group headers.
+        /// Callers write the upper case themselves (`"LOCAL"`).
+        Eyebrow,
+        /// 12/16 monospace, muted: ids, shas.
+        Mono,
+    }
+
+    impl Type {
+        /// `s` set in this role.
+        pub fn apply<S: Styled>(self, s: S) -> S {
+            match self {
+                Type::Hero => s.text_2xl().font_weight(FontWeight::LIGHT),
+                Type::Title => s.text_lg().font_weight(FontWeight::LIGHT),
+                Type::Heading => s.text_sm().font_weight(FontWeight::MEDIUM),
+                Type::Body => s.text_sm().font_weight(FontWeight::NORMAL),
+                Type::Meta => s.text_xs().text_color(move || theme().muted_foreground),
+                Type::Eyebrow => s
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .letter_spacing(px(0.6))
+                    .text_color(move || theme().muted_foreground),
+                Type::Mono => s
+                    .text_xs()
+                    .tabular_nums()
+                    .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
+                    .text_color(move || theme().muted_foreground),
+            }
+        }
+    }
+
+}
+
+/// Control sizes: one size sets height, padding, text and glyph together.
+#[allow(dead_code)] // the whole scale, some steps not used yet
+pub mod size {
+    /// Row actions, pane-header actions, segments, chips' height is 20.
+    pub const SM: f32 = 24.0;
+    /// The default: fields, buttons, dialog actions, toolbar icon buttons.
+    pub const MD: f32 = 28.0;
+    /// The commit button, the empty window's action.
+    pub const LG: f32 = 32.0;
+    /// A ref chip's height.
+    pub const CHIP: f32 = 20.0;
+    /// Glyphs: in SM controls and rows, in MD controls, in the toolbar.
+    pub const GLYPH_SM: f32 = 14.0;
+    pub const GLYPH_MD: f32 = 15.0;
+    pub const GLYPH_TOOL: f32 = 16.0;
+    /// A pane header's height (history has none; diff, changes, details).
+    pub const PANE_HEADER: f32 = 40.0;
+    /// A list row in the sidebar, changes and details.
+    pub const LIST_ROW: f32 = 28.0;
+}
+
 /// Motion tokens, in milliseconds (the design guides' "Define motion
 /// tokens once"). Under reduced motion nothing uses them: changes jump.
 /// The whole scale is kept, some steps not used yet.
 #[allow(dead_code)]
 pub mod motion {
+    use nsh_core::prelude::Easing;
+
     /// A hover wash, a color change.
     pub const INSTANT: f32 = 120.0;
     /// A press, a control's state.
@@ -75,6 +272,101 @@ pub mod motion {
     pub const BASE: f32 = 240.0;
     /// Reveals: a menu or dialog opening.
     pub const SLOW: f32 = 360.0;
+    /// Unhurried entrances: a list's wave, a skeleton's half breath is 2×.
+    pub const SLOWER: f32 = 500.0;
     /// A busy glyph's half turn (a full turn in 900 ms): calm, not urgent.
     pub const SPIN_HALF_TURN: f32 = 450.0;
+    /// How long a load runs before its skeleton or "Loading…" shows, so a
+    /// fast read never flashes one.
+    pub const REVEAL_DELAY: f32 = 150.0;
+    /// The delay between rows of a wave, and the rows it covers.
+    pub const STAGGER: f32 = 40.0;
+    pub const STAGGER_ROWS: usize = 10;
+
+    /// Distances: a label rising, a popup or pane sliding, items entering.
+    pub const RISE: f32 = 4.0;
+    pub const SLIDE: f32 = 8.0;
+    pub const TRAVEL: f32 = 16.0;
+
+    /// Scales: a button pressed, an icon button pressed, a dialog entering.
+    pub const PRESS: f32 = 0.97;
+    pub const PRESS_ICON: f32 = 0.95;
+    pub const ENTER: f32 = 0.97;
+
+    /// The soft settle of a press.
+    pub fn soft() -> Easing {
+        Easing::Bezier(0.22, 1.0, 0.36, 1.0)
+    }
+
+    use nsh_core::animation::PlaybackDirection;
+    use nsh_core::prelude::{KeyframeTiming, MotionChannel, MotionSpec};
+
+    /// A motion over `ms` from `from` (each channel's start) to rest:
+    /// an entrance. Played with `Motion::entering`, the view's first frame
+    /// is where it starts.
+    pub fn enter(ms: f32, easing: Easing, from: &[(MotionChannel, f32)]) -> MotionSpec {
+        from.iter().fold(MotionSpec::new(KeyframeTiming::new(ms).easing(easing)), |spec, &(c, v)| {
+            spec.values(c, [v, c.identity()])
+        })
+    }
+
+    /// A motion over `ms` from rest to `to`: an exit.
+    pub fn exit(ms: f32, easing: Easing, to: &[(MotionChannel, f32)]) -> MotionSpec {
+        to.iter().fold(MotionSpec::new(KeyframeTiming::new(ms).easing(easing)), |spec, &(c, v)| {
+            spec.values(c, [c.identity(), v])
+        })
+    }
+
+    /// A fade in, rising `RISE`: content that arrives in place.
+    pub fn rise() -> MotionSpec {
+        enter(FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, RISE)])
+    }
+
+    /// A plain fade in: a sibling cross-fading in.
+    pub fn fade() -> MotionSpec {
+        enter(FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0)])
+    }
+
+    /// A skeleton's breath: 1 ↔ 0.55, a second each way, for good.
+    pub fn breath() -> MotionSpec {
+        MotionSpec::new(
+            KeyframeTiming::new(SLOWER * 2.0)
+                .easing(Easing::EaseInOut)
+                .infinite()
+                .direction(PlaybackDirection::Alternate),
+        )
+        .values(MotionChannel::Opacity, [1.0, 0.55])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::graph::{INSET, chips_at, pitch, width};
+    use crate::graph::Row;
+
+    #[test]
+    fn the_graph_column_has_one_width_for_every_row() {
+        // open-webui: 24 lanes at pitch 8.
+        assert_eq!(pitch(24), 8.0);
+        assert_eq!(width(24), 208.0);
+        assert_eq!(width(1), 16.0 + 2.0 * INSET);
+        assert_eq!(width(0), width(1));
+    }
+
+    #[test]
+    fn a_rows_chips_start_past_its_own_last_lane() {
+        // Lane 0 alone in a 24-lane graph: the chips start near the node,
+        // not after 23 empty columns.
+        let alone = Row { lane: 0, top: 1, bottom: 1, parents: 1, ..Row::default() };
+        let at = chips_at(24, &alone, false);
+        assert!(at < 2.0 * 8.0 + 2.0 * INSET, "{at}");
+        // A row that reaches lane 5 starts its chips past lane 5.
+        let wide = Row { lane: 0, top: 0b10_0001, bottom: 0b10_0001, parents: 1, ..Row::default() };
+        let x5 = INSET + 8.0 * 5.5;
+        assert!(chips_at(24, &wide, false) >= x5 + 4.0 + INSET);
+        // Never past the column, and HEAD's ring is cleared.
+        let last = Row { lane: 23, top: 1 << 23, bottom: 1 << 23, parents: 1, ..Row::default() };
+        assert!(chips_at(24, &last, true) >= INSET + 8.0 * 23.5 + super::graph::head_ring(8.0, false));
+        assert!(chips_at(24, &alone, true) <= width(24));
+    }
 }

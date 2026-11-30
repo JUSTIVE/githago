@@ -1,13 +1,16 @@
 //! The diff viewer: in the middle pane, over the history, while a file or
-//! commit is open. Escape or the back button returns to the history.
+//! commit is open. Escape or the back button returns to the history. It
+//! travels in from the trailing edge and leaves faster.
 
 use nsh_base::{DiffLayout, diff_view, theme};
 use nsh_core::prelude::*;
 
 use crate::git::DiffSource;
+use crate::shell::details::pane_header;
 use crate::store::{Load, Store, store};
-use crate::ui::controls::{icon_button, segment, text_button};
+use crate::ui::controls::{Size, Variant, after_delay, button, icon_button, segment};
 use crate::ui::icons::Icon;
+use crate::ui::theme::{motion, typography::Type};
 
 /// Where the open diff comes from, in a few words.
 fn origin(source: &DiffSource) -> String {
@@ -20,6 +23,69 @@ fn origin(source: &DiffSource) -> String {
     }
 }
 
+/// The diff pane's motion and the history's, made by the window (they
+/// outlive the pane, whose exit plays before it goes), and the close in
+/// flight: the count of [`Store::diff_opens`] it started at.
+#[derive(Clone, Copy)]
+pub struct DiffMotion {
+    pub pane: Motion,
+    pub history: Motion,
+    closing: Stored<Option<u64>>,
+}
+
+impl DiffMotion {
+    pub fn new() -> Self {
+        Self { pane: motion(), history: motion(), closing: stored(None) }
+    }
+
+    /// Closes the diff: the pane leaves toward the trailing edge, then the
+    /// history comes back from the leading side, its scroll kept. Instant
+    /// under reduced motion. A diff asked for during the exit (another, or
+    /// the same again) cancels it and comes back in; a second close while
+    /// one plays does nothing.
+    pub fn close(self, store: Store) {
+        if store.diff.with_untracked(Option::is_none) || self.closing.with(|c| c.is_some()) {
+            return;
+        }
+        let at = store.diff_opens.get_untracked();
+        self.closing.replace(Some(at));
+        spawn(async move {
+            self.pane
+                .play(motion::exit(motion::FAST, Easing::EaseIn, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::SLIDE)]))
+                .await;
+            if self.closing.with(|c| *c == Some(at)) && store.diff_opens.get_untracked() == at {
+                self.closing.replace(None);
+                store.close_diff();
+                self.history.play(motion::enter(
+                    motion::FAST,
+                    Easing::EaseOut,
+                    &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, -motion::SLIDE)],
+                ));
+            }
+        });
+    }
+
+    /// The view that made these motions goes (another tab is shown) while
+    /// a close plays: the close the user asked for happens now.
+    pub fn finish(self, store: Store) {
+        if self.closing.replace(None).is_some_and(|at| store.diff_opens.get_untracked() == at) {
+            store.close_diff();
+        }
+    }
+
+    /// Plays the pane's entrance: in from the trailing edge.
+    fn enter(self) {
+        self.closing.replace(None);
+        self.pane.value(MotionChannel::Opacity).set(0.0);
+        self.pane.value(MotionChannel::TranslateX).set(motion::TRAVEL);
+        self.pane.play(motion::enter(
+            motion::BASE,
+            Easing::EaseOut,
+            &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::TRAVEL)],
+        ));
+    }
+}
+
 /// Stage or unstage the open file, when it is in the work in progress.
 fn file_action(store: Store) -> impl IntoElement {
     let action = move || match store.diff.get() {
@@ -27,9 +93,10 @@ fn file_action(store: Store) -> impl IntoElement {
         Some(DiffSource::Staged(p)) => Some((false, p)),
         _ => None,
     };
-    text_button(
-        move || SharedString::from(if action().is_some_and(|(stage, _)| stage) { "Stage File" } else { "Unstage File" }),
-        true,
+    button(
+        move || SharedString::from(if action().is_some_and(|(stage, _)| stage) { "Stage file" } else { "Unstage file" }),
+        Variant::Primary,
+        Size::Sm,
         move || {
             // The file moves to the other side: follow it there.
             match action() {
@@ -46,69 +113,90 @@ fn file_action(store: Store) -> impl IntoElement {
         },
     )
     .disabled(move || store.busy.get())
-    .style_when(move || action().is_none(), |s| s.hidden())
+    .style_when(move || action().is_none(), Styled::hidden)
 }
 
-fn header(store: Store) -> impl IntoElement {
-    let title = move || {
-        store.diff.with(|d| d.as_ref().map(|d| d.path().unwrap_or("All changes").to_owned()).unwrap_or_default())
-    };
-    view()
-        .h(px(36.0))
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
+fn header(store: Store, close: impl Fn() + 'static) -> impl IntoElement {
+    let path = move || store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
+    let dir = move || path().and_then(|p| p.rfind('/').map(|i| p[..=i].to_owned())).unwrap_or_default();
+    let name = move || path().map_or_else(|| "All changes".to_owned(), |p| p.rsplit('/').next().unwrap_or_default().to_owned());
+    pane_header(true)
         .gap_2()
-        .px_2()
-        .border_b_1()
-        .border_color(move || theme().border)
-        .child(icon_button(Icon::Back, "Back to history", move || store.close_diff()))
-        .child(text(title).text_sm().font_weight(FontWeight::MEDIUM).truncate().min_w(px(0.0)).flex_shrink(1.0))
+        .child(icon_button(Icon::Back, "Back to history", close))
         .child(
-            text(move || store.diff.with(|d| d.as_ref().map(origin).unwrap_or_default()))
-                .text_xs()
-                .flex_shrink_0()
-                .text_color(move || theme().muted_foreground),
+            view()
+                .flex_row()
+                .items_baseline()
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .child(Type::Body.apply(text(dir)).truncate().min_w(px(0.0)).flex_shrink(1.0).text_color(move || theme().muted_foreground))
+                .child(Type::Heading.apply(text(name)).truncate().flex_shrink_0()),
         )
+        .child(Type::Meta.apply(text(move || store.diff.with(|d| d.as_ref().map(origin).unwrap_or_default()))).flex_shrink_0())
         .child(view().flex_1())
-        .child(segment(Icon::List, "Unified", move || store.diff_layout.get() == DiffLayout::Unified, move || {
-            store.diff_layout.set(DiffLayout::Unified);
-        }))
-        .child(segment(Icon::Tree, "Split", move || store.diff_layout.get() == DiffLayout::Split, move || {
-            store.diff_layout.set(DiffLayout::Split);
-        }))
+        .child(
+            view()
+                .flex_row()
+                .gap_1()
+                .child(segment(Icon::Unified, "Unified", move || store.diff_layout.get() == DiffLayout::Unified, move || {
+                    store.diff_layout.set(DiffLayout::Unified);
+                }))
+                .child(segment(Icon::Split, "Split", move || store.diff_layout.get() == DiffLayout::Split, move || {
+                    store.diff_layout.set(DiffLayout::Split);
+                })),
+        )
         .child(file_action(store))
 }
 
 /// A line in the middle of the pane, for a diff that has nothing to draw.
 fn notice(store: Store) -> impl IntoElement {
     let message = move || match store.patch.get() {
-        Load::Loading => Some(SharedString::from("Loading…")),
         Load::Failed(e) => Some(e),
-        Load::Ready(p) if p.trim().is_empty() => Some("No changes".into()),
-        Load::Ready(_) => None,
+        Load::Ready(p) if p.trim().is_empty() => Some("No changes in this file".into()),
+        Load::Loading | Load::Ready(_) => None,
     };
+    let loading = move || matches!(store.patch.get(), Load::Loading);
     view()
         .absolute()
-        .top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0))
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
         .items_center()
         .justify_center()
-        .style_when(move || message().is_none(), |s| s.hidden())
-        .child(text(move || message().unwrap_or_default()).text_sm().text_color(move || theme().muted_foreground))
+        .style_when(move || message().is_none() && !loading(), Styled::hidden)
+        .child(Type::Body.apply(text(move || message().unwrap_or_default())).text_color(move || theme().muted_foreground).style_when(
+            move || message().is_none(),
+            Styled::hidden,
+        ))
+        .child(when(loading, || {
+            // Only a slow diff says it is loading.
+            let arrive = motion().entering(motion::fade());
+            after_delay(Type::Meta.apply(text("Loading…")).bind_motion(&arrive))
+        }))
 }
 
-pub fn diff_pane() -> impl IntoElement {
+pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
     let store = store();
-    on_key("escape", move |_| store.close_diff());
     let patch = move || match store.patch.get() {
         Load::Ready(p) if !p.trim().is_empty() => Some(p),
         _ => None,
     };
+    // In from the trailing edge; and again when a diff is asked for while
+    // the exit plays, so the pane never rests faded out.
+    let first = stored(true);
+    effect(move || {
+        store.diff_opens.get();
+        if first.replace(false) || moves.closing.with(|c| c.is_some()) {
+            untracked(|| moves.enter());
+        }
+    });
     view()
         .flex_1()
         .min_w(px(0.0))
+        .bind_motion(&moves.pane)
         .bg(move || theme().background)
-        .child(header(store))
+        .child(header(store, move || moves.close(store)))
         .child(
             view()
                 .relative()
@@ -119,7 +207,7 @@ pub fn diff_pane() -> impl IntoElement {
                         .patch(patch)
                         .layout(move || store.diff_layout.get())
                         .flex_1()
-                        .style_when(move || patch().is_none(), |s| s.hidden()),
+                        .style_when(move || patch().is_none(), Styled::hidden),
                 )
                 .child(notice(store)),
         )

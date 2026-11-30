@@ -10,9 +10,9 @@ use nsh_core::{
 
 use crate::git::Remote;
 use crate::store::store;
-use crate::ui::controls::{busy_icon_button, icon_button, tool_button};
+use crate::ui::controls::{IconSize, busy_icon_button, tool_button, with_hint};
 use crate::ui::icons::{Icon, icon};
-use crate::ui::theme as t;
+use crate::ui::theme::{self as t, motion, typography::Type};
 
 /// Hides the system's title bar: the tabs and the toolbar draw their own,
 /// the window's controls over the tabs' top.
@@ -25,19 +25,33 @@ pub fn hide_title_bar() {
     current_window().set(attributes);
 }
 
+/// A group of toolbar actions, 4 pt apart.
+fn group(items: impl IntoIterator<Item = View>) -> View {
+    view().flex_row().items_center().gap_1().children(items)
+}
+
 /// The toolbar; `refresh` is put on its Refresh button, for the error
 /// bar's Dismiss to give it the focus.
 pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
     let store = store();
-    let noop = || {};
     let busy = move || store.busy.get();
+    // Actions with no handler yet are disabled, not presses that do nothing.
+    let later = |glyph: Icon, label: &'static str| with_hint(tool_button(glyph, label, || {}).disabled(true), label);
+    let tool = |glyph: Icon, label: &'static str, f: Box<dyn Fn()>, busy: Box<dyn Fn() -> bool>| {
+        with_hint(tool_button(glyph, label, f).disabled(busy), label)
+    };
+    let do_refresh = move || {
+        store.refresh();
+        store.refresh_hub();
+    };
+    on_key("mod+r", move |_| do_refresh());
+    let remote = move || store.remote.get().map(|r| format!("· {}…", r.label()));
     view()
         .h(px(t::TOOLBAR_H))
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .px_3()
-        .gap_1()
         .window_drag(true)
         .bg(move || theme().background)
         .border_b_1()
@@ -46,26 +60,26 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
             view()
                 .w(px(t::SIDEBAR_W - 12.0))
                 .flex_shrink_0()
-                .gap(px(1.0))
-                .child(
-                    text(move || store.snapshot.with(|s| s.name.clone()))
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate(),
-                )
+                .gap(px(2.0))
+                .child(Type::Title.apply(text(move || store.snapshot.with(|s| s.name.clone()))).truncate())
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .gap_1()
                         .text_color(move || theme().muted_foreground)
-                        .child(icon(Icon::Branch, 11.0))
-                        .child(text(move || store.head_name()).text_size(px(12.0)).truncate().min_w(px(0.0)))
-                        .child(
-                            text(move || store.remote.get().map(|r| format!("· {}…", r.label())).unwrap_or_default())
-                                .text_size(px(12.0))
-                                .text_color(move || theme().primary),
-                        ),
+                        .child(icon(Icon::Branch, 12.0))
+                        .child(Type::Meta.apply(text(move || store.head_name())).truncate().min_w(px(0.0)))
+                        .child(when(
+                            move || remote().is_some(),
+                            move || {
+                                let arrive = motion().entering(motion::rise());
+                                Type::Meta
+                                    .apply(text(move || remote().unwrap_or_default()))
+                                    .text_color(move || theme().primary)
+                                    .bind_motion(&arrive)
+                            },
+                        )),
                 ),
         )
         .child(
@@ -74,34 +88,26 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .gap(px(2.0))
-                .child(tool_button(Icon::Undo, "Undo", noop))
-                .child(tool_button(Icon::Redo, "Redo", noop))
-                .child(view().w(px(14.0)))
-                .child(tool_button(Icon::Fetch, "Fetch", move || store.sync(Remote::Fetch)).disabled(busy))
-                .child(tool_button(Icon::Pull, "Pull", move || store.sync(Remote::Pull)).disabled(busy))
-                .child(tool_button(Icon::Push, "Push", move || store.sync(Remote::Push)).disabled(busy))
-                .child(view().w(px(14.0)))
-                .child(tool_button(Icon::Branch, "Branch", noop))
-                .child(tool_button(Icon::Stash, "Stash", noop))
-                .child(tool_button(Icon::Pop, "Pop", noop))
-                .child(view().w(px(14.0)))
-                .child(tool_button(Icon::Terminal, "Terminal", noop))
-                .child(tool_button(Icon::Github, "GitHub", move || store.browse_github())),
+                .gap_4()
+                .child(group([later(Icon::Undo, "Undo"), later(Icon::Redo, "Redo")]))
+                .child(group([
+                    tool(Icon::Fetch, "Fetch", Box::new(move || store.sync(Remote::Fetch)), Box::new(busy)),
+                    tool(Icon::Pull, "Pull", Box::new(move || store.sync(Remote::Pull)), Box::new(busy)),
+                    tool(Icon::Push, "Push", Box::new(move || store.sync(Remote::Push)), Box::new(busy)),
+                ]))
+                .child(group([later(Icon::Branch, "Branch"), later(Icon::Stash, "Stash"), later(Icon::Pop, "Pop")]))
+                .child(group([
+                    later(Icon::Terminal, "Terminal"),
+                    tool(Icon::Github, "GitHub", Box::new(move || store.browse_github()), Box::new(|| false)),
+                ])),
         )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(
-                    // Turns while the repository is read (`Store.loading`).
-                    busy_icon_button(Icon::Fetch, "Refresh", "Refreshing", move || store.loading.get(), move || {
-                        store.refresh();
-                        store.refresh_hub();
-                    })
+        .child(group([
+            // Turns while the repository is read (`Store.loading`).
+            with_hint(
+                busy_icon_button(Icon::Fetch, "Refresh", "Refreshing", IconSize::Md, move || store.loading.get(), do_refresh)
                     .element_ref(&refresh),
-                )
-                .child(icon_button(Icon::Search, "Search", noop)),
-        )
+                "Refresh (⌘R)",
+            ),
+            later(Icon::Search, "Search"),
+        ]))
 }

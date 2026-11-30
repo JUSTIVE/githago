@@ -82,7 +82,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
         let id = id.clone();
         move || {
             let id = id.clone();
-            ask(store, format!("New branch at {}", short(&id)), "Create Branch", vec![field("Branch name")], move |v| {
+            ask(store, format!("New branch at {}", short(&id)), "Create branch", vec![field("Branch name")], move |v| {
                 store.act(id.clone(), CommitAction::CreateBranch(v[0].clone()));
             });
         }
@@ -192,7 +192,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
         let id = id.clone();
         move || {
             let id = id.clone();
-            ask(store, format!("New tag at {}", short(&id)), "Create Tag", vec![field("Tag name")], move |v| {
+            ask(store, format!("New tag at {}", short(&id)), "Create tag", vec![field("Tag name")], move |v| {
                 store.act(id.clone(), CommitAction::CreateTag(v[0].clone()));
             });
         }
@@ -200,7 +200,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
     menu.push(MenuItem::new("Create annotated tag here…").on_select(move || {
         let id = id.clone();
         let fields = vec![field("Tag name"), PromptField { placeholder: "Message", initial: String::new(), multiline: true }];
-        ask(store, format!("New annotated tag at {}", short(&id)), "Create Tag", fields, move |v| {
+        ask(store, format!("New annotated tag at {}", short(&id)), "Create tag", fields, move |v| {
             store.act(id.clone(), CommitAction::CreateAnnotatedTag { name: v[0].clone(), message: v[1].clone() });
         });
     }));

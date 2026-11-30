@@ -43,6 +43,10 @@ fn toplevel(dir: &std::path::Path) -> Option<PathBuf> {
 /// ones with the first argument's repository (or, with no tabs at all, the
 /// working directory's) added and shown.
 fn initial_workspace() -> workspace::Workspace {
+    #[cfg(debug_assertions)]
+    if shell::prepare_scene() {
+        return workspace::Workspace::new(workspace::Saved::default(), None);
+    }
     let given = std::mem::take(&mut *REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     if !given.is_empty() {
         return workspace::Workspace::new(workspace::Saved { repos: given, active: Some(0) }, None);

@@ -76,10 +76,10 @@ fn context_menu_actions() -> Result<(), String> {
     // A branch, through the name dialog.
     open_menu(&mut app, "text:Commit three >> nth=0")?;
     app.choose_menu_item("Create branch here…")?;
-    app.wait_for_within("Create Branch", WAIT)?;
+    app.wait_for_within("Create branch", WAIT)?;
     app.type_text("text:Branch name", "feature")?;
-    app.press("Create Branch")?;
-    app.wait_for_gone("Create Branch", WAIT)?;
+    app.press("Create branch")?;
+    app.wait_for_gone("Create branch", WAIT)?;
     app.wait_until("the branch", WAIT, |_| git(&dir, &["branch", "--list", "feature"]).contains("feature"))?;
     assert_eq!(git(&dir, &["rev-parse", "feature"]).trim(), head);
 
@@ -107,7 +107,7 @@ fn context_menu_actions() -> Result<(), String> {
     open_menu(&mut app, "text:Commit TWO >> nth=0")?;
     app.choose_menu_item("Reset main to this commit > Soft – keep all changes")?;
     app.wait_until("the reset", WAIT, |_| subjects(&dir) == ["Commit TWO"])?;
-    app.wait_for_within("Staged Files (2)", WAIT)?;
+    app.wait_for_within("label:Staged files (2)", WAIT)?;
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

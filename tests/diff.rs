@@ -39,7 +39,7 @@ fn diffs_of_the_work_tree_and_of_a_commit() -> Result<(), String> {
         ..EngineConfig::new(Root::of::<githago::App>())
     })
     .map_err(|e| e.to_string())?;
-    app.wait_for_within("Unstaged Files (1)", WAIT)?;
+    app.wait_for_within("label:Unstaged files (1)", WAIT)?;
 
     // A work-tree file opens its diff over the history.
     app.press("label:a.txt")?;
@@ -48,9 +48,9 @@ fn diffs_of_the_work_tree_and_of_a_commit() -> Result<(), String> {
     assert!(!app.screen().shows("No changes"));
 
     // Staging it from the diff follows the file to the index.
-    app.press("text:Stage File >> nth=0")?;
+    app.press("Stage file")?;
     app.wait_for_within("Staged changes", WAIT)?;
-    app.wait_for_within("Staged Files (1)", WAIT)?;
+    app.wait_for_within("label:Staged files (1)", WAIT)?;
     assert_eq!(git(&dir, &["diff", "--cached", "--name-only"]).trim(), "a.txt");
 
     // Escape goes back to the history.
@@ -59,7 +59,7 @@ fn diffs_of_the_work_tree_and_of_a_commit() -> Result<(), String> {
 
     // A commit shows its details, and a file of it its diff.
     app.press("Add the letter file")?;
-    app.wait_for_within("1 changed files", WAIT)?;
+    app.wait_for_within("label:Changed files (1)", WAIT)?;
     app.wait_for("With a body.")?;
     app.press("label:a.txt")?;
     app.wait_for_within("text:/^Commit [0-9a-f]{7}$/", WAIT)?;
@@ -68,7 +68,7 @@ fn diffs_of_the_work_tree_and_of_a_commit() -> Result<(), String> {
 
     // Back to the work in progress.
     app.press("label:Back to work in progress")?;
-    app.wait_for_within("Staged Files (1)", WAIT)?;
+    app.wait_for_within("label:Staged files (1)", WAIT)?;
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

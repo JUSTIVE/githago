@@ -4,6 +4,7 @@
 use nsh_core::{element::ImageSrc, prelude::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // the glyph set: not every glyph has a place yet
 pub enum Icon {
     Undo,
     Redo,
@@ -40,6 +41,14 @@ pub enum Icon {
     Close,
     Trash,
     Sort,
+    /// The diff's unified layout: one column of lines.
+    Unified,
+    /// The diff's split layout: two columns.
+    Split,
+    /// An error: a circle with an exclamation mark.
+    Alert,
+    /// Copy to the clipboard.
+    Copy,
 }
 
 impl Icon {
@@ -88,6 +97,10 @@ impl Icon {
             }
             Icon::Trash => r#"<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/>"#,
             Icon::Sort => r#"<path d="M7 4v16"/><path d="m3 16 4 4 4-4"/><path d="M14 6h7M14 11h5M14 16h3"/>"#,
+            Icon::Unified => r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 12h8M8 15h5"/>"#,
+            Icon::Split => r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16"/><path d="M7 9h2.5M7 12h2.5M14.5 9H17M14.5 12H17"/>"#,
+            Icon::Alert => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5"/><path d="M12 16.2v.3"/>"#,
+            Icon::Copy => r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>"#,
         }
     }
 

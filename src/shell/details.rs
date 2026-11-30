@@ -1,15 +1,16 @@
-//! The right pane while a commit is selected: its message, author, ids
-//! and the files it changed. A file opens its diff in the middle pane.
+//! The right pane while a commit is selected: its message, author,
+//! parents and the files it changed. A file opens its diff in the middle
+//! pane.
 
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::git::{Change, Commit, DiffSource, FileChange};
 use crate::shell::history::format_date;
 use crate::store::{Load, Store, store};
-use crate::ui::controls::{avatar, icon_button, text_button};
-use crate::ui::icons::{Icon, icon};
-use crate::ui::theme as t;
+use crate::ui::controls::{Size, Tone, Variant, avatar, button, file_row, icon_button, skeleton, skeleton_bar};
+use crate::ui::icons::Icon;
+use crate::ui::theme::{self as t, motion, size, typography::Type};
 
 pub(super) fn change_glyph(change: Change) -> (Icon, fn() -> AdaptiveColor) {
     match change {
@@ -19,50 +20,73 @@ pub(super) fn change_glyph(change: Change) -> (Icon, fn() -> AdaptiveColor) {
     }
 }
 
-/// A file's glyph, directory and name: the body of a file row.
-pub(super) fn file_label(file: &FileChange) -> View {
-    let (glyph, tone) = change_glyph(file.change);
-    let (dir, name) = match file.path.rfind('/') {
-        Some(i) => (file.path[..=i].to_owned(), file.path[i + 1..].to_owned()),
-        None => (String::new(), file.path.clone()),
-    };
+/// A pane's header: 40 tall, its content on the 12 pt spine, a hairline
+/// under it when `rule`.
+pub(super) fn pane_header(rule: bool) -> View {
     view()
-        .flex_1()
-        .min_w(px(0.0))
+        .h(px(size::PANE_HEADER))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_3()
+        .when(rule, |v| v.border_b_1().border_color(move || theme().border))
+}
+
+/// The rows a file list builds before the user asks for the rest: a
+/// changeset of thousands of files must not hold the window up.
+pub(super) const FILES_SHOWN: usize = 200;
+
+/// The first [`FILES_SHOWN`] of `files`, or all of them once `all`.
+pub(super) fn first_files(files: Memo<Vec<FileChange>>, all: Signal<bool>) -> Memo<Vec<FileChange>> {
+    computed(move || if all.get() { files.get() } else { files.with(|f| f.iter().take(FILES_SHOWN).cloned().collect()) })
+}
+
+/// Under a list cut at [`FILES_SHOWN`]: how many it holds back, and the
+/// button that builds the rest.
+pub(super) fn show_all(files: Memo<Vec<FileChange>>, all: Signal<bool>) -> impl IntoElement {
+    let hidden = move || files.with(Vec::len).saturating_sub(FILES_SHOWN);
+    view()
         .flex_row()
         .items_center()
         .gap_2()
-        .child(icon(glyph, 13.0).text_color(tone))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .child(text(dir).flex_shrink(1.0).min_w(px(0.0)).truncate().text_sm().text_color(move || theme().muted_foreground))
-                .child(text(name).flex_shrink_0().text_sm()),
-        )
+        .pl_3()
+        .pr_3()
+        .h(px(size::LIST_ROW))
+        .style_when(move || all.get() || hidden() == 0, Styled::hidden)
+        .child(Type::Meta.apply(text(move || SharedString::from(format!("{} more", hidden())))).tabular_nums())
+        .child(button(
+            move || SharedString::from(format!("Show all {} files", files.with(Vec::len))),
+            Variant::Ghost,
+            Size::Sm,
+            move || all.set(true),
+        ))
 }
 
-fn file_row(store: Store, commit: Commit, file: FileChange) -> impl IntoElement {
-    let source = DiffSource::Commit { id: commit.id, parent: commit.parents.first().cloned(), path: Some(file.path.clone()) };
+fn commit_file(store: Store, commit: &Commit, file: &FileChange) -> nsh_base::ButtonElement {
+    let source = DiffSource::Commit { id: commit.id.clone(), parent: commit.parents.first().cloned(), path: Some(file.path.clone()) };
     let open = source.clone();
-    let selected = move || store.diff.with(|d| d.as_ref() == Some(&source));
-    button()
-        .on_press(move || store.open_diff(open.clone()))
-        .accessibility_label(file.path.clone())
-        .flex_row()
-        .items_center()
-        .h(px(26.0))
-        .px_3()
-        .hover(|s| s.bg(move || theme().muted))
-        .style_with(move |s| if selected() { s.bg(t::selection()) } else { s })
-        .child(file_label(&file))
+    let (glyph, tone) = change_glyph(file.change);
+    file_row(glyph, tone, &file.path, move || store.diff.with(|d| d.as_ref() == Some(&source)), move || store.open_diff(open.clone()), None)
+}
+
+/// What shows while the commit's details load: bars for the message and
+/// three files, after a moment.
+fn loading() -> impl IntoElement {
+    skeleton(
+        view()
+            .p_4()
+            .gap_3()
+            .child(view().h(px(18.0)).justify_center().child(skeleton_bar(percentage(0.8))))
+            .child(skeleton_bar(percentage(1.0)))
+            .child(skeleton_bar(percentage(0.6)))
+            .child(view().h(px(16.0)))
+            .children((0..3).map(|_| view().h(px(size::LIST_ROW)).justify_center().child(skeleton_bar(percentage(0.5))))),
+    )
 }
 
 fn body(store: Store, commit: Commit) -> impl IntoElement {
-    let id = commit.id.clone();
     let all = DiffSource::Commit { id: commit.id.clone(), parent: commit.parents.first().cloned(), path: None };
-    let parents = commit.parents.iter().map(|p| p[..p.len().min(7)].to_owned()).collect::<Vec<_>>().join(" ");
     let message = move || match store.detail.get() {
         Load::Ready(d) => d.message,
         _ => String::new(),
@@ -71,111 +95,138 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
         Load::Ready(d) => d.files,
         _ => Vec::new(),
     });
-    let state = move || match store.detail.get() {
-        Load::Loading => Some(SharedString::from("Loading…")),
+    let all_files = signal(false);
+    let ready = move || matches!(store.detail.get(), Load::Ready(_));
+    let failed = move || match store.detail.get() {
         Load::Failed(e) => Some(e),
-        Load::Ready(_) => None,
+        _ => None,
     };
+    let summary = commit.summary.clone();
     let row_commit = commit.clone();
+    // The details of each commit come in rising.
+    let arrive = motion().entering(motion::rise());
     // One scroll for the message and the files: a long message must not
     // push the files out of reach.
-    scroll().flex_1().child(
+    scroll().flex_1().bind_motion(&arrive).child(
         view()
-        .child(
-            view()
-                .p_3()
-                .gap_3()
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(
-                    text(move || message().lines().next().unwrap_or_default().to_owned())
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .selectable(true),
-                )
-                .child(
-                    text(move || {
-                        let m = message();
-                        m.split_once('\n').map(|(_, rest)| rest.trim().to_owned()).unwrap_or_default()
-                    })
-                    .text_sm()
-                    .selectable(true)
-                    .text_color(move || theme().muted_foreground)
-                    .style_when(move || !message().contains('\n'), |s| s.hidden()),
-                )
-                .child(
+            .child(when(move || matches!(store.detail.get(), Load::Loading), loading))
+            .child(when(
+                move || failed().is_some(),
+                move || {
                     view()
-                        .flex_row()
-                        .items_center()
+                        .p_4()
                         .gap_2()
-                        .child(avatar(&commit.author, &commit.email, 28.0))
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .child(text(commit.author.clone()).text_sm().font_weight(FontWeight::MEDIUM))
-                                .child(
-                                    text(format!("authored {}", format_date(commit.time)))
-                                        .text_xs()
-                                        .text_color(move || theme().muted_foreground),
-                                ),
-                        ),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .gap_3()
-                        .child(text(format!("commit {}", &id[..id.len().min(7)])).text_xs().selectable(true))
-                        .child(
-                            text(if parents.is_empty() { "root commit".to_owned() } else { format!("parent {parents}") })
-                                .text_xs()
-                                .text_color(move || theme().muted_foreground),
-                        ),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .h(px(36.0))
-                .px_3()
-                .child(text(move || format!("{} changed files", files.with(Vec::len))).flex_1().text_sm())
-                .child(text_button("View all changes", false, move || store.open_diff(all.clone()))),
-        )
-        .child(
-            view()
-                .pb_2()
-                .child(when(move || state().is_some(), move || {
-                    text(move || state().unwrap_or_default()).px_3().text_sm().text_color(move || theme().muted_foreground)
-                }))
-                .child(each(files, |f: &FileChange| f.path.clone(), move |f, _| {
-                    file_row(store, row_commit.clone(), f.get_untracked())
-                })),
-        ),
+                        .items_start()
+                        .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
+                        .child(button("Try again", Variant::Ghost, Size::Sm, move || store.refresh()))
+                },
+            ))
+            .child(
+                view()
+                    .style_when(move || !ready(), Styled::hidden)
+                    .child(
+                        view()
+                            .p_4()
+                            .child(
+                                Type::Title
+                                    .apply(text(move || {
+                                        let m = message();
+                                        m.lines().next().map_or_else(|| summary.clone(), str::to_owned)
+                                    }))
+                                    .selectable(true),
+                            )
+                            .child(
+                                Type::Body
+                                    .apply(text(move || {
+                                        let m = message();
+                                        m.split_once('\n').map(|(_, rest)| rest.trim().to_owned()).unwrap_or_default()
+                                    }))
+                                    .mt_2()
+                                    .selectable(true)
+                                    .style_when(move || message().split_once('\n').is_none_or(|(_, r)| r.trim().is_empty()), Styled::hidden),
+                            )
+                            .child(
+                                view()
+                                    .mt_4()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(avatar(&commit.author, &commit.email, 28.0, Tone::Solid))
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .child(Type::Heading.apply(text(commit.author.clone())).truncate())
+                                            .child(Type::Meta.apply(text(format!("authored {}", format_date(commit.time))))),
+                                    ),
+                            )
+                            .child(parents(store, &commit)),
+                    )
+                    .child(
+                        pane_header(false)
+                            .label(move || SharedString::from(format!("Changed files ({})", files.with(Vec::len))))
+                            .gap(px(6.0))
+                            .child(Type::Eyebrow.apply(text("CHANGED FILES")))
+                            .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
+                            .child(view().flex_1())
+                            .child(button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone()))),
+                    )
+                    .child(
+                        view()
+                            .pb_2()
+                            .child(each(first_files(files, all_files), |f: &FileChange| f.path.clone(), move |f, _| {
+                                commit_file(store, &row_commit, &f.get_untracked())
+                            }))
+                            .child(show_all(files, all_files)),
+                    ),
+            ),
     )
+}
+
+/// `Parents`, then each parent's short id as a button that selects it.
+fn parents(store: Store, commit: &Commit) -> impl IntoElement {
+    let row = view().mt_3().flex_row().items_center().gap_1().child(Type::Meta.apply(text(if commit.parents.is_empty() {
+        "Root commit"
+    } else {
+        "Parents"
+    })));
+    row.children(commit.parents.iter().map(|p| {
+        let short = p[..p.len().min(7)].to_owned();
+        let id = p.clone();
+        button(short.clone(), Variant::Ghost, Size::Sm, move || {
+            if let Some(row) = store.row_of(&id) {
+                store.select_and_reveal(row);
+            }
+        })
+        .accessibility_label(format!("Select parent {short}"))
+        .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
+    }))
 }
 
 pub fn details() -> impl IntoElement {
     let store = store();
     let commit = computed(move || store.selected.get().and_then(|i| store.commit_at(i)));
+    let short = move || commit.with(|c| c.as_ref().map(|c| SharedString::from(c.short_id().to_owned())).unwrap_or_default());
+    // Coming in from the changes: a cross-fade.
+    let arrive = motion().entering(motion::fade());
     view()
         .w(px(t::CHANGES_W))
         .flex_1()
+        .bind_motion(&arrive)
         .bg(move || theme().background)
         .border_l_1()
         .border_color(move || theme().border)
         .child(
-            view()
-                .h(px(30.0))
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .border_b_1()
-                .border_color(move || theme().border)
+            pane_header(false)
                 .child(icon_button(Icon::Close, "Back to work in progress", move || store.select(None)))
-                .child(text("Commit").text_sm().font_weight(FontWeight::MEDIUM)),
+                .child(Type::Heading.apply(text("Commit")).ml_1())
+                .child(view().flex_1())
+                .child(Type::Mono.apply(text(short)).selectable(true))
+                .child(icon_button(Icon::Copy, "Copy commit sha", move || {
+                    if let Some(c) = commit.get_untracked() {
+                        set_clipboard(c.id);
+                    }
+                })),
         )
         // The body is made again for each commit: its texts are the commit's.
         .child(dynamic(move || match commit.get() {

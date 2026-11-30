@@ -2,7 +2,9 @@
   "name": "githago flat",
   "cssVars": {
     "theme": {
-      "radius": "6px"
+      "radius": "6px",
+      "radius-sm": "4px",
+      "radius-lg": "10px"
     },
     "light": {
       "background": "#ffffff",
@@ -29,20 +31,22 @@
       "sidebar-accent-foreground": "#1d1d20",
       "sidebar-border": "#ededf0",
       "rail": "#f3f3f5",
+      "rail-selection": "#ffffff",
       "selection": "#eaf0fe",
       "added": "#3c9a5f",
       "modified": "#c28a2c",
       "deleted": "#d9534a",
       "ref-chip": "#e8eefd",
       "ref-chip-ink": "#2f58c9",
-      "lane-0": "#5b8def",
-      "lane-1": "#d1679c",
-      "lane-2": "#d9954a",
-      "lane-3": "#4fa77a",
-      "lane-4": "#8c74d8",
-      "lane-5": "#d76666",
-      "lane-6": "#3fa6a6",
-      "lane-7": "#a5a24c"
+      "lane-0": "#3d6fe0",
+      "lane-1": "#d2691e",
+      "lane-2": "#0f9488",
+      "lane-3": "#c03f9a",
+      "lane-4": "#528f1a",
+      "lane-5": "#7a55dd",
+      "lane-6": "#a07800",
+      "lane-7": "#d6455f",
+      "skeleton": "#ececef"
     },
     "dark": {
       "background": "#161618",
@@ -69,20 +73,22 @@
       "sidebar-accent-foreground": "#ececef",
       "sidebar-border": "#252529",
       "rail": "#121214",
+      "rail-selection": "#2c2c31",
       "selection": "#222a42",
       "added": "#5cc17f",
       "modified": "#e0aa55",
       "deleted": "#ec6f66",
       "ref-chip": "#232c48",
       "ref-chip-ink": "#9db3fb",
-      "lane-0": "#6f9cf5",
-      "lane-1": "#e07aac",
-      "lane-2": "#e3a25c",
-      "lane-3": "#62bb8b",
-      "lane-4": "#9d87e6",
-      "lane-5": "#e57a7a",
-      "lane-6": "#52bcbc",
-      "lane-7": "#bdb95c"
+      "lane-0": "#6f9af7",
+      "lane-1": "#f0924a",
+      "lane-2": "#3cc4b5",
+      "lane-3": "#e273c3",
+      "lane-4": "#8cc94f",
+      "lane-5": "#a58bf5",
+      "lane-6": "#e0b437",
+      "lane-7": "#f27a8e",
+      "skeleton": "#26262a"
     }
   }
 }

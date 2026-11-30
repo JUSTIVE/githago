@@ -5,8 +5,9 @@
 #   scripts/shot.sh <repository> <out.png> [scene] [light|dark]
 #
 # scene: history (default), commit, diff, split, prompt, error, load-error,
-# loading
-# (src/shell/scene.rs). The image is scaled to 1600 px wide.
+# loading, first-load, wip, empty-window, empty-repo
+# (src/shell/scene.rs). wip wants a repository with changes, empty-repo a
+# fresh `git init`. The image is scaled to 1600 px wide.
 set -eu
 repo=$1 out=$2 scene=${3:-history} appearance=${4:-dark}
 here=$(cd "$(dirname "$0")/.." && pwd)

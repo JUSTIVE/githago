@@ -11,6 +11,10 @@
 //! | `error` | the error bar |
 //! | `load-error` | the error bar, as a failed read of the repository leaves it |
 //! | `loading` | a load in flight for good: the Refresh glyph turning |
+//! | `first-load` | the first read held for good: the skeletons |
+//! | `wip` | the work in progress selected (shoot a repository with changes) |
+//! | `empty-window` | no repository open |
+//! | `empty-repo` | the history (shoot a fresh `git init`: "No commits yet") |
 
 use std::time::Duration;
 
@@ -19,6 +23,21 @@ use nsh_core::prelude::*;
 
 use crate::git::DiffSource;
 use crate::store::{Prompt, PromptField, Store};
+
+/// Before the workspace is made: whether to start with no tabs
+/// (`empty-window`). `first-load` holds the first read for good.
+pub fn prepare() -> bool {
+    match std::env::var("GITHAGO_SCENE").as_deref() {
+        Ok("empty-window") => true,
+        Ok("first-load") => {
+            // Never released: the read waits after reading, the panes stay
+            // as before any read.
+            std::mem::forget(crate::store::load_hold::hold_next());
+            false
+        }
+        _ => false,
+    }
+}
 
 pub fn apply(store: Store) {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
@@ -44,7 +63,7 @@ pub fn apply(store: Store) {
         }
         "prompt" => store.ask(Prompt {
             title: "New branch at HEAD".to_owned(),
-            confirm: "Create Branch",
+            confirm: "Create branch",
             fields: vec![PromptField { placeholder: "Branch name", initial: "feature/example".to_owned(), multiline: false }],
             on_confirm: std::rc::Rc::new(|_| {}),
         }),
@@ -54,6 +73,7 @@ pub fn apply(store: Store) {
         )),
         // Left on: no load finishes to turn it off.
         "loading" => store.loading.set(true),
+        "wip" => store.select(None),
         _ => {}
     });
 }

@@ -2,57 +2,128 @@
 //! no shadows, one accent. Features compose these; they never style
 //! `nsh_base` controls themselves.
 
-use nsh_base::{button, input, theme};
-use nsh_core::{element::StyleRefinement, prelude::*};
+use std::time::Duration;
+
+use nsh_base::{button as base_button, checkbox as base_checkbox, input, theme, tooltip};
+use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::StyleRefinement, prelude::*};
 
 use super::icons::{Icon, icon};
-use super::theme as t;
+use super::theme::{self as t, motion, radius, size, typography::Type};
 
-fn focus_ring(s: StyleRefinement) -> StyleRefinement {
+pub fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.outline(px(2.0)).outline_color(move || theme().ring)
 }
 
-/// A toolbar action: a glyph over a small caption, no frame; a soft fill
-/// under the pointer.
-pub fn tool_button(glyph: Icon, label: &'static str, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    button()
-        .on_press(on_press)
-        .accessibility_label(label)
-        .items_center()
-        .justify_center()
-        .gap(px(3.0))
-        .px_2()
-        .h(px(42.0))
-        .min_w(px(44.0))
-        .rounded(move || theme().radius)
-        .text_color(move || theme().foreground)
-        .hover(|s| s.bg(move || theme().secondary))
-        .active(|s| s.opacity(0.6))
-        .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.35))
-        .child(icon(glyph, 18.0))
-        .child(text(label).text_size(px(10.5)).text_color(move || theme().muted_foreground))
+/// A full-width row's focus ring: inset, so the list's clip keeps it.
+pub fn focus_ring_inset(s: StyleRefinement) -> StyleRefinement {
+    s.outline(px(2.0)).outline_offset(px(-2.0)).outline_color(move || theme().ring)
 }
 
-/// A small square button holding one glyph.
-pub fn icon_button(glyph: Icon, label: &'static str, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    button()
-        .on_press(on_press)
+/// A row's selection: a fill behind its content that washes in and out
+/// (over the row's own hover fill, so hovering a selected row keeps it),
+/// with an inset ring while `focused` (its list has the keyboard).
+pub fn selection_fill(selected: impl Fn() -> bool + Copy + 'static, focused: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .accessibility_elements_hidden(true)
+        .transition_colors()
+        .duration(motion::FAST)
+        .ease_out()
+        .bg(move || if selected() { t::selection() } else { t::selection().opacity(0.0) })
+        .style_with(move |s| if selected() && focused() { focus_ring_inset(s) } else { s })
+}
+
+/// Runs the layout changes of the commit this call goes out with as a
+/// glide of `ms` (sections folding, the error bar coming and going);
+/// nothing under reduced motion.
+pub fn glide(ms: f32) {
+    if !reduce_motion() {
+        animate_layout(LayoutAnimation::all(LayoutTransition::new(LayoutCurve::EaseInEaseOut, ms)));
+    }
+}
+
+/// A tooltip saying `label`: the hint on icon-only controls.
+pub fn hint(label: impl Into<SharedString>) -> impl IntoTooltip {
+    tooltip()
+        .px_2()
+        .py_1()
+        .rounded(radius::sm())
+        .bg(move || theme().popover)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(Type::Meta.apply(text(label.into())).text_color(move || theme().foreground))
+}
+
+/// The size of an icon button: SM (24, 14 pt glyph) in rows and pane
+/// headers, MD (28, 16 pt glyph) in the toolbar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum IconSize {
+    #[default]
+    Sm,
+    Md,
+}
+
+impl IconSize {
+    fn box_size(self) -> f32 {
+        match self {
+            IconSize::Sm => size::SM,
+            IconSize::Md => size::MD,
+        }
+    }
+    fn glyph(self) -> f32 {
+        match self {
+            IconSize::Sm => size::GLYPH_SM,
+            IconSize::Md => size::GLYPH_TOOL,
+        }
+    }
+}
+
+/// The frame every icon button shares: a square that washes `secondary`
+/// under the pointer and settles smaller while pressed.
+fn icon_frame(label: SharedString, sz: IconSize) -> nsh_base::ButtonElement {
+    base_button()
         .accessibility_label(label)
         .items_center()
         .justify_center()
-        .size(px(24.0))
-        .rounded(move || theme().radius)
+        .size(px(sz.box_size()))
+        .flex_shrink_0()
+        .rounded(radius::md())
         .text_color(move || theme().muted_foreground)
+        .transition_colors()
+        .duration(motion::INSTANT)
         .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
-        .active(|s| s.opacity(0.6))
+        .active(|s| s.bg(move || theme().secondary).scale(motion::PRESS_ICON))
         .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.35))
-        .child(icon(glyph, 15.0))
+        .disabled_style(|s| s.opacity(0.35).bg(move || theme().background.opacity(0.0)))
+}
+
+/// A small square button holding one glyph (SM).
+pub fn icon_button(glyph: Icon, label: impl Into<SharedString>, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    icon_button_sized(glyph, label, IconSize::Sm, on_press)
+}
+
+/// An icon button of size `sz`.
+pub fn icon_button_sized(glyph: Icon, label: impl Into<SharedString>, sz: IconSize, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    icon_frame(label.into(), sz).on_press(on_press).child(icon(glyph, sz.glyph()))
+}
+
+/// A toolbar action: an MD icon button with a tooltip of its label (and
+/// shortcut), no caption.
+pub fn tool_button(glyph: Icon, label: &'static str, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    icon_button_sized(glyph, label, IconSize::Md, on_press)
+}
+
+/// `control` with a tooltip saying `tip` (its label, a shortcut).
+pub fn with_hint(control: impl IntoElement, tip: impl Into<SharedString>) -> View {
+    view().tooltip(hint(tip)).child(control)
 }
 
 /// [`icon_button`] that says it is working: while `busy` holds, its glyph
-/// turns (a half turn per [`t::motion::SPIN_HALF_TURN`], linear) and
+/// turns (a half turn per [`motion::SPIN_HALF_TURN`], linear) and
 /// screen readers hear `busy_label` ("Refreshing") instead of `label`.
 /// When `busy` ends the glyph eases on to the next half turn and rests;
 /// `glyph` must look the same turned by 180° (the refresh arrows do). Under reduced motion the
@@ -62,11 +133,12 @@ pub fn busy_icon_button(
     glyph: Icon,
     label: &'static str,
     busy_label: &'static str,
+    sz: IconSize,
     busy: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     let angle = animated_value(0.0);
-    let spin = Animation::timing(&angle, 180.0, Timing::new(t::motion::SPIN_HALF_TURN, Easing::Linear)).looped(None);
+    let spin = Animation::timing(&angle, 180.0, Timing::new(motion::SPIN_HALF_TURN, Easing::Linear)).looped(None);
     effect(move || {
         let on = busy();
         if on && !reduce_motion() {
@@ -81,7 +153,7 @@ pub fn busy_icon_button(
             spawn(async move {
                 let at = at.await.rem_euclid(180.0);
                 if at > 0.5 && !busy() {
-                    let ms = (t::motion::SPIN_HALF_TURN * (180.0 - at) / 180.0).min(t::motion::BASE);
+                    let ms = (motion::SPIN_HALF_TURN * (180.0 - at) / 180.0).min(motion::BASE);
                     angle.timing(180.0, ms, Easing::EaseOut).await;
                 }
                 if !busy() || reduce_motion() {
@@ -90,63 +162,115 @@ pub fn busy_icon_button(
             });
         }
     });
-    button()
+    icon_frame(label.into(), sz)
         .on_press(on_press)
         .accessibility_label(move || Some(SharedString::from(if busy() { busy_label } else { label })))
-        .items_center()
-        .justify_center()
-        .size(px(24.0))
-        .rounded(move || theme().radius)
-        .text_color(move || theme().muted_foreground)
-        .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
-        .active(|s| s.opacity(0.6))
-        .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.35))
         .child(
-            icon(glyph, 15.0)
+            icon(glyph, sz.glyph())
                 .bind_transform(nsh_core::TransformKind::Rotate, &angle)
                 .style_with(move |s| if busy() && reduce_motion() { s.text_color(move || theme().primary) } else { s }),
         )
 }
 
-/// A text button: `primary` is filled with the accent, the other a quiet
-/// grey fill. Neither has a border.
-pub fn text_button(label: impl IntoReactive<SharedString>, primary: bool, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    button()
+/// A text button's role: the one primary action of a place, a quiet grey
+/// default, or a ghost with no fill until hovered.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Variant {
+    Primary,
+    Default,
+    Ghost,
+}
+
+/// A text button's size: SM 24 (in rows and headers), MD 28, LG 32 (the
+/// commit button, the empty window).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Size {
+    Sm,
+    Md,
+    Lg,
+}
+
+impl Size {
+    fn height(self) -> f32 {
+        match self {
+            Size::Sm => size::SM,
+            Size::Md => size::MD,
+            Size::Lg => size::LG,
+        }
+    }
+}
+
+/// A text button. Disabled, every variant is a quiet grey fill with muted
+/// text: no heavier than a field.
+pub fn button(label: impl IntoReactive<SharedString>, variant: Variant, sz: Size, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    glyph_button(None, label, variant, sz, on_press)
+}
+
+/// [`button`] with a glyph before its label.
+pub fn glyph_button(
+    glyph: Option<Icon>,
+    label: impl IntoReactive<SharedString>,
+    variant: Variant,
+    sz: Size,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let primary = variant == Variant::Primary;
+    base_button()
         .on_press(on_press)
         .flex_row()
         .items_center()
         .justify_center()
         .gap_1p5()
-        .h(px(26.0))
-        .px_2p5()
-        .rounded(move || theme().radius)
-        .when(primary, |b| b.bg(move || theme().primary))
-        .when(!primary, |b| b.bg(move || theme().secondary))
-        .hover(|s| s.opacity(0.88))
-        .active(|s| s.opacity(0.7))
+        .h(px(sz.height()))
+        .flex_shrink_0()
+        .px(px(if sz == Size::Sm { 8.0 } else { 12.0 }))
+        .rounded(radius::md())
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .map(|b| match variant {
+            Variant::Primary => b
+                .bg(move || theme().primary)
+                .text_color(move || theme().primary_foreground)
+                .hover(|s| s.bg(move || theme().primary.opacity(0.9)))
+                .active(|s| s.bg(move || theme().primary.opacity(0.8)).scale(motion::PRESS)),
+            Variant::Default => b
+                .bg(move || theme().secondary)
+                .text_color(move || theme().foreground)
+                .hover(|s| s.bg(move || theme().input))
+                .active(|s| s.bg(move || theme().input).scale(motion::PRESS)),
+            Variant::Ghost => b
+                .text_color(move || theme().muted_foreground)
+                .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
+                .active(|s| s.bg(move || theme().secondary).scale(motion::PRESS)),
+        })
         .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.4))
+        .disabled_style(move |s| {
+            let s = s.text_color(move || theme().muted_foreground);
+            if variant == Variant::Ghost { s.opacity(0.35) } else { s.bg(move || theme().secondary) }
+        })
+        .child(glyph.map(|g| icon(g, size::GLYPH_SM)))
         .child(
             text(label)
                 .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .when(primary, |t| t.text_color(move || theme().primary_foreground))
-                .when(!primary, |t| t.text_color(move || theme().foreground)),
+                .font_weight(if primary { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .number_of_lines(1),
         )
 }
 
-/// One of a few choices (Path / Tree): the chosen one on a soft fill.
+/// One of a few choices (Path / Tree, Unified / Split): SM, the chosen one
+/// on a `secondary` fill that washes in.
 pub fn segment(glyph: Icon, label: &'static str, selected: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> impl IntoElement {
-    button()
+    base_button()
         .on_press(on_press)
         .selected(selected)
         .flex_row()
         .items_center()
         .gap_1p5()
-        .h(px(24.0))
-        .px_2p5()
-        .rounded(move || theme().radius)
+        .h(px(size::SM))
+        .px_2()
+        .rounded(radius::md())
+        .transition_colors()
+        .duration(motion::BASE)
         .style_with(move |s| {
             if selected() {
                 s.bg(move || theme().secondary).text_color(move || theme().foreground)
@@ -156,69 +280,180 @@ pub fn segment(glyph: Icon, label: &'static str, selected: impl Fn() -> bool + C
         })
         .hover(|s| s.text_color(move || theme().foreground))
         .focus_visible(focus_ring)
-        .child(icon(glyph, 14.0))
+        .child(icon(glyph, size::GLYPH_SM))
         .child(text(label).text_sm())
 }
 
-/// A collapsible group of the sidebar: a small upper-case title and a
-/// count, no rule under it. The body stays mounted and hides when closed.
-pub fn section(
-    glyph: Icon,
-    title: &'static str,
-    count: impl Fn() -> usize + 'static,
-    open: Signal<bool>,
-    body: impl IntoElement,
-) -> View {
-    view()
-        .pb_1()
-        .child(
-            button()
-                .on_press(move || open.update(|o| *o = !*o))
-                .accessibility_label(title)
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .h(px(30.0))
-                .px_3()
-                .text_color(move || theme().muted_foreground)
-                .hover(|s| s.text_color(move || theme().foreground))
-                .focus_visible(focus_ring)
-                .child(icon(glyph, 13.0))
-                .child(
-                    text(title)
-                        .flex_1()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .letter_spacing(px(0.7)),
-                )
-                .child(text(move || count().to_string()).text_size(px(11.0)).tabular_nums())
-                .child(when(open, || icon(Icon::ChevronDown, 11.0)).otherwise(|| icon(Icon::ChevronRight, 11.0))),
-        )
-        .child(view().style_when(move || !open.get(), |s| s.hidden()).child(body))
+/// "PULL REQUESTS" as screen readers say a title: "Pull requests".
+fn sentence(title: &str) -> String {
+    let lower = title.to_lowercase();
+    let mut chars = lower.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-/// A row of the sidebar's lists; the current one on a soft fill.
-pub fn sidebar_row(glyph: Icon, label: impl IntoReactive<SharedString>, current: bool) -> View {
+/// A chevron that turns from pointing right (closed) to down (open).
+pub fn chevron(open: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+    let angle = animated_value(if untracked(open) { 90.0 } else { 0.0 });
+    effect(move || {
+        let to = if open() { 90.0 } else { 0.0 };
+        if reduce_motion() {
+            angle.set(to);
+        } else {
+            angle.timing(to, motion::FAST, Easing::EaseInOut);
+        }
+    });
+    icon(Icon::ChevronRight, 12.0).bind_transform(nsh_core::TransformKind::Rotate, &angle)
+}
+
+/// A collapsible group's header: the title in Eyebrow, its count, then
+/// `trailing` (a chevron at the end in the sidebar; in the right pane the
+/// chevron leads). Screen readers hear "Local (1)" and whether it is open.
+pub fn section_header(
+    title: &'static str,
+    count: impl Fn() -> usize + Copy + 'static,
+    open: Signal<bool>,
+    chevron_first: bool,
+) -> View {
+    let name = sentence(title);
     view()
+        .on_press(move || {
+            glide(motion::BASE);
+            open.update(|o| *o = !*o);
+        })
+        .role(AccessibilityRole::Button)
+        .label(move || SharedString::from(format!("{name} ({})", count())))
+        .accessibility_state(move || AccessibilityState { expanded: Some(open.get()), ..AccessibilityState::default() })
         .flex_row()
         .items_center()
-        .gap_1p5()
-        .h(px(26.0))
-        .mx_1p5()
-        .pl(px(22.0))
-        .pr_2()
-        .rounded(move || theme().radius)
-        .when(current, |v| v.bg(move || theme().sidebar_accent))
-        .hover(|s| s.bg(move || theme().sidebar_accent))
-        .child(icon(glyph, 13.0).text_color(move || theme().muted_foreground))
+        .gap(px(6.0))
+        .h(px(size::LIST_ROW))
+        .px_3()
+        .text_color(move || theme().muted_foreground)
+        .hover(|s| s.text_color(move || theme().foreground))
+        .focus_visible(focus_ring_inset)
+        .when(chevron_first, |b| b.child(chevron(move || open.get())))
+        .child(Type::Eyebrow.apply(text(title)).text_color(move || theme().muted_foreground))
+        .child(Type::Meta.apply(text(move || count().to_string())).tabular_nums())
+        .when(!chevron_first, |b| b.child(view().flex_1()).child(chevron(move || open.get())))
+}
+
+/// A collapsible group of the sidebar: an Eyebrow title, a count and a
+/// chevron that turns. The body stays mounted and hides when closed; the
+/// sections below glide.
+pub fn section(title: &'static str, count: impl Fn() -> usize + Copy + 'static, open: Signal<bool>, body: impl IntoElement) -> View {
+    view()
+        .pb_2()
+        .child(section_header(title, count, open, false))
+        .child(view().style_when(move || !open.get(), Styled::hidden).child(body))
+}
+
+/// A row of the sidebar's lists: a glyph on the 12 pt spine and a name.
+/// `current` (the checked-out branch) is medium with a dot after it, no
+/// fill; `selected` is the `sidebar_accent` fill.
+pub fn sidebar_row(
+    glyph: Icon,
+    label: impl IntoReactive<SharedString>,
+    current: bool,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let selected = computed(selected);
+    let selected = move || selected.get();
+    base_button()
+        .on_press(on_press)
+        .selected(selected)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(size::LIST_ROW))
+        .mx(px(6.0))
+        .px(px(6.0))
+        .rounded(radius::md())
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(move || theme().secondary))
+        .active(|s| s.bg(move || theme().sidebar_accent))
+        .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
+        .focus_visible(focus_ring)
+        .child(icon(glyph, size::GLYPH_SM).text_color(move || theme().muted_foreground))
         .child(
-            text(label)
+            Type::Body
+                .apply(text(label))
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
-                .text_sm()
                 .when(current, |t| t.font_weight(FontWeight::MEDIUM)),
         )
+        .child(
+            // The current branch's dot, in a fixed trailing slot.
+            view()
+                .size(px(6.0))
+                .rounded_full()
+                .bg(move || theme().primary)
+                .accessibility_elements_hidden(true)
+                .when(!current, Styled::hidden),
+        )
+}
+
+/// A file of the changes or of a commit: its change glyph on the 12 pt
+/// spine, its directory (muted, truncating first) and name, and an action
+/// at the end (stage, unstage) revealed on hover, on the keyboard's focus
+/// or while the row is selected. A press opens its diff.
+pub fn file_row(
+    glyph: Icon,
+    tone: fn() -> AdaptiveColor,
+    path: &str,
+    selected: impl Fn() -> bool + 'static,
+    on_open: impl Fn() + 'static,
+    action: Option<nsh_base::ButtonElement>,
+) -> nsh_base::ButtonElement {
+    let selected = computed(selected);
+    let selected = move || selected.get();
+    let (dir, name) = match path.rfind('/') {
+        Some(i) => (path[..=i].to_owned(), path[i + 1..].to_owned()),
+        None => (String::new(), path.to_owned()),
+    };
+    base_button()
+        .on_press(on_open)
+        .accessibility_label(path.to_owned())
+        .selected(selected)
+        .group()
+        .relative()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(size::LIST_ROW))
+        .pl_3()
+        .pr(px(6.0))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(move || theme().muted))
+        .active(|s| s.bg(move || theme().secondary))
+        .focus_visible(focus_ring_inset)
+        .child(selection_fill(selected, || false))
+        .child(icon(glyph, size::GLYPH_SM).text_color(tone).accessibility_elements_hidden(true))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .child(Type::Body.apply(text(dir)).flex_shrink(1.0).min_w(px(0.0)).truncate().text_color(move || theme().muted_foreground))
+                .child(Type::Body.apply(text(name)).flex_shrink_0()),
+        )
+        .child(action.map(|a| {
+            a.opacity(0.0)
+                .transition_opacity()
+                .duration(motion::INSTANT)
+                .group_hover(|s| s.opacity(1.0))
+                .group_focus_within(|s| s.opacity(1.0))
+                .focus_visible(|s| s.opacity(1.0))
+                .style_when(selected, |s| s.opacity(1.0))
+        }))
+}
+
+/// A line in Meta on the row spine: what a group with nothing in it says.
+pub fn empty_row(message: impl IntoReactive<SharedString>) -> Text {
+    Type::Meta.apply(text(message)).pl(px(12.0)).pr_3().py_1()
 }
 
 /// A text field: a grey fill, framed in the accent only while focused.
@@ -232,28 +467,94 @@ pub fn flat_input(placeholder: &'static str) -> nsh_base::Input {
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().primary))
-        .h(px(28.0))
+        .h(px(size::MD))
         .px_2()
         .text_sm()
-        .rounded(move || theme().radius)
+        .rounded(radius::md())
         .bg(move || theme().secondary)
         .border_1()
         .border_color(move || theme().secondary)
+        .transition_colors()
+        .duration(motion::INSTANT)
         .focus(|s| s.border_color(move || theme().ring).bg(move || theme().background))
 }
 
+/// A checkbox and its label: a 16 pt box, `primary` with a check while on.
+pub fn checkbox(label: &'static str, checked: impl Fn() -> bool + Copy + 'static, on_change: impl Fn(bool) + 'static) -> impl IntoElement {
+    base_checkbox()
+        .checked(checked)
+        .on_change(move |v: &bool| on_change(*v))
+        .accessibility_label(label)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .self_start()
+        .rounded(radius::sm())
+        .focus_visible(focus_ring)
+        .disabled_style(|s| s.opacity(0.35))
+        .indicator_style(|s| {
+            s.size(px(16.0))
+                .items_center()
+                .justify_center()
+                .rounded(radius::sm())
+                .bg(move || theme().input)
+                .checked(|s| s.bg(move || theme().primary))
+        })
+        .indicator(
+            icon(Icon::Check, 12.0)
+                .text_color(move || theme().primary_foreground)
+                .style_when(move || !checked(), Styled::hidden),
+        )
+        .child(Type::Body.apply(text(label)))
+}
+
+/// How an avatar is filled: the solid lane colour (details), or its tint
+/// with `foreground` initials (the history, beside the graph).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Solid,
+    Tint,
+}
+
+/// The hue an e-mail gets, the same everywhere.
+pub fn hue_of(email: &str) -> usize {
+    email.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))) as usize
+}
+
+/// A person's initials: two at most, upper case.
+pub fn initials(name: &str) -> String {
+    name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
+}
+
 /// A round badge of a person's initials, in a color of their e-mail.
-pub fn avatar(name: &str, email: &str, size: f32) -> View {
-    let initials: String = name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
-    let hue = email.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))) as usize;
+pub fn avatar(name: &str, email: &str, size: f32, tone: Tone) -> View {
+    let hue = hue_of(email);
     view()
         .size(px(size))
         .flex_shrink_0()
         .rounded_full()
         .items_center()
         .justify_center()
-        .bg(move || t::lane(hue))
-        .child(text(initials).text_size(px(size * 0.42)).font_weight(FontWeight::SEMIBOLD).text_color(move || theme().primary_foreground))
+        .accessibility_elements_hidden(true)
+        .bg(move || if tone == Tone::Solid { t::lane(hue) } else { t::lane_tint(hue) })
+        .child(text(initials(name)).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || {
+            if tone == Tone::Solid { theme().primary_foreground } else { theme().foreground }
+        }))
+}
+
+/// [`avatar`] in a recycled list cell: its initials and hue are bound.
+pub fn avatar_bound(initials: impl Fn() -> SharedString + 'static, hue: impl Fn() -> usize + 'static, size: f32, tone: Tone) -> View {
+    view()
+        .size(px(size))
+        .flex_shrink_0()
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .accessibility_elements_hidden(true)
+        .bg(move || if tone == Tone::Solid { t::lane(hue()) } else { t::lane_tint(hue()) })
+        .child(text(initials).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || {
+            if tone == Tone::Solid { theme().primary_foreground } else { theme().foreground }
+        }))
 }
 
 /// A rounded square of a name's first letter, in a color of the name: a
@@ -264,14 +565,98 @@ pub fn monogram(name: &str, size: f32) -> View {
     view()
         .size(px(size))
         .flex_shrink_0()
-        .rounded(px(size * 0.28))
+        .rounded(radius::md())
         .items_center()
         .justify_center()
+        .accessibility_elements_hidden(true)
         .bg(move || t::lane(hue))
-        .child(text(letter).text_size(px(size * 0.5)).font_weight(FontWeight::SEMIBOLD).text_color(move || theme().primary_foreground))
+        .child(text(letter).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || theme().primary_foreground))
 }
 
-/// A column header label of the history table.
-pub fn column_label(label: &'static str) -> Text {
-    text(label).text_size(px(11.0)).letter_spacing(px(0.5)).text_color(move || theme().muted_foreground)
+/// What a ref chip names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+/// A ref's name on its commit's lane: a 20 pt chip tinted with the lane's
+/// hue, a 12 pt glyph in the hue, the name in `foreground`, 12 pt medium.
+/// HEAD's branch is tinted twice as strong, with a check. `remote_too`
+/// adds a muted cloud (its remote branch points here as well). On a
+/// `selected` row the chip takes the `background` fill, so its shape holds
+/// on the selection's tint. Only the name gives way when space is short.
+pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool, selected: impl Fn() -> bool + 'static) -> View {
+    let glyph = match kind {
+        _ if head => Icon::Check,
+        RefKind::Local => Icon::Branch,
+        RefKind::Remote => Icon::Cloud,
+        RefKind::Tag => Icon::Tag,
+    };
+    let tint = if head { t::LANE_TINT * 2.0 } else { t::LANE_TINT };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(size::CHIP))
+        .px(px(6.0))
+        .min_w(px(0.0))
+        .flex_shrink(1.0)
+        .overflow_hidden()
+        .rounded(radius::sm())
+        .bg(move || if selected() { theme().background } else { t::lane(lane).opacity(tint) })
+        .child(icon(glyph, 12.0).flex_shrink_0().text_color(move || t::lane(lane)))
+        .child(
+            text(name.to_owned())
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().foreground)
+                .truncate()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(px(160.0)),
+        )
+        .when(remote_too, |v| v.child(icon(Icon::Cloud, 12.0).flex_shrink_0().text_color(move || theme().muted_foreground)))
+}
+
+/// A view that shows `content` only once `REVEAL_DELAY` has passed, so a
+/// fast load never flashes it.
+pub fn after_delay(content: impl IntoElement) -> View {
+    let shown = signal(false);
+    set_timeout(Duration::from_millis(motion::REVEAL_DELAY as u64), move || shown.set(true));
+    view().style_when(move || !shown.get(), Styled::hidden).child(content)
+}
+
+/// A skeleton: what it holds breathes (1 ↔ 0.55; still at 0.7 under
+/// reduced motion), hidden from screen readers, after `REVEAL_DELAY`.
+pub fn skeleton(content: impl IntoElement) -> View {
+    let breath = motion();
+    if reduce_motion() {
+        breath.value(MotionChannel::Opacity).set(0.7);
+    } else {
+        breath.play(motion::breath());
+    }
+    after_delay(view().bind_motion(&breath).accessibility_elements_hidden(true).child(content))
+}
+
+/// One bar of a skeleton, `width` wide.
+pub fn skeleton_bar(width: impl Into<Length>) -> View {
+    let width: Length = width.into();
+    view().w(width).h(px(10.0)).flex_shrink_0().rounded(radius::sm()).bg(t::skeleton)
+}
+
+/// A pane's empty state: a title (Title, or Hero for the window), a hint
+/// in Meta and an optional action under it, centred at a third of the
+/// pane's height.
+pub fn empty_state(title: impl IntoReactive<SharedString>, ty: Type, hint: impl IntoReactive<SharedString>, action: Option<AnyElement>) -> View {
+    view()
+        .flex_1()
+        .items_center()
+        .px_4()
+        .child(view().flex_grow(1.0))
+        .child(ty.apply(text(title)).text_center())
+        .child(Type::Meta.apply(text(hint)).text_center().mt_2())
+        .child(action.map(|a| view().mt_6().child(a)))
+        .child(view().flex_grow(2.0))
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// One commit of the history.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Commit {
     pub id: String,
     pub parents: Vec<String>,
@@ -22,6 +22,72 @@ impl Commit {
     pub fn short_id(&self) -> &str {
         &self.id[..self.id.len().min(7)]
     }
+
+    /// The working tree's HEAD is at this commit.
+    pub fn is_head(&self) -> bool {
+        self.refs.iter().any(|r| r == "HEAD" || r.starts_with("HEAD -> "))
+    }
+
+    /// The names at this commit as the history shows them: HEAD's branch
+    /// first, then the other branches, tags and remote branches. A remote
+    /// branch at the same commit as a local one of its name (`main` and
+    /// `origin/main`) folds into it. `remotes` tells remote branches from
+    /// local ones with a slash in their name.
+    pub fn decorations(&self, remotes: &[Ref]) -> Vec<Decoration> {
+        let mut out: Vec<Decoration> = Vec::new();
+        for r in &self.refs {
+            let (kind, name, head) = if let Some(name) = r.strip_prefix("HEAD -> ") {
+                (RefKind::Local, name, true)
+            } else if r == "HEAD" || r.ends_with("/HEAD") {
+                continue;
+            } else if let Some(name) = r.strip_prefix("tag: ") {
+                (RefKind::Tag, name, false)
+            } else if remotes.iter().any(|x| x.name == *r) {
+                (RefKind::Remote, r.as_str(), false)
+            } else {
+                (RefKind::Local, r.as_str(), false)
+            };
+            out.push(Decoration { kind, name: name.to_owned(), head, remote_too: false });
+        }
+        // A remote branch tracking a local one here shows on the local chip.
+        let locals: Vec<String> = out.iter().filter(|d| d.kind == RefKind::Local).map(|d| d.name.clone()).collect();
+        for local in locals {
+            let twin = out.iter().position(|d| d.kind == RefKind::Remote && d.name.split_once('/').is_some_and(|(_, n)| n == local));
+            if let Some(i) = twin {
+                out.remove(i);
+                if let Some(d) = out.iter_mut().find(|d| d.kind == RefKind::Local && d.name == local) {
+                    d.remote_too = true;
+                }
+            }
+        }
+        let rank = |d: &Decoration| match (d.head, d.kind) {
+            (true, _) => 0,
+            (_, RefKind::Local) => 1,
+            (_, RefKind::Tag) => 2,
+            (_, RefKind::Remote) => 3,
+        };
+        out.sort_by_key(rank);
+        out
+    }
+}
+
+/// What a ref is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+/// A name at a commit, as the history shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoration {
+    pub kind: RefKind,
+    pub name: String,
+    /// The branch checked out.
+    pub head: bool,
+    /// A remote branch of the same name points here too.
+    pub remote_too: bool,
 }
 
 /// What kind of change a file has, on one side (index or work tree).
@@ -473,6 +539,33 @@ pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decorations_fold_a_tracking_remote_into_its_branch() {
+        let commit = Commit {
+            refs: ["HEAD -> main", "origin/main", "origin/HEAD", "tag: v1", "feature/x", "origin/dev"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..Commit::default()
+        };
+        let remote = |name: &str| Ref { name: name.to_owned(), target: String::new(), is_head: false };
+        let remotes = [remote("origin/main"), remote("origin/dev")];
+        let d = commit.decorations(&remotes);
+        let names: Vec<(&str, RefKind, bool, bool)> = d.iter().map(|d| (d.name.as_str(), d.kind, d.head, d.remote_too)).collect();
+        assert_eq!(
+            names,
+            [
+                ("main", RefKind::Local, true, true),
+                ("feature/x", RefKind::Local, false, false),
+                ("v1", RefKind::Tag, false, false),
+                ("origin/dev", RefKind::Remote, false, false),
+            ]
+        );
+        assert!(commit.is_head());
+        let detached = Commit { refs: vec!["HEAD".to_owned()], ..Commit::default() };
+        assert!(detached.is_head());
+        assert!(detached.decorations(&[]).is_empty());
+    }
 
     #[test]
     fn status_splits_sides() {

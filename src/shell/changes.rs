@@ -1,15 +1,17 @@
 //! The right pane: the work in progress, split into unstaged and staged
-//! files, and the commit composer under them.
+//! files, and the commit composer under them. A clean tree says so.
 
-use nsh_base::{button, input, theme};
+use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::git::{DiffSource, FileChange};
-use crate::shell::details::file_label;
+use crate::shell::details::{change_glyph, first_files, pane_header, show_all};
 use crate::store::{FileView, Store, store};
-use crate::ui::controls::{icon_button, segment, text_button};
-use crate::ui::icons::{Icon, icon};
-use crate::ui::theme as t;
+use crate::ui::controls::{
+    Size, Variant, button, checkbox, empty_state, file_row, glide, icon_button, section_header, segment, skeleton, skeleton_bar,
+};
+use crate::ui::icons::Icon;
+use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
 
 const SUMMARY_MAX: usize = 72;
 
@@ -22,156 +24,116 @@ enum Side {
 
 impl Side {
     fn act(self, store: Store, paths: Vec<String>) {
+        // The user's doing: the row leaves one group and the groups reflow.
+        glide(motion::BASE);
         match self {
             Side::Unstaged => store.stage(paths),
             Side::Staged => store.unstage(paths),
         }
     }
-
-    fn file_action(self) -> &'static str {
-        match self {
-            Side::Unstaged => "Stage File",
-            Side::Staged => "Unstage File",
-        }
-    }
 }
 
-fn file_row(store: Store, side: Side, file: FileChange) -> impl IntoElement {
+fn change_row(store: Store, side: Side, file: FileChange) -> nsh_base::ButtonElement {
     let path = file.path.clone();
     let source = DiffSource::of_file(&file, side == Side::Staged);
     let open = source.clone();
-    let selected = move || store.diff.with(|d| d.as_ref() == Some(&source));
-    view()
-        .group()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .h(px(26.0))
-        .pl_3()
-        .pr_2()
-        .role(AccessibilityRole::Button)
-        .label(file.path.clone())
-        .on_press(move || store.open_diff(open.clone()))
-        .hover(|s| s.bg(move || theme().muted))
-        .style_with(move |s| if selected() { s.bg(t::selection()) } else { s })
-        .child(file_label(&file))
-        .child(
-            // Shown while the row is hovered or the button has the keyboard.
-            text_button(side.file_action(), side == Side::Unstaged, move || side.act(store, vec![path.clone()]))
-                .h(px(20.0))
-                .disabled(move || store.busy.get())
-                .opacity(0.0)
-                .group_hover(|s| s.opacity(1.0))
-                .focus_visible(|s| s.opacity(1.0)),
-        )
+    let (glyph, tone) = change_glyph(file.change);
+    let (action_glyph, verb) = match side {
+        Side::Unstaged => (Icon::Plus, "Stage"),
+        Side::Staged => (Icon::Minus, "Unstage"),
+    };
+    let action = icon_button(action_glyph, format!("{verb} {}", file.path), move || side.act(store, vec![path.clone()]))
+        .disabled(move || store.busy.get());
+    file_row(glyph, tone, &file.path, move || store.diff.with(|d| d.as_ref() == Some(&source)), move || store.open_diff(open.clone()), Some(action))
+}
+
+/// Two skeleton rows, for a group before the first read.
+fn skeleton_rows() -> impl IntoElement {
+    skeleton(view().children([0.55, 0.38].map(|w| {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .h(px(size::LIST_ROW))
+            .px_3()
+            .child(view().size(px(size::GLYPH_SM)).rounded(radius::sm()).bg(t::skeleton))
+            .child(skeleton_bar(percentage(w)))
+    })))
 }
 
 /// A collapsible list of files with a title, a count and an action on all.
 fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Signal<bool>) -> impl IntoElement {
     let (title, action) = match side {
-        Side::Unstaged => ("Unstaged Files", "Stage All Changes"),
-        Side::Staged => ("Staged Files", "Unstage All"),
+        Side::Unstaged => ("UNSTAGED FILES", "Stage all"),
+        Side::Staged => ("STAGED FILES", "Unstage all"),
     };
+    let all = signal(false);
     view()
+        .pb_2()
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .h(px(34.0))
-                .px_2()
-                .gap_1p5()
+                .pr_3()
+                .child(section_header(title, move || files.with(Vec::len), open, true).flex_1())
                 .child(
-                    button()
-                        .on_press(move || open.update(|o| *o = !*o))
-                        .accessibility_label(title)
-                        .flex_1()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            when(open, || icon(Icon::ChevronDown, 12.0)).otherwise(|| icon(Icon::ChevronRight, 12.0)),
-                        )
-                        .child(text(move || format!("{title} ({})", files.with(Vec::len))).text_sm()),
-                )
-                .child(
-                    text_button(action, side == Side::Unstaged, move || side.act(store, Vec::new()))
+                    button(action, Variant::Ghost, Size::Sm, move || side.act(store, Vec::new()))
                         .disabled(move || store.busy.get())
-                        .style_when(move || files.with(Vec::is_empty), |s| s.hidden()),
+                        .style_when(move || files.with(Vec::is_empty), Styled::hidden),
                 ),
         )
         .child(
-            view().style_when(move || !open.get(), |s| s.hidden()).child(each(
-                files,
-                |f: &FileChange| f.path.clone(),
-                move |f, _| file_row(store, side, f.get_untracked()),
-            )),
+            view()
+                .style_when(move || !open.get(), Styled::hidden)
+                .child(when(move || !store.loaded.get(), skeleton_rows))
+                .child(each(first_files(files, all), |f: &FileChange| f.path.clone(), move |f, _| change_row(store, side, f.get_untracked())))
+                .child(show_all(files, all)),
         )
+}
+
+/// What the commit button says, and so why it is disabled.
+fn commit_label(store: Store) -> SharedString {
+    let staged = store.snapshot.with(|s| s.staged.len());
+    let summary = store.summary.with(|s| !s.trim().is_empty());
+    SharedString::from(match (store.busy.get(), store.amend.get(), staged, summary) {
+        (true, _, _, _) => "Committing…".to_owned(),
+        (_, true, _, _) => "Amend last commit".to_owned(),
+        (_, _, 0, _) => "Stage files to commit".to_owned(),
+        (_, _, _, false) => "Write a summary to commit".to_owned(),
+        (_, _, 1, true) => "Commit 1 file".to_owned(),
+        (_, _, n, true) => format!("Commit {n} files"),
+    })
 }
 
 fn composer(store: Store) -> impl IntoElement {
     let left = move || SUMMARY_MAX as i64 - store.summary.with(|s| s.chars().count() as i64);
+    let commit = button(move || commit_label(store), Variant::Primary, Size::Lg, move || {
+        glide(motion::BASE);
+        store.commit();
+    })
+    .disabled(move || !store.can_commit())
+    .style_when(move || store.busy.get(), |s| s.opacity(0.85));
     view()
         .flex_shrink_0()
         .border_t_1()
         .border_color(move || theme().border)
         .p_3()
         .gap_2()
+        .child(checkbox("Amend previous commit", move || store.amend.get(), move |_| store.toggle_amend()))
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .px_2()
-                        .h(px(28.0))
-                        .border_b(px(2.0))
-                        .border_color(move || theme().primary)
-                        .child(icon(Icon::Commit, 15.0))
-                        .child(text("Commit").text_sm().font_weight(FontWeight::MEDIUM)),
-                )
-                .child(icon_button(Icon::Stash, "Stash changes", || {}))
-                .child(icon_button(Icon::Cloud, "Share patch", || {})),
-        )
-        .child(
-            button()
-                .on_press(move || store.toggle_amend())
-                .role(AccessibilityRole::Checkbox)
-                .accessibility_label("Amend previous commit")
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    view()
-                        .size(px(14.0))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
-                        .bg(move || theme().input)
-                        .style_with(move |s| if store.amend.get() { s.bg(move || theme().primary) } else { s })
-                        .child(
-                            icon(Icon::Check, 11.0)
-                                .text_color(move || theme().primary_foreground)
-                                .style_when(move || !store.amend.get(), |s| s.hidden()),
-                        ),
-                )
-                .child(text("Amend previous commit").text_sm()),
-        )
-        .child(
-            view()
-                .rounded(move || theme().radius)
+                .rounded(radius::md())
                 .bg(move || theme().secondary)
                 .border_1()
                 .border_color(move || theme().secondary)
+                .transition_colors()
+                .duration(motion::INSTANT)
                 .focus_within(|s| s.border_color(move || theme().ring).bg(move || theme().background))
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .pr_2()
+                        .pr_3()
                         .child(
                             input()
                                 .value(move || store.summary.get())
@@ -179,15 +141,17 @@ fn composer(store: Store) -> impl IntoElement {
                                 .placeholder("Commit summary")
                                 .on_submit(move |_: &str| store.commit())
                                 .placeholder_color(|| color(theme().muted_foreground))
+                                .caret_color(|| color(theme().primary))
                                 .flex_1()
-                                .h(px(34.0))
+                                .h(px(size::LG))
                                 .px_3()
-                                .text_size(px(15.0)),
+                                .text_sm(),
                         )
                         .child(
-                            text(move || left().to_string())
-                                .text_sm()
+                            Type::Meta
+                                .apply(text(move || left().to_string()))
                                 .tabular_nums()
+                                .label(move || SharedString::from(format!("{} characters left", left())))
                                 .text_color(move || if left() < 0 { theme().destructive } else { theme().muted_foreground }),
                         ),
                 )
@@ -197,40 +161,15 @@ fn composer(store: Store) -> impl IntoElement {
                         .on_change(move |text: &str| store.description.set(text.to_owned()))
                         .placeholder("Description")
                         .placeholder_color(|| color(theme().muted_foreground))
+                        .caret_color(|| color(theme().primary))
                         .multiline(true)
-                        .h(px(110.0))
+                        .h(px(96.0))
                         .px_3()
                         .py_1()
                         .text_sm(),
                 ),
         )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .text_color(move || theme().muted_foreground)
-                .child(icon(Icon::ChevronRight, 12.0))
-                .child(text("Commit options").text_sm()),
-        )
-        .child(
-            text_button(
-                move || {
-                    let staged = store.snapshot.with(|s| s.staged.len());
-                    SharedString::from(match (store.busy.get(), store.amend.get(), staged) {
-                        (true, _, _) => "Working…".to_owned(),
-                        (_, true, _) => "Amend Previous Commit".to_owned(),
-                        (_, _, 0) => "Stage changes to commit".to_owned(),
-                        (_, _, 1) => "Commit changes to 1 file".to_owned(),
-                        (_, _, n) => format!("Commit changes to {n} files"),
-                    })
-                },
-                true,
-                move || store.commit(),
-            )
-            .h(px(34.0))
-            .disabled(move || !store.can_commit()),
-        )
+        .child(commit.w_full())
 }
 
 pub fn changes() -> impl IntoElement {
@@ -240,71 +179,72 @@ pub fn changes() -> impl IntoElement {
     let staged = computed(move || store.snapshot.with(|s| s.staged.clone()));
     let unstaged_open = signal(true);
     let staged_open = signal(true);
+    let count = move || store.change_count();
+    // Nothing to commit (and not amending): the groups and the composer go.
+    let clean = computed(move || store.loaded.get() && count() == 0 && !store.amend.get());
+    // Coming back from a commit's details: a cross-fade.
+    let arrive = motion().entering(motion::fade());
     view()
         .w(px(t::CHANGES_W))
         .flex_1()
         .flex_shrink_0()
+        .bind_motion(&arrive)
         .bg(move || theme().background)
         .border_l_1()
         .border_color(move || theme().border)
         .child(
-            view()
-                .h(px(30.0))
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(icon_button(Icon::Trash, "Discard all changes", || {}).text_color(move || theme().destructive))
+            pane_header(false)
+                .gap(px(6.0))
+                .child(Type::Heading.apply(text("Changes")))
                 .child(
-                    view()
-                        .flex_1()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap_1p5()
-                        .child(text(move || format!("{} file changes on", store.change_count())).text_sm())
-                        .child(
-                            view()
-                                .px_1p5()
-                                .rounded(px(4.0))
-                                .bg(t::ref_chip)
-                                .child(text(move || store.head_name()).text_sm().font_weight(FontWeight::MEDIUM).text_color(t::ref_chip_ink)),
-                        ),
+                    Type::Meta
+                        .apply(text(move || match count() {
+                            1 => "1 file".to_owned(),
+                            n => format!("{n} files"),
+                        }))
+                        .tabular_nums()
+                        .style_when(move || count() == 0, Styled::hidden),
+                )
+                .child(view().flex_1())
+                .child(segment(Icon::List, "Path", move || store.file_view.get() == FileView::Path, move || {
+                    store.file_view.set(FileView::Path);
+                }))
+                .child(segment(Icon::Tree, "Tree", move || store.file_view.get() == FileView::Tree, move || {
+                    store.file_view.set(FileView::Tree);
+                }))
+                .child(
+                    // Discarding has no handler yet: disabled, not a press that does nothing.
+                    icon_button(Icon::Trash, "Discard all changes", || {})
+                        .disabled(true)
+                        .ml_1(),
                 ),
         )
+        .child(when(
+            move || clean.get(),
+            move || {
+                let arrive = motion().entering(motion::rise());
+                empty_state(
+                    "Working tree clean",
+                    Type::Title,
+                    move || SharedString::from(format!("Nothing to commit on {}.", store.head_name())),
+                    None,
+                )
+                .bind_motion(&arrive)
+            },
+        ))
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .h(px(36.0))
-                .px_2()
-                .child(icon_button(Icon::Sort, "Sort", || {}))
+                .flex_1()
+                .min_h(px(0.0))
+                .style_when(move || clean.get(), Styled::hidden)
                 .child(
-                    view()
-                        .flex_1()
-                        .flex_row()
-                        .justify_center()
-                        .gap_1()
-                        .child(segment(Icon::List, "Path", move || store.file_view.get() == FileView::Path, move || {
-                            store.file_view.set(FileView::Path);
-                        }))
-                        .child(segment(Icon::Tree, "Tree", move || store.file_view.get() == FileView::Tree, move || {
-                            store.file_view.set(FileView::Tree);
-                        })),
+                    scroll().flex_1().child(
+                        view()
+                            .pb_2()
+                            .child(file_group(store, Side::Unstaged, unstaged, unstaged_open))
+                            .child(file_group(store, Side::Staged, staged, staged_open)),
+                    ),
                 )
-                .child(view().w(px(24.0))),
+                .child(view().style_when(move || !store.loaded.get(), Styled::hidden).child(composer(store))),
         )
-        .child(
-            scroll().flex_1().child(
-                view()
-                    .pb_2()
-                    .child(file_group(store, Side::Unstaged, unstaged, unstaged_open))
-                    .child(view().h(px(1.0)).mx_2().bg(move || theme().border))
-                    .child(file_group(store, Side::Staged, staged, staged_open)),
-            ),
-        )
-        .child(composer(store))
 }

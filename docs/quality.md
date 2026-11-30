@@ -46,8 +46,8 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 
 | ID | Item | Check | Status | Evidence |
 |---|---|---|---|---|
-| C1 | Correct lane layout | merges, octopus merges, many branches; unit tested | 🟡 | graph.rs handles merges and octopus merges; 2 unit tests (straight line, one merge). Gap: No tests for octopus, many branches, crossings, the 32-lane fold; lanes past 8 not drawn. |
-| C2 | Graph quality | smooth curves, readable lane colours, merge nodes distinct, refs tied to their lane | 🟡 | Right-angle 2 pt segments plus one bar (history.rs); 8 lane colours; screenshot shows square elbows. Gap: No curves, merge nodes look like any commit, refs not tied to lanes. (Redesign run in progress.) |
+| C1 | Correct lane layout | merges, octopus merges, many branches; unit tested | ✅ | graph.rs: 11 tests (straight line, merge, octopus, many branches, crossings, a lane reused in one row, a merge into a waiting lane, turns, node edges, spans); 64 lanes, all drawn. |
+| C2 | Graph quality | smooth curves, readable lane colours, merge nodes distinct, refs tied to their lane | 🟡 | One canvas per row; quarter-circle turns (graph::strokes); merge rings, HEAD ring, dashed WIP connector; a ref line from the node to its chips; lane colours per appearance (theme.json). Stable column width, kept on evidence (docs/design/redesign.md §2.6). Visual check on screenshots pending: the screen was locked during the run. |
 | C3 | Big histories | 100k+ commits: loads progressively, scrolls without stutter | 🟡 | HISTORY_LIMIT 2000, loaded once; rows virtualized. open-webui (8337 commits): log 0.33 s at -n 2000, 0.35–0.50 s unlimited. Gap: Nothing past 2000 commits ever loads; no progressive loading. |
 | C4 | Navigation | jump to HEAD, to a branch, to a sha; keyboard up/down through commits | ❌ | No up/down, jump-to-HEAD, branch or sha navigation; sidebar ref rows have no press. Gap: Keyboard and jump navigation missing. |
 | C5 | Filters | by branch, author, path; hide remotes | ❌ | Filter icons in the history header are no-ops; the filter only filters sidebar refs; `--remotes` always. Gap: No branch, author or path filters; can't hide remotes. |
@@ -71,7 +71,7 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 | E2 | Refresh | status + history refresh on open-webui under 200 ms; git processes per refresh counted | 🟡 | Snapshot::load on open-webui (release): 113 ms median (109–137, n=15), 7 git processes in series (cold one by one: 218 ms); graph layout 0.13 ms. Hub: 2 serial gh calls, 0.67–0.84 s each. Gap: Under 200 ms only warm; serial processes; ~1.5 s of gh on each Refresh. |
 | E3 | No work on the UI thread | every git call and parse off the engine thread | 🟡 | All git calls in store and menus run in `blocking`. Gap: On the engine thread: `toplevel` at startup, workspace.json read/write on every tab switch, the history keys closure cloning 2000 ids per snapshot. |
 | E4 | Lists virtualized | history, files, tags, pull requests, branches | 🟡 | History virtualized. Gap: Tags (83), PRs/issues (50), branches, stashes, work-tree and commit file lists use `each` in `scroll`; collapsed sections still build rows. |
-| E5 | Rows cheap | bindings and views per history row; no per-row clones of the snapshot | 🟡 | ~29 views and ~60 bindings per history row (19 for the graph); the commit memo clones a Commit per row; every visible row reruns on any snapshot change. Gap: Fewer views (one drawing per row), memo `names`/`span`, borrow instead of clone. |
+| E5 | Rows cheap | bindings and views per history row; no per-row clones of the snapshot | 🟡 | The graph is one canvas per row instead of ~19 views. Gap: each row still reads `store.selected` in 4+ bindings (one memo per row would do); file lists past 200 mount at once on 'Show all'. |
 | E6 | Memory | peak and steady memory on a large repository | 🟡 | ~403 B per commit, ~0.8 MB per snapshot per tab; bench peak 22.4 MB RSS. Gap: App memory with several tabs not measured; extra list clones in sidebar/changes memos. |
 
 ## F. Correctness and safety
@@ -91,12 +91,12 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 | ID | Item | Check | Status | Evidence |
 |---|---|---|---|---|
 | G1 | One design system | tokens in theme.json, controls in src/ui, no raw colors in panes | ✅ | No raw colours in src/shell or src/ui; tokens in theme.json; panes import crate::ui. Gap: Some pressable rows are hand-built views rather than one shared row control. |
-| G2 | The five principles | clean/light/open/fast, typography, motion, content not chrome, authentically digital | 🟡 | Flat, open, quiet labels, content-first (docs/screenshot.png). Gap: One weight and size throughout; little motion; the disabled commit bar is heavier than the rest. (Redesign run in progress.) |
+| G2 | The five principles | clean/light/open/fast, typography, motion, content not chrome, authentically digital | 🟡 | Redesign to docs/design/redesign.md: a type ramp (ui::theme::typography), a lighter disabled commit bar, quieter chrome, motion throughout. Visual check on screenshots pending: the screen was locked during the run. |
 | G3 | Light and dark | both designed and checked | 🟡 | theme.json has light and dark; light checked once by screenshot. Gap: No committed light screenshot or contrast check. |
-| G4 | Empty, loading and error states | for every pane | 🟡 | Diff, details, GitHub: loading/failed/empty; no-repository window; error bar; Refresh spinner. Gap: History, changes and sidebar have no empty or loading state. |
-| G5 | Motion | state changes animate; reduced motion honoured | 🟡 | Busy spinner and error-bar layout animation, both honour reduced motion. Gap: Selection, diff open/close, sections, tabs all switch instantly. |
+| G4 | Empty, loading and error states | for every pane | ✅ | History: skeleton rows, 'Couldn't read this repository' with Try again, 'No commits yet'; changes: a clean-tree state; diff, details, GitHub as before; scenes loading / load-error / empty-repo in scene.rs. |
+| G5 | Motion | state changes animate; reduced motion honoured | 🟡 | The tab fill slides, selection, diff open/close, dialog enter/exit, sections, error bar, the first read's wave and a new commit's drop-in; `reduce_motion()` checked (8 places); DiffReopen, PromptDismiss, PromptInert, CommitLanding modelled. Visual check on screenshots pending: the screen was locked during the run. |
 | G6 | Keyboard first | every action by keyboard; command palette (⌘K); shortcuts listed | ❌ | 5 shortcuts: ⌘1–9, ⌘O, ⌘↩, Escape (×2). Gap: No ⌘K palette, no arrow keys in history, no shortcut list; the "⌘⌥F" hint has no binding. |
-| G7 | Accessibility | VoiceOver names and roles, focus visible, contrast | 🟡 | Icon buttons labelled; every press has a role or button; focus rings. Gap: History rows have a role but no label; no contrast check. |
+| G7 | Accessibility | VoiceOver names and roles, focus visible, contrast | 🟡 | History rows now carry a label (summary, author, date, refs); icon buttons labelled; focus rings; a leaving dialog is hidden from VoiceOver. Gap: no contrast check; focus does not return to the opener when a dialog closes. |
 | G8 | Native macOS | menu bar with real menus, ⌘, settings, window state restored, drag and drop | ❌ | No application menu; only window dragging; only tabs are saved. Gap: No menu bar, ⌘, settings, window frame restore or drag and drop. |
 | G9 | Settings | appearance, git, GitHub, repositories | ❌ | No settings view or store. Gap: Settings missing (queued). |
 | G10 | Localization | English and Korean | ❌ | Every string is an inline English literal. Gap: No localization layer, no Korean. |
@@ -120,7 +120,8 @@ workflow (`docs/workflow.md`) unless it says otherwise, and its items are
 re-checked here when it lands.
 
 1. **Redesign on the five principles, with the git graph** (C2, G2, G4, G5, part
-   of G7 and E5): in progress.
+   of G7 and E5): landed 2026-12-01; C1 and G4 done, the rest wait on a
+   screenshot check (the screen was locked during the run).
 2. **Safety**: selection keyed by commit id (F4); branch and tag names checked and
    passed after `--` (F7); confirms on every history rewrite (F1); Discard with a
    confirm (A5); Undo of the last operation from the reflog (A15). A model of

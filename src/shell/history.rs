@@ -1,26 +1,31 @@
-//! The middle pane: the history as a table of refs, graph, message,
-//! author, date and id, with the work in progress on top.
+//! The middle pane: the history, one row per commit (its graph, refs,
+//! summary, author, date and id), with the work in progress on top while
+//! the tree has changes. Each row's graph is one canvas.
+
+use std::f32::consts::TAU;
+use std::time::Duration;
 
 use nsh_base::theme;
+use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::prelude::*;
 
-use crate::git::{Change, Commit};
-use crate::graph::Row;
+use crate::git::{Change, DiffSource, RefKind};
+use crate::graph::{self, Row, Seg};
 use crate::store::{Store, store};
-use crate::ui::controls::{avatar, column_label, icon_button};
+use crate::ui::controls::{self, RefKind as ChipKind, Size, Tone, Variant, avatar_bound, empty_state, ref_chip, skeleton, skeleton_bar};
 use crate::ui::icons::{Icon, icon};
-use crate::ui::theme as t;
+use crate::ui::theme::{self as t, graph as g, motion, size, typography::Type};
 
-const REFS_W: f32 = 128.0;
-const AUTHOR_W: f32 = 36.0;
-const DATE_W: f32 = 96.0;
-const ID_W: f32 = 76.0;
-/// Lanes a row can draw; wider graphs fold into the last.
-const DRAWN_LANES: usize = 8;
-
-fn graph_w(store: Store) -> impl Fn() -> Points + Copy {
-    move || px((store.lanes.get() as f32 * t::LANE_W + 8.0).max(64.0))
-}
+const AVATAR: f32 = 20.0;
+const AUTHOR_W: f32 = 28.0;
+const DATE_W: f32 = 80.0;
+const ID_W: f32 = 64.0;
+/// Between the message, author, date and id columns.
+const GAP: f32 = 12.0;
+/// Between the chips and the summary (`gap_2`).
+const CHIP_GAP: f32 = 8.0;
+/// Chips shown before `+N`.
+const MAX_CHIPS: usize = 2;
 
 /// `YYYY-MM-DD` of a Unix time, in UTC.
 pub fn format_date(secs: i64) -> String {
@@ -37,28 +42,151 @@ pub fn format_date(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn header(store: Store) -> impl IntoElement {
-    view()
-        .h(px(30.0))
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .border_b_1()
-        .border_color(move || theme().border)
-        .child(column_label("BRANCH / TAG").w(px(REFS_W)).pl_3())
-        .child(column_label("GRAPH").w(graph_w(store)).pl_1())
-        .child(column_label("COMMIT MESSAGE").flex_1().pl_2())
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .pr_2()
-                .child(icon_button(Icon::Filter, "Filter authors", || {}))
-                .child(icon_button(Icon::Clock, "Date", || {}))
-                .child(icon_button(Icon::Commit, "Commit id", || {}))
-                .child(icon_button(Icon::Settings, "Columns", || {})),
-        )
+/// What one history row shows, computed once per row (a memo): its
+/// bindings read fields of it.
+#[derive(Clone, PartialEq, Default)]
+struct RowInfo {
+    id: SharedString,
+    row: Row,
+    summary: SharedString,
+    initials: SharedString,
+    hue: usize,
+    date: SharedString,
+    short: SharedString,
+    chips: Vec<crate::git::Decoration>,
+    head: bool,
+    label: SharedString,
+}
+
+fn row_info(store: Store, index: usize) -> Option<RowInfo> {
+    let row = store.rows.with(|r| r.get(index).copied())?;
+    store.snapshot.with(|s| {
+        let c = s.commits.get(index)?;
+        let chips = c.decorations(&s.remote);
+        let head = c.is_head();
+        let date = format_date(c.time);
+        // Every name at the commit, as git spells them.
+        let names = c
+            .refs
+            .iter()
+            .filter(|r| *r != "HEAD" && !r.ends_with("/HEAD"))
+            .map(|r| r.strip_prefix("HEAD -> ").or_else(|| r.strip_prefix("tag: ")).unwrap_or(r))
+            .collect::<Vec<_>>();
+        let mut label = format!("{}, {}, {date}, commit {}", c.summary, c.author, c.short_id());
+        if row.is_merge() {
+            label.push_str(", merge");
+        }
+        if head {
+            label.push_str(", HEAD");
+        }
+        for n in names {
+            label.push_str(", ");
+            label.push_str(n);
+        }
+        Some(RowInfo {
+            id: c.id.clone().into(),
+            row,
+            summary: c.summary.clone().into(),
+            initials: controls::initials(&c.author).into(),
+            hue: controls::hue_of(&c.email),
+            date: date.into(),
+            short: c.short_id().to_owned().into(),
+            chips,
+            head,
+            label: label.into(),
+        })
+    })
+}
+
+/// The row of the commit HEAD is at, and its lane.
+fn head_at(store: Store) -> Option<(usize, usize)> {
+    let at = store.snapshot.with(|s| s.commits.iter().position(crate::git::Commit::is_head))?;
+    store.rows.with(|r| r.get(at).map(|r| (at, r.lane as usize)))
+}
+
+fn stroke_path(mut p: Painter, start: graph::P, segs: &[Seg]) -> Painter {
+    let pt = |(x, y): graph::P| Point::new(px(x), px(y));
+    p = p.begin_path().move_to(start.0, start.1);
+    for seg in segs {
+        p = match *seg {
+            Seg::Line((x, y)) => p.line_to(x, y),
+            Seg::Cubic(a, b, to) => p.bezier_curve_to(pt(a), pt(b), pt(to)),
+        };
+    }
+    p.stroke()
+}
+
+/// One row's graph: the ref line, the lanes, the curves, then the node.
+fn paint(info: &RowInfo, lanes: usize, wip_above: bool) -> Painter {
+    let merge = info.row.is_merge();
+    let geo = g::geometry(lanes, info.head, merge);
+    let lane = info.row.lane as usize;
+    let (x, m) = (geo.x(lane), geo.mid());
+    let ink = move |i: usize| color(t::lane(i));
+    let mut p = Painter::new().line_cap(LineCap::Round).line_join(LineJoin::Round);
+    if !info.chips.is_empty() {
+        // Under everything: the lanes to its right cross it. It ends where
+        // the chips begin, just past the row's last lane.
+        p = p
+            .begin_path()
+            .move_to(x + geo.edge, m)
+            .line_to(g::chips_at(lanes, &info.row, info.head), m)
+            .stroke_color(ink(lane))
+            .line_width(g::REF_LINE)
+            .stroke();
+    }
+    p = p.line_width(g::LINE);
+    for s in graph::strokes(&info.row, geo) {
+        p = stroke_path(p.stroke_color(ink(s.lane)), s.start, &s.segs);
+    }
+    if wip_above {
+        // The work in progress hangs off HEAD: dashed, in the muted ink.
+        p = p
+            .line_dash(&[px(g::DASH), px(g::DASH)])
+            .stroke_color(color(theme().muted_foreground))
+            .begin_path()
+            .move_to(x, 0.0)
+            .line_to(x, m - geo.edge)
+            .stroke()
+            .line_dash(&[]);
+    }
+    let r = g::mark(geo.pitch, merge) / 2.0;
+    p = if merge {
+        let stroke = g::merge_line(geo.pitch);
+        p.begin_path().arc(x, m, r - stroke / 2.0, 0.0, TAU).line_width(stroke).stroke_color(ink(lane)).stroke()
+    } else {
+        p.begin_path().arc(x, m, r, 0.0, TAU).fill_color(ink(lane)).fill()
+    };
+    if info.head {
+        p = p
+            .begin_path()
+            .arc(x, m, g::head_ring(geo.pitch, merge), 0.0, TAU)
+            .line_width(g::HEAD_RING)
+            .stroke_color(color(theme().foreground))
+            .stroke();
+    }
+    p
+}
+
+/// The work in progress's graph: a hollow muted ring in HEAD's column,
+/// and, when HEAD is the first row, a dashed line down to it.
+fn paint_wip(lanes: usize, head: Option<(usize, usize)>) -> Painter {
+    let geo = g::geometry(lanes, false, false);
+    let lane = head.map_or(0, |(_, l)| l);
+    let (x, m) = (geo.x(lane), geo.mid());
+    let r = g::node(geo.pitch) / 2.0;
+    let muted = color(theme().muted_foreground);
+    let mut p = Painter::new()
+        .line_cap(LineCap::Round)
+        .line_width(g::LINE)
+        .stroke_color(muted)
+        .begin_path()
+        .arc(x, m, r - g::LINE / 2.0, 0.0, TAU)
+        .stroke();
+    if head.is_some_and(|(at, _)| at == 0) {
+        p = p.line_dash(&[px(g::DASH), px(g::DASH)]).begin_path().move_to(x, m + r).line_to(x, t::ROW_H).stroke();
+    }
+    p
 }
 
 /// The first row: the work in progress, with how many files changed how.
@@ -76,163 +204,142 @@ fn wip_row(store: Store) -> impl IntoElement {
             c
         })
     });
+    let head = computed(move || head_at(store));
     let selected = move || store.selected.get().is_none();
+    let label = move || {
+        let (m, a, d) = counts.get();
+        let mut parts = vec!["Work in progress".to_owned()];
+        for (n, what) in [(m, "modified"), (a, "added"), (d, "deleted")] {
+            if n > 0 {
+                parts.push(format!("{n} {what}"));
+            }
+        }
+        SharedString::from(parts.join(", "))
+    };
+    let count = move |glyph: Icon, tone: fn() -> AdaptiveColor, n: fn((usize, usize, usize)) -> usize| {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .style_when(move || n(counts.get()) == 0, Styled::hidden)
+            .child(icon(glyph, 12.0).text_color(tone))
+            .child(Type::Meta.apply(text(move || n(counts.get()).to_string())).tabular_nums())
+    };
     view()
         .h(px(t::ROW_H))
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .role(AccessibilityRole::Button)
-        .label("Work in progress")
+        .label(label)
+        .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
+        .focusable(false)
         .on_press(move || store.select(None))
-        .style_with(move |s| if selected() { s.bg(t::selection()) } else { s })
-        .child(view().w(px(REFS_W)))
+        .transition_colors()
+        .duration(motion::FAST)
+        .hover(|s| s.bg(move || theme().muted))
+        .active(|s| s.bg(move || theme().secondary))
+        .relative()
+        .child(controls::selection_fill(selected, || false))
         .child(
-            view().w(graph_w(store)).h_full().items_start().justify_center().pl(px(t::LANE_W / 2.0 - 6.0)).child(
-                view()
-                    .size(px(12.0))
-                    .rounded_full()
-                    .border_2()
-                    .border_dashed()
-                    .border_color(move || t::lane(0)),
-            ),
+            canvas(move || paint_wip(store.lanes.get(), head.get()))
+                .w(move || px(g::width(store.lanes.get())))
+                .h(px(t::ROW_H))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .accessibility_elements_hidden(true),
         )
         .child(
             view()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .pl_2()
-                .child(
-                    view()
-                        .w(px(120.0))
-                        .h(px(20.0))
-                        .px_2()
-                        .justify_center()
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().secondary)
-                        .child(text("// WIP").text_sm().text_color(move || theme().muted_foreground)),
-                )
+                .child(Type::Body.apply(text("Work in progress")).truncate())
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .text_sm()
-                        .child(icon(Icon::Pencil, 13.0).text_color(t::modified))
-                        .child(text(move || counts.get().0.to_string()))
-                        .child(icon(Icon::Plus, 13.0).text_color(t::added))
-                        .child(text(move || counts.get().1.to_string()))
-                        .child(icon(Icon::Minus, 13.0).text_color(t::deleted))
-                        .child(text(move || counts.get().2.to_string())),
+                        .child(count(Icon::Pencil, t::modified, |c| c.0))
+                        .child(count(Icon::Plus, t::added, |c| c.1))
+                        .child(count(Icon::Minus, t::deleted, |c| c.2)),
                 ),
         )
 }
 
-/// The lanes of one row, as a fixed set of segments that the row's masks
-/// show and hide: a recycled cell keeps its views.
-fn graph_cell(store: Store, row: Memo<Option<Row>>) -> impl IntoElement {
-    let r = move || row.get().unwrap_or_default();
-    let half = t::ROW_H / 2.0;
-    let center = |i: usize| i as f32 * t::LANE_W + t::LANE_W / 2.0;
-    let mut cell = view().relative().w(graph_w(store)).h(px(t::ROW_H)).flex_shrink_0();
-    for i in 0..DRAWN_LANES {
-        let segment = |top: f32, on: fn(&Row) -> u32| {
-            view()
-                .absolute()
-                .left(px(center(i) - 1.0))
-                .top(px(top))
-                .w(px(2.0))
-                .h(px(half))
-                .bg(move || t::lane(i))
-                .style_when(move || on(&r()) & (1 << i) == 0, |s| s.hidden())
-        };
-        cell = cell.child(segment(0.0, |r| r.top)).child(segment(half, |r| r.bottom));
-    }
-    // The horizontal joining the commit to the lanes it merges or forks.
-    let span = move || {
-        let r = r();
-        if r.links == 0 {
-            return None;
-        }
-        let lo = r.links.trailing_zeros().min(u32::from(r.lane)) as usize;
-        let hi = (31 - r.links.leading_zeros()).max(u32::from(r.lane)) as usize;
-        let far = if lo < r.lane as usize { lo } else { hi };
-        Some((lo.min(DRAWN_LANES - 1), hi.min(DRAWN_LANES - 1), far))
+/// The chips of a row: two at most, then `+N`, at most half the column;
+/// what does not fit is clipped at the column's edge, never run into the
+/// summary.
+fn chips_view(chips: &[crate::git::Decoration], lane: usize, selected: impl Fn() -> bool + Copy + 'static) -> View {
+    let kind = |k: RefKind| match k {
+        RefKind::Local => ChipKind::Local,
+        RefKind::Remote => ChipKind::Remote,
+        RefKind::Tag => ChipKind::Tag,
     };
-    cell.child(
-        view()
-            .absolute()
-            .top(px(half - 1.0))
-            .h(px(2.0))
-            .left(move || px(span().map_or(0.0, |(lo, _, _)| center(lo))))
-            .w(move || px(span().map_or(0.0, |(lo, hi, _)| center(hi) - center(lo))))
-            .bg(move || t::lane(span().map_or(0, |(_, _, far)| far)))
-            .style_when(move || span().is_none(), |s| s.hidden()),
-    )
-    .child(
-        view()
-            .absolute()
-            .top(px(half - 6.0))
-            .left(move || px(center((r().lane as usize).min(DRAWN_LANES - 1)) - 6.0))
-            .size(px(12.0))
-            .rounded_full()
-            .border_2()
-            .border_color(move || theme().background)
-            .bg(move || t::lane(r().lane as usize)),
-    )
+    let more = chips.len().saturating_sub(MAX_CHIPS);
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .max_w(percentage(0.5))
+        .overflow_hidden()
+        .when(chips.is_empty(), Styled::hidden)
+        .children(chips.iter().take(MAX_CHIPS).map(|d| ref_chip(kind(d.kind), &d.name, lane, d.head, d.remote_too, selected)))
+        .when(more > 0, |v| v.child(Type::Meta.apply(text(format!("+{more}"))).flex_shrink_0()))
 }
 
-/// The branch and tag names at a commit, as one chip and a count of the rest.
-fn refs_cell(commit: Memo<Option<Commit>>) -> impl IntoElement {
-    let names = move || {
-        commit.with(|c| {
-            c.as_ref().map_or_else(Vec::new, |c| {
-                c.refs
-                    .iter()
-                    .map(|r| r.strip_prefix("HEAD -> ").or_else(|| r.strip_prefix("tag: ")).unwrap_or(r).to_owned())
-                    .filter(|r| r != "HEAD")
-                    .collect::<Vec<_>>()
-            })
-        })
-    };
-    let is_head = move || commit.with(|c| c.as_ref().is_some_and(|c| c.refs.iter().any(|r| r.starts_with("HEAD"))));
-    view().w(px(REFS_W)).flex_shrink_0().flex_row().items_center().gap_1().pl_2().pr_1().child(
-        view()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_1p5()
-            .h(px(20.0))
-            .max_w(px(REFS_W - 12.0))
-            .rounded(move || theme().radius)
-            .bg(t::ref_chip)
-            .text_color(t::ref_chip_ink)
-            .style_when(move || names().is_empty(), |s| s.hidden())
-            .child(icon(Icon::Check, 12.0).style_when(move || !is_head(), |s| s.hidden()))
-            .child(text(move || names().first().cloned().unwrap_or_default()).text_sm().font_weight(FontWeight::MEDIUM).truncate().min_w(px(0.0)))
-            .child(
-                text(move || {
-                    let n = names().len();
-                    if n > 1 { format!("+{}", n - 1) } else { String::new() }
-                })
-                .text_xs()
-                .text_color(move || theme().muted_foreground),
-            ),
-    )
-}
-
-fn commit_row(store: Store, at: Position) -> impl IntoElement {
-    let commit = computed(move || store.commit_at(at.index()));
-    let row = computed(move || store.rows.with(|r| r.get(at.index()).copied()));
-    let field = move |f: fn(&Commit) -> String| move || commit.with(|c| c.as_ref().map(f).unwrap_or_default());
+fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl IntoElement {
+    let info = computed(move || row_info(store, at.index()));
+    let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
+    let chips = computed(move || info.with(|i| i.as_ref().map(|i| (i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
+    let wip_above = computed(move || at.index() == 0 && store.change_count() > 0);
     let selected = move || store.selected.get() == Some(at.index());
+    // Where the message column starts: on the graph past the row's last
+    // lane when it has chips, after the graph column otherwise.
+    let start = computed(move || {
+        let lanes = store.lanes.get();
+        info.with(|i| match i {
+            Some(i) if !i.chips.is_empty() => g::chips_at(lanes, &i.row, i.head),
+            _ => g::width(lanes),
+        })
+    });
+
+    // The first read's first rows come in as a wave; a commit the user
+    // just made drops out of the work in progress. Nothing else moves.
+    let index = untracked(|| at.index());
+    let arrive = if store.wave.get() && index < motion::STAGGER_ROWS {
+        motion().entering(
+            motion::enter(motion::BASE, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, motion::RISE)])
+                .timing(|t| t.delay(motion::STAGGER * index as f32)),
+        )
+    } else {
+        motion()
+    };
+    effect(move || {
+        let Some(id) = info.with(|i| i.as_ref().map(|i| i.id.clone())) else { return };
+        if untracked(|| at.index()) == 0 && untracked(|| store.landed(&id)) {
+            arrive.play(motion::enter(
+                motion::BASE,
+                Easing::EaseOut,
+                &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, -motion::SLIDE)],
+            ));
+        }
+    });
+
     view()
         .h(px(t::ROW_H))
         .flex_row()
         .items_center()
+        .pr(px(GAP))
+        .bind_motion(&arrive)
         .role(AccessibilityRole::Button)
+        .label(field(|i| i.label.clone()))
+        .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
+        .focusable(false)
         .on_press(move || store.select(Some(at.index())))
         .on_context_menu(move |e: &ContextMenuEvent| {
             if let Some(commit) = store.commit_at(at.index()) {
@@ -240,54 +347,214 @@ fn commit_row(store: Store, at: Position) -> impl IntoElement {
                 super::commit_menu::open(store, commit, e.page_position);
             }
         })
+        .transition_colors()
+        .duration(motion::FAST)
         .hover(|s| s.bg(move || theme().muted))
-        .style_with(move |s| if selected() { s.bg(t::selection()) } else { s })
-        .child(refs_cell(commit))
-        .child(graph_cell(store, row))
+        .active(|s| s.bg(move || theme().secondary))
+        .relative()
+        .child(controls::selection_fill(selected, move || list_focused.get()))
+        // The graph lies under the row's leading edge, the column's full
+        // width; the chips sit on it past the row's last lane (where it
+        // draws nothing), and the summary starts after the column, or after
+        // the chips when they reach further.
         .child(
-            text(field(|c| c.summary.clone()))
+            canvas(move || {
+                let lanes = store.lanes.get();
+                let wip = wip_above.get();
+                info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip && i.head)))
+            })
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w(move || px(g::width(store.lanes.get())))
+            .h(px(t::ROW_H))
+            .overflow_hidden()
+            .accessibility_elements_hidden(true),
+        )
+        .child(
+            view()
                 .flex_1()
                 .min_w(px(0.0))
-                .pl_2()
-                .truncate()
-                .text_sm(),
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .ml(move || px(start.get()))
+                .child(dynamic(move || {
+                    let reach = (g::width(store.lanes.get()) - start.get() - CHIP_GAP).max(0.0);
+                    chips.with(|(c, lane)| chips_view(c, *lane, selected).min_w(px(reach))).into_element()
+                }))
+                .child(Type::Body.apply(text(field(|i| i.summary.clone()))).flex_1().min_w(px(0.0)).truncate()),
         )
         .child(
-            view().w(px(AUTHOR_W)).items_center().child(dynamic(move || {
-                let (name, email) = commit.with(|c| c.as_ref().map(|c| (c.author.clone(), c.email.clone())).unwrap_or_default());
-                untracked(|| avatar(&name, &email, 20.0)).into_element()
-            })),
+            avatar_bound(field(|i| i.initials.clone()), move || info.with(|i| i.as_ref().map_or(0, |i| i.hue)), AVATAR, Tone::Tint)
+                .ml(px(GAP + (AUTHOR_W - AVATAR) / 2.0))
+                .mr(px((AUTHOR_W - AVATAR) / 2.0)),
         )
+        .child(Type::Meta.apply(text(field(|i| i.date.clone()))).tabular_nums().text_right().w(px(DATE_W)).ml(px(GAP)).flex_shrink_0())
+        .child(Type::Mono.apply(text(field(|i| i.short.clone()))).text_right().w(px(ID_W)).ml(px(GAP)).flex_shrink_0())
+}
+
+/// Twelve rows of bars while the first read runs: a disc and a line on
+/// lane 0, a summary bar of varying length and a date.
+fn skeleton_rows() -> impl IntoElement {
+    skeleton(view().children((0..12).map(|i| {
+        let width = [0.55, 0.4, 0.7, 0.5, 0.62, 0.45][i % 6];
+        let geo = g::geometry(1, false, false);
+        view()
+            .h(px(t::ROW_H))
+            .flex_row()
+            .items_center()
+            .pr(px(GAP))
+            .child(
+                canvas(move || {
+                    let (x, m) = (geo.x(0), geo.mid());
+                    let ink = color(t::skeleton());
+                    Painter::new()
+                        .line_width(g::LINE)
+                        .stroke_color(ink)
+                        .begin_path()
+                        .move_to(x, 0.0)
+                        .line_to(x, t::ROW_H)
+                        .stroke()
+                        .fill_color(ink)
+                        .begin_path()
+                        .arc(x, m, 3.0, 0.0, TAU)
+                        .fill()
+                })
+                .w(px(g::width(1)))
+                .h(px(t::ROW_H))
+                .flex_shrink_0(),
+            )
+            .child(view().flex_1().child(skeleton_bar(percentage(width))))
+            .child(view().w(px(DATE_W)).ml(px(GAP)).items_end().child(skeleton_bar(px(64.0))))
+            .child(view().w(px(ID_W)).ml(px(GAP)))
+    })))
+}
+
+/// The list of commits: one stop of Tab, ↑ ↓ within; the selected row
+/// shows a ring while it has the keyboard.
+fn commit_list(store: Store) -> impl IntoElement {
+    let list = element_ref();
+    let focused = signal(false);
+    // The rows in full view, to scroll only when the selection leaves them.
+    let visible = stored(None::<(usize, usize)>);
+    effect(move || {
+        let Some(row) = store.reveal.get() else { return };
+        let shown = visible.with(|v| v.is_some_and(|(a, b)| (a..=b).contains(&row)));
+        if !shown {
+            let above = visible.with(|v| v.is_some_and(|(a, _)| row < a));
+            list.scroll_to_index(row as u32, percentage(if above { 0.0 } else { 1.0 }), px(0.0), !reduce_motion());
+        }
+    });
+    let keys = KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
+    let browsing = move || store.prompt.with_untracked(Option::is_none) && store.diff.with_untracked(Option::is_none);
+    on_key_with("down", keys, move |_| {
+        if browsing() {
+            store.step_selection(1);
+        }
+    });
+    on_key_with("up", keys, move |_| {
+        if browsing() {
+            store.step_selection(-1);
+        }
+    });
+    on_key_with("mod+down", keys, move |_| {
+        if browsing() {
+            store.select_end(true);
+        }
+    });
+    on_key_with("mod+up", keys, move |_| {
+        if browsing() {
+            store.select_end(false);
+        }
+    });
+    on_key_with("enter", keys, move |_| {
+        // Only while the history has the keyboard: elsewhere Return is
+        // the focused control's.
+        if focused.get_untracked()
+            && browsing()
+            && let Some(c) = store.selected.get_untracked().and_then(|i| store.commit_at(i))
+        {
+            store.open_diff(DiffSource::Commit { id: c.id, parent: c.parents.first().cloned(), path: None });
+        }
+    });
+    let viewability = Viewability { item_visible_threshold: Some(Percentage(1.0)), ..Viewability::default() };
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .focusable(true)
+        .role(AccessibilityRole::List)
+        .label("History")
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false))
         .child(
-            text(field(|c| format_date(c.time)))
-                .w(px(DATE_W)).pl_2()
-                .text_sm()
-                .tabular_nums()
-                .text_color(move || theme().muted_foreground),
+            virtual_list(move || store.snapshot.with(|s| s.commits.len()), move |at| commit_row(store, at, focused))
+                .keys(move || store.snapshot.with(|s| s.commits.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
+                .estimated_item_size(px(t::ROW_H))
+                .viewability(viewability)
+                .on_viewable_items_change(move |v: &ViewableItems| {
+                    visible.replace(v.viewable);
+                })
+                .element_ref(&list)
+                .flex_1(),
         )
-        .child(
-            text(field(|c| c.short_id().to_owned()))
-                .w(px(ID_W))
-                .text_sm()
-                .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
-                .text_color(move || theme().muted_foreground),
-        )
+}
+
+/// What the history pane shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Shows {
+    Loading,
+    Failed,
+    Empty,
+    Commits,
 }
 
 pub fn history() -> impl IntoElement {
     let store = store();
+    // The wave belongs to the first read only.
+    effect(move || {
+        if store.loaded.get() {
+            set_timeout(
+                Duration::from_millis((motion::STAGGER * motion::STAGGER_ROWS as f32 + motion::SLOWER) as u64),
+                move || {
+                    store.wave.replace(false);
+                },
+            );
+        }
+    });
+    let shows = computed(move || match (store.loaded.get(), store.load_error.with(Option::is_some)) {
+        (false, false) => Shows::Loading,
+        (false, true) => Shows::Failed,
+        (true, _) if store.snapshot.with(|s| s.commits.is_empty()) => Shows::Empty,
+        _ => Shows::Commits,
+    });
     view()
         .flex_1()
         .min_w(px(0.0))
         .bg(move || theme().background)
-        .child(header(store))
-        .child(wip_row(store))
-        .child(
-            virtual_list(move || store.snapshot.with(|s| s.commits.len()), move |at| commit_row(store, at))
-                .keys(move || store.snapshot.with(|s| s.commits.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
-                .estimated_item_size(px(t::ROW_H))
-                .flex_1(),
-        )
+        .child(when(move || store.loaded.get() && store.change_count() > 0, move || wip_row(store)))
+        .child(dynamic(move || {
+            let shows = shows.get();
+            untracked(|| match shows {
+                Shows::Loading => view().flex_1().label("Loading history").child(skeleton_rows()).into_element(),
+                Shows::Failed => empty_state(
+                    "Couldn't read this repository",
+                    Type::Title,
+                    "Git's message is in the bar above.",
+                    Some(controls::button("Try again", Variant::Default, Size::Md, move || store.dismiss_error()).into_element()),
+                )
+                .into_element(),
+                Shows::Empty => empty_state(
+                    "No commits yet",
+                    Type::Title,
+                    "Stage files and write a summary to make the first commit.",
+                    None,
+                )
+                .into_element(),
+                Shows::Commits => commit_list(store).into_element(),
+            })
+        }))
+        .min_h(px(size::LIST_ROW))
 }
 
 #[cfg(test)]

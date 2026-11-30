@@ -95,6 +95,9 @@ pub struct Store {
     pub rows: Memo<Vec<Row>>,
     pub lanes: Memo<usize>,
     pub loading: Signal<bool>,
+    /// A read of the repository has been applied: before it, the panes
+    /// show skeletons (or, with `load_error`, why it could not be read).
+    pub loaded: Signal<bool>,
     /// Why the repository could not be read.
     pub load_error: Signal<Option<SharedString>>,
     /// Why the last operation failed.
@@ -105,6 +108,10 @@ pub struct Store {
     pub detail: Signal<Load<CommitDetail>>,
     /// What the diff viewer shows; `None` shows the history.
     pub diff: Signal<Option<DiffSource>>,
+    /// How many times a diff has been asked for: each [`Store::open_diff`]
+    /// counts, the diff already open included, so a close that was
+    /// playing its exit knows to stay its hand.
+    pub diff_opens: Signal<u64>,
     /// The diff viewer's patch.
     pub patch: Signal<Load<SharedString>>,
     pub diff_layout: Signal<DiffLayout>,
@@ -121,6 +128,13 @@ pub struct Store {
     pub hub: Signal<Load<Hub>>,
     /// The open text dialog.
     pub prompt: Signal<Option<Prompt>>,
+    /// The history row to scroll into view, asked for by a press outside
+    /// the history (a ref in the sidebar, a parent in the details).
+    pub reveal: Signal<Option<usize>>,
+    /// The first read's rows come in as a wave; set when it lands.
+    pub wave: Stored<bool>,
+    /// The commit the user's Commit made, so its row can land.
+    landing: Stored<Option<String>>,
     /// The composer holds the message amending put there.
     amend_loaded: Stored<bool>,
     /// The repository loads `refresh` has started and applied.
@@ -136,18 +150,20 @@ impl Store {
         let rows = computed(move || {
             snapshot.with(|s| graph::layout(s.commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice()))))
         });
-        let lanes = computed(move || rows.with(|r| graph::width(r)).clamp(1, 8));
+        let lanes = computed(move || rows.with(|r| graph::width(r)).clamp(1, graph::MAX_LANES));
         let this = Self {
             dir: stored(dir),
             snapshot,
             rows,
             lanes,
             loading: signal(false),
+            loaded: signal(false),
             error: signal(None),
             load_error: signal(None),
             selected: signal(None),
             detail: signal(Load::Loading),
             diff: signal(None),
+            diff_opens: signal(0),
             patch: signal(Load::Loading),
             diff_layout: signal(DiffLayout::Unified),
             filter: signal(String::new()),
@@ -159,6 +175,9 @@ impl Store {
             remote: signal(None),
             hub: signal(Load::Loading),
             prompt: signal_with(None, SignalEquals::Never),
+            reveal: signal(None),
+            wave: stored(false),
+            landing: stored(None),
             amend_loaded: stored(false),
             loads: stored(Loads::default()),
             owner: stored(Owner::current()),
@@ -233,6 +252,10 @@ impl Store {
                         Ok(Ok(snapshot)) => {
                             this.snapshot.set(snapshot);
                             this.load_error.set(None);
+                            if !this.loaded.get_untracked() {
+                                this.wave.replace(true);
+                                this.loaded.set(true);
+                            }
                         }
                         Ok(Err(e)) => this.load_error.set(Some(e.into())),
                         Err(e) => this.load_error.set(Some(e.to_string().into())),
@@ -324,11 +347,24 @@ impl Store {
             message: git::message(&self.summary.get_untracked(), &self.description.get_untracked()),
             amend: self.amend.get_untracked(),
         };
-        self.run(move |root| op.run(root), move || {
-            this.summary.set(String::new());
-            this.description.set(String::new());
-            this.amend.set(false);
-        });
+        // The commit this Commit made, read right after it: only its row
+        // lands, not one a fetch or another tool put on top.
+        let made = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let wrote = made.clone();
+        self.run(
+            move |root| {
+                op.run(root)?;
+                let head = git::git(root, &["rev-parse", "HEAD"])?;
+                *wrote.lock().map_err(|e| e.to_string())? = Some(head.trim().to_owned());
+                Ok(())
+            },
+            move || {
+                this.landing.replace(made.lock().ok().and_then(|m| m.clone()));
+                this.summary.set(String::new());
+                this.description.set(String::new());
+                this.amend.set(false);
+            },
+        );
     }
 
     /// Fetches, pulls or pushes; GitHub's lists follow.
@@ -363,6 +399,10 @@ impl Store {
 
     pub fn ask(&self, prompt: Prompt) {
         self.prompt.set(Some(prompt));
+    }
+
+    pub fn close_prompt(&self) {
+        self.prompt.set(None);
     }
 
     pub fn create_pull_request(&self) {
@@ -417,8 +457,76 @@ impl Store {
         });
     }
 
+    /// Whether `id`, now the newest commit, is the one the user's Commit
+    /// just made: once, for its row to land.
+    pub fn landed(&self, id: &str) -> bool {
+        let landed = self.landing.with(|l| l.as_deref() == Some(id));
+        if landed {
+            self.landing.replace(None);
+        }
+        landed
+    }
+
+    /// Selects history row `row` and scrolls it into view: a press from
+    /// outside the history (a ref, a parent).
+    pub fn select_and_reveal(&self, row: usize) {
+        batch(|| {
+            self.select(Some(row));
+            self.reveal.set(Some(row));
+        });
+    }
+
+    /// The history row of commit `id` (a full or abbreviated sha).
+    pub fn row_of(&self, id: &str) -> Option<usize> {
+        self.snapshot.with(|s| s.commits.iter().position(|c| c.id.starts_with(id)))
+    }
+
+    /// Moves the history's selection by `by` rows (↑ ↓), from the work in
+    /// progress (above the first commit, while it shows) to the last.
+    pub fn step_selection(&self, by: isize) {
+        let count = self.snapshot.with_untracked(|s| s.commits.len());
+        if count == 0 {
+            return;
+        }
+        let wip = self.change_count_untracked() > 0;
+        let at = self.selected.get_untracked().map_or(-1, |i| i as isize);
+        let low = if wip { -1 } else { 0 };
+        let next = (at + by).clamp(low, count as isize - 1);
+        if next < 0 {
+            self.select(None);
+        } else {
+            self.select_and_reveal(next as usize);
+        }
+    }
+
+    /// Selects the first or last commit (⌘↑ ⌘↓).
+    pub fn select_end(&self, last: bool) {
+        let count = self.snapshot.with_untracked(|s| s.commits.len());
+        if count > 0 {
+            self.select_and_reveal(if last { count - 1 } else { 0 });
+        }
+    }
+
+    fn change_count_untracked(&self) -> usize {
+        self.snapshot.with_untracked(|s| s.staged.len() + s.unstaged.len())
+    }
+
+    /// Escape: closes the dialog, else the diff, else the selection.
+    /// `close_prompt` and `close_diff` are how those leave (they play
+    /// their exits).
+    pub fn step_back(&self, close_prompt: impl FnOnce(), close_diff: impl FnOnce()) {
+        if self.prompt.with_untracked(Option::is_some) {
+            close_prompt();
+        } else if self.diff.with_untracked(Option::is_some) {
+            close_diff();
+        } else if self.selected.get_untracked().is_some() {
+            self.select(None);
+        }
+    }
+
     /// Shows `source` in the diff viewer.
     pub fn open_diff(&self, source: DiffSource) {
+        self.diff_opens.update(|n| *n += 1);
         if self.diff.get_untracked().as_ref() == Some(&source) {
             return;
         }
@@ -436,7 +544,12 @@ impl Store {
         self.snapshot.with(|s| s.commits.get(index).cloned())
     }
 
+    /// The branch checked out, "detached" without one; nothing before the
+    /// first read.
     pub fn head_name(&self) -> SharedString {
+        if !self.loaded.get() {
+            return SharedString::default();
+        }
         self.snapshot.with(|s| s.head.clone().unwrap_or_else(|| "detached".to_owned())).into()
     }
 

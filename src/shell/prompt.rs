@@ -1,79 +1,174 @@
 //! The text dialog over the window: a title, a field or two, Cancel and a
-//! confirm button. Return confirms (in a single-line field), Escape cancels.
+//! confirm button. Return confirms (in a single-line field), Escape
+//! cancels. The card rises from 0.97 and leaves faster.
+//!
+//! A dialog the user confirms or cancels is gone from the store at once
+//! (the first Confirm, Cancel or Escape wins; the rest find nothing open);
+//! the layer only keeps its card on screen, inert, while the exit plays.
 
-use nsh_base::{input, theme};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::store::{Prompt, Store, store};
-use crate::ui::controls::text_button;
+use crate::ui::controls::{Size, Variant, button, flat_input};
+use crate::ui::theme::{motion, radius, typography::Type};
 
-fn card(store: Store, prompt: Prompt) -> impl IntoElement {
+/// The dialog's motions, made by the window, and the dialog on screen:
+/// the open one, or the one whose exit is playing.
+#[derive(Clone, Copy)]
+pub struct PromptMotion {
+    scrim: Motion,
+    card: Motion,
+    shown: Signal<Option<Prompt>>,
+}
+
+impl PromptMotion {
+    pub fn new() -> Self {
+        Self { scrim: motion(), card: motion(), shown: signal_with(None, SignalEquals::Never) }
+    }
+
+    /// Closes the open dialog: it leaves the store now, then the card
+    /// fades and shrinks to 0.97 and the scrim fades before the layer lets
+    /// it go (instant under reduced motion). False when none was open (it
+    /// is already leaving), so a second press does nothing.
+    pub fn close(self, store: Store) -> bool {
+        if store.prompt.with_untracked(Option::is_none) {
+            return false;
+        }
+        store.close_prompt();
+        spawn(async move {
+            self.scrim.play(motion::exit(motion::FAST, Easing::EaseIn, &[(MotionChannel::Opacity, 0.0)]));
+            self.card
+                .play(motion::exit(motion::FAST, Easing::EaseIn, &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER)]))
+                .await;
+            // Another dialog opened meanwhile: that one stays.
+            if store.prompt.with_untracked(Option::is_none) {
+                self.shown.set(None);
+            }
+        });
+        true
+    }
+
+    /// A dialog the user closed whose exit is still playing: Escape waits
+    /// for it rather than stepping back past it.
+    pub fn leaving(self, store: Store) -> bool {
+        store.prompt.with_untracked(Option::is_none) && self.shown.with_untracked(Option::is_some)
+    }
+}
+
+/// Whether the store's open dialog is `prompt` (the same opening, not one
+/// that replaced it).
+fn is_open(store: Store, prompt: &Prompt) -> bool {
+    store.prompt.with(|p| p.as_ref().is_some_and(|p| std::rc::Rc::ptr_eq(&p.on_confirm, &prompt.on_confirm)))
+}
+
+fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
     let values: Vec<Signal<String>> = prompt.fields.iter().map(|f| signal(f.initial.clone())).collect();
+    let first = values.first().copied();
+    let blank = move || first.is_some_and(|v| v.with(|v| v.trim().is_empty()));
+    let mine = {
+        let prompt = prompt.clone();
+        computed(move || is_open(store, &prompt))
+    };
     let confirm = {
         let values = values.clone();
         let on_confirm = prompt.on_confirm.clone();
         move || {
+            // A press on a card that is leaving acts for nothing, even if
+            // another dialog has opened meanwhile.
+            if !mine.get_untracked() {
+                return;
+            }
             let got: Vec<String> = values.iter().map(|v| v.get_untracked()).collect();
             if got.first().is_some_and(|v| v.trim().is_empty()) {
                 return;
             }
-            store.prompt.set(None);
-            on_confirm(got);
+            // Gone before it acts, and acting once: a second Confirm
+            // during the exit finds it closed.
+            if moves.close(store) {
+                on_confirm(got);
+            }
         }
     };
     let confirm = std::rc::Rc::new(confirm);
-    on_key("escape", move |_| store.prompt.set(None));
-    let fields = prompt.fields.iter().zip(values.iter().copied()).enumerate().map(|(i, (field, value))| {
+    let refs: Vec<ElementRef> = prompt.fields.iter().map(|_| element_ref()).collect();
+    let fields = prompt.fields.iter().zip(values.iter().copied()).zip(refs.clone()).enumerate().map(|(i, ((field, value), r))| {
         let submit = confirm.clone();
-        input()
+        flat_input(field.placeholder)
+            .element_ref(&r)
             .value(move || value.get())
             .on_change(move |text: &str| value.set(text.to_owned()))
-            .placeholder(field.placeholder)
-            .placeholder_color(|| color(theme().muted_foreground))
-            .caret_color(|| color(theme().primary))
             .test_id(["prompt-field-0", "prompt-field-1", "prompt-field-2"][i.min(2)])
             .auto_focus(i == 0)
             .multiline(field.multiline)
             .when(!field.multiline, |f| f.on_submit(move |_: &str| submit()))
-            .h(px(if field.multiline { 96.0 } else { 30.0 }))
-            .px_2()
-            .text_sm()
-            .rounded(move || theme().radius)
-            .border_1()
-            .border_color(move || theme().input)
-            .bg(move || theme().background)
-            .focus(|s| s.border_color(move || theme().ring))
+            .when(field.multiline, |f| f.h(px(96.0)).py_1())
     });
     let confirm_press = confirm.clone();
+    // Once closed it is leaving: no longer a dialog to the screen reader,
+    // to the pointer or to the keyboard while its exit plays.
+    let leaving = move || !mine.get();
+    effect(move || {
+        if leaving() {
+            for r in &refs {
+                r.blur();
+            }
+        }
+    });
+    // Rising into place from 0.97.
+    moves.scrim.play(motion::enter(motion::FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0)]));
+    moves.card.value(MotionChannel::Opacity).set(0.0);
+    moves.card.play(motion::enter(
+        motion::SLOW,
+        Easing::EaseOut,
+        &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER), (MotionChannel::TranslateY, motion::SLIDE)],
+    ));
     view()
         .w(px(400.0))
-        .p_4()
-        .gap_3()
-        .rounded(px(10.0))
+        .p_5()
+        .gap_4()
+        .rounded(radius::lg())
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
+        .bind_motion(&moves.card)
+        .accessibility_elements_hidden(leaving)
+        .pointer_events(move || if leaving() { PointerEvents::None } else { PointerEvents::Auto })
         .role(AccessibilityRole::Dialog)
         .label(prompt.title.clone())
         // A press on the card is not a press on the backdrop.
         .on_press(|| {})
-        .child(text(prompt.title.clone()).font_weight(FontWeight::SEMIBOLD))
-        .children(fields)
+        .child(Type::Title.apply(text(prompt.title.clone())))
+        .child(view().gap_2().children(fields))
         .child(
             view()
                 .flex_row()
                 .justify_end()
                 .gap_2()
-                .child(text_button("Cancel", false, move || store.prompt.set(None)))
-                .child(text_button(prompt.confirm, true, move || confirm_press())),
+                .child(button("Cancel", Variant::Default, Size::Md, move || {
+                    if mine.get_untracked() {
+                        moves.close(store);
+                    }
+                }))
+                .child(
+                    button(prompt.confirm, Variant::Primary, Size::Md, move || confirm_press())
+                        .disabled(move || blank() || !mine.get()),
+                ),
         )
 }
 
 /// The dialog, while one is open, over a dimmed window.
-pub fn prompt_layer() -> impl IntoElement {
+pub fn prompt_layer(moves: PromptMotion) -> impl IntoElement {
     let store = store();
+    // A dialog asked for is shown (replacing one still leaving); one that
+    // closed stays shown until its exit has played.
+    effect(move || {
+        if let Some(p) = store.prompt.get() {
+            moves.shown.set(Some(p));
+        }
+    });
     when(
-        move || store.prompt.with(Option::is_some),
+        move || moves.shown.with(Option::is_some),
         move || {
             view()
                 .absolute()
@@ -83,10 +178,22 @@ pub fn prompt_layer() -> impl IntoElement {
                 .right(px(0.0))
                 .items_center()
                 .justify_center()
-                .bg(move || theme().background.opacity(0.55))
-                .on_press(move || store.prompt.set(None))
-                .child(dynamic(move || match store.prompt.get() {
-                    Some(p) => untracked(|| card(store, p)).into_element(),
+                .child(
+                    view()
+                        .absolute()
+                        .top(px(0.0))
+                        .bottom(px(0.0))
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bg(move || theme().background.opacity(0.55))
+                        .bind_motion(&moves.scrim)
+                        .accessibility_elements_hidden(true)
+                        .on_press(move || {
+                            moves.close(store);
+                        }),
+                )
+                .child(dynamic(move || match moves.shown.get() {
+                    Some(p) => untracked(|| card(store, p, moves)).into_element(),
                     None => view().into_element(),
                 }))
         },
