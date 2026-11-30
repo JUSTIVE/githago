@@ -599,6 +599,11 @@ pub(crate) fn git_allowing(dir: &Path, args: &[&str], ok: i32) -> Result<String,
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // `--literal-pathspecs` cannot be combined with these, so a user's
+        // own settings would make every staging and discard fail.
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if out.status.success() || out.status.code() == Some(ok) {

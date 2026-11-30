@@ -125,7 +125,9 @@ re-checked here when it lands.
 2. **Safety**: selection keyed by commit id (F4); branch and tag names checked and
    passed after `--` (F7); confirms on every history rewrite (F1); Discard with a
    confirm (A5); Undo of the last operation from the reflog (A15). A model of
-   `Store::run` and the selection (F3).
+   `Store::run` and the selection (F3). Landed 2026-12-01 (8260373); open:
+   Undo checks and moves HEAD in two git processes (specs `UndoGo`), and
+   Discard copies then removes in two.
 3. **Settings page** (G9), with the application menu and ⌘, (part of G8).
 4. **Performance** (E1–E6, C3): load only the shown tab at launch; git work and
    workspace I/O off the engine thread; parallel or fewer git processes per
