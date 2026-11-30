@@ -514,12 +514,13 @@ fn commit_list(store: Store) -> impl IntoElement {
 /// Under the last row while older commits may follow: a quiet line that
 /// the next page is coming (it loads as the list nears its end).
 fn older_commits(store: Store) -> impl IntoElement {
+    let more = computed(move || store.snapshot.with(|s| s.more));
     view()
         .h(px(t::ROW_H))
         .flex_row()
         .items_center()
         .pl(move || px(g::width(store.lanes.get())))
-        .style_when(move || !store.snapshot.with(|s| s.more), Styled::hidden)
+        .style_when(move || !more.get(), Styled::hidden)
         .child(Type::Meta.apply(text("Loading older commits…")))
 }
 

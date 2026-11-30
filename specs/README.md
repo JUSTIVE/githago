@@ -77,8 +77,8 @@ everystate -config FetchNoReloadBefore.cfg FetchNoReload.tla                # th
 everystate -config WorkspaceQuitRace.cfg WorkspaceQuitRace.tla            # the code (lock + seq check; save task still writing during the quit): passes
 everystate -config WorkspaceQuitRaceUnguarded.cfg WorkspaceQuitRace.tla   # mutation (no seq check): must exit 12 (Newest)
 everystate -config WorkspaceQuitRaceUnlocked.cfg WorkspaceQuitRace.tla    # mutation (no lock: one shared .tmp): must exit 12 (WholeFile)
-everystate -config FetchLoadsRace.cfg FetchLoadsRace.tla                   # the code (fetched vs the snapshot, loads in flight): must exit 12 (Fresh)
-everystate -config FetchLoadsRaceInFlight.cfg FetchLoadsRace.tla           # a suggested fix (also read again while a load is in flight): passes
+everystate -config FetchLoadsRace.cfg FetchLoadsRace.tla                   # the code before (fetched vs the snapshot only): must exit 12 (Fresh)
+everystate -config FetchLoadsRaceInFlight.cfg FetchLoadsRace.tla           # the code (also read again while a load is in flight): passes
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -114,7 +114,7 @@ mean something.
 | `WorkspaceSaveQuit` | `Workspace::save` (`saving` / `dirty`, the write in `blocking`), `Saved::write` (tmp file + rename), `Saved::write_newest` (one write at a time, an older list never over a newer), the `on_app_quit` listener in `Workspace::new` (`src/workspace.rs`); the quit (NSApp terminate exits the process) and a crash | after a quit or crash, workspace.json is a whole list (`WholeFile`); after a quit, the list as it was then (`Newest`) | 2026-12-01, rigor review of the performance batch (uncommitted on `83d5e90`), then its fix, `MaxChanges = 3`: `WorkspaceSaveQuit.cfg` (`Atomic`, `QuitWrite`, the code) passes both (80 distinct states); `WorkspaceSaveQuitAsWritten.cfg` (`std::fs::write`, no write at quit: the first version) exits 12 on `WholeFile` (a tab closed, the save task truncates workspace.json, Cmd-Q before the bytes are written: next launch reads no tabs); `WorkspaceSaveQuitBefore.cfg` (`Sync = TRUE`, the code before the batch) passes both (12 distinct states); `WorkspaceSaveQuitNoQuitWrite.cfg` exits 12 on `Newest` (a quit before the task runs); `WorkspaceSaveQuitNotAtomic.cfg` exits 12 on `WholeFile` (a crash mid-write). A write at quit cut off by `QUIT_TIMEOUT` (200 ms) leaves the previous whole list (not modelled: the same file as a crash before it) |
 | `FetchNoReload` | `git::background_fetch` / `fetched_refs` (`src/git.rs`), `Store::background_fetch`'s `fetched` and `refresh` (`src/store.rs`); a fetch made outside githago | once a background fetch has finished and its read (if any) landed, with nothing changed on disk since, the window shows the refs on disk | 2026-12-01, rigor review of the performance batch, then its fix, `MaxPush = 2`: `FetchNoReload.cfg` (`Compare = "snapshot"`, the code: the refs after the fetch against the shown snapshot's `remote` and `tags`) passes (145 distinct states); `FetchNoReloadAsWritten.cfg` (`"beforeafter"`, the first version) exits 12 on `Fresh` (a push, a terminal or editor `git fetch`, then githago's background fetch sees the same refs before and after and reads nothing: the remote branches and ahead/behind stay stale); `FetchNoReloadBefore.cfg` (`"always"`, the code before the batch) passes (173 distinct states). Local commits made outside githago are left out (no watcher: A2) |
 | `WorkspaceQuitRace` | `Saved::write_newest` (the `WRITTEN` lock, the seq check), `next_seq`, `Workspace::save`'s loop, the `on_app_quit` listener (`src/workspace.rs`); the save task's blocking write still running while the engine waits for the quit write, and the process exiting at any point after the quit (`QUIT_TIMEOUT`) | once the process has exited, workspace.json is a whole list (`WholeFile`); once the quit write has landed, it is the list at the quit (`Newest`) | 2026-12-01, rigor review of the performance batch's fix round, `MaxChanges = 3`: `WorkspaceQuitRace.cfg` (the code) passes (584 distinct states); `WorkspaceQuitRaceUnguarded.cfg` exits 12 on `Newest` (a save task's list 1 waits for the lock behind the quit's list 2, then lands over it); `WorkspaceQuitRaceUnlocked.cfg` exits 12 on `WholeFile` (the quit write truncates the shared workspace.json.tmp, the save task renames it over workspace.json, exit). A write that fails but still records its seq is left out |
-| `FetchLoadsRace` | `Store::background_fetch`'s `fetched` (the refs after the fetch against `this.snapshot`), `Store::refresh`, `Loads::start` / apply (`src/store.rs`), `Snapshot::load_upto`'s ref read on its blocking thread; `refresh` calls in flight while the fetch runs | once the fetch has finished and no load is in flight, the window shows the refs on disk | 2026-12-01, rigor review of the performance batch's fix round, `MaxLoads = 2`: `FetchLoadsRace.cfg` (the code) exits 12 on `Fresh` (open finding below); `FetchLoadsRaceInFlight.cfg` (also read again when `in_flight > 0`) passes (168 distinct states). Fetches made outside githago are in `FetchNoReload` |
+| `FetchLoadsRace` | `Store::background_fetch`'s `fetched` (the refs after the fetch against `this.snapshot`), `Store::refresh`, `Loads::start` / apply (`src/store.rs`), `Snapshot::load_upto`'s ref read on its blocking thread; `refresh` calls in flight while the fetch runs | once the fetch has finished and no load is in flight, the window shows the refs on disk | 2026-12-01, rigor review of the performance batch's fix round, `MaxLoads = 2`: `FetchLoadsRace.cfg` (the code before) exits 12 on `Fresh`; `FetchLoadsRaceInFlight.cfg`, the code since (also read again when `in_flight > 0`), passes (168 distinct states). Fetches made outside githago are in `FetchNoReload` |
 
 All the configurations above were rerun in the rigor review of the safety
 batch (uncommitted on `d766067`), with the results each row gives. The
@@ -174,6 +174,8 @@ its generations are unchanged (`StoreRefresh`).
   the id the op made and play on equality (`CommitLanding.cfg` passes),
   or clear `landing` when the load after the Commit is applied.
 
+## Resolved findings
+
 - **FetchLoadsRace: a background fetch can skip its read while two loads
   are in flight, and the older read lands last** (minor; rigor review of
   the performance batch's fix round). Two `refresh` calls start (gen 1, 2);
@@ -184,9 +186,7 @@ its generations are unchanged (`StoreRefresh`).
   and ahead/behind until the next read. Before the batch the read after
   every fetch started last and so landed last. `FetchLoadsRace.cfg` exits
   12. Fix: `fetched` is also true while `loads.in_flight > 0`
-  (`FetchLoadsRaceInFlight.cfg` passes).
-
-## Resolved findings
+  (`FetchLoadsRaceInFlight.cfg` passes). Fixed after the run: `fetched` is also true while a load is in flight.
 
 - **WorkspaceSaveQuit: a quit during the off-thread save could empty
   workspace.json** (major; rigor review of the performance batch, fixed in

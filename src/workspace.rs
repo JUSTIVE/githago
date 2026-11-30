@@ -58,15 +58,15 @@ impl Saved {
     /// one (as `Settings::save`), so a quit, kill or crash mid-write leaves
     /// the old list or the new one, never an empty or cut file
     /// (specs/WorkspaceSaveQuit.tla, `Atomic`).
-    pub fn write(&self, file: &Path) {
+    /// Whether the list reached the disk: written in full to a temporary
+    /// file, synced, then renamed over `file`.
+    pub fn write(&self, file: &Path) -> bool {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let Ok(json) = serde_json::to_string_pretty(self) else { return };
+        let Ok(json) = serde_json::to_string_pretty(self) else { return false };
         let temp = file.with_extension("json.tmp");
-        if std::fs::write(&temp, json).is_ok() {
-            let _ = std::fs::rename(&temp, file);
-        }
+        write_synced(&temp, json.as_bytes()).is_ok() && std::fs::rename(&temp, file).is_ok()
     }
 
     /// [`Saved::write`], unless a list taken later (a higher `seq`) has
@@ -80,7 +80,10 @@ impl Saved {
         if at.is_some_and(|i| written[i].1 > seq) {
             return;
         }
-        self.write(file);
+        // A failed write is not the newest written: an older list may still land.
+        if !self.write(file) {
+            return;
+        }
         match at {
             Some(i) => written[i].1 = seq,
             None => written.push((file.to_owned(), seq)),
@@ -301,6 +304,15 @@ pub fn workspace() -> Workspace {
     use_context::<Workspace>().expect("the root provides the workspace")
 }
 
+/// `bytes` written to `path` and synced to the disk, so a rename after it
+/// never leaves an empty file behind a power loss.
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,7 +323,7 @@ mod tests {
         let saved = Saved::default().with("/a".into()).with("/b".into()).with("/a".into());
         assert_eq!(saved.repos, [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert_eq!(saved.active, Some(0));
-        saved.write(&file);
+        assert!(saved.write(&file));
         assert_eq!(Saved::read(&file), saved);
         assert!(!file.with_extension("json.tmp").exists(), "renamed over");
         // An older list taken before a newer one was written is not written.
@@ -323,3 +335,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 }
+

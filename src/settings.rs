@@ -106,7 +106,7 @@ impl Settings {
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let temp = file.with_extension("json.tmp");
-        std::fs::write(&temp, json).map_err(|e| e.to_string())?;
+        crate::workspace::write_synced(&temp, json.as_bytes()).map_err(|e| e.to_string())?;
         std::fs::rename(&temp, file).map_err(|e| e.to_string())
     }
 

@@ -131,7 +131,7 @@ fn initial_tabs(reopen: bool) -> (workspace::Saved, Option<PathBuf>) {
     }
     saved.repos.retain(|r| r.exists());
     if let Some(file) = &file {
-        saved.write(file);
+        let _ = saved.write(file);
     }
     (saved, file)
 }

@@ -758,7 +758,12 @@ impl Store {
                 // by one made outside githago, or unreadable) reads again
                 // (specs/FetchNoReload.tla, `Compare = "snapshot"`).
                 let fetched = match &result {
-                    Ok(Some((remote, tags))) => this.snapshot.with_untracked(|s| s.remote != *remote || s.tags != *tags),
+                    // A load in flight may have read the refs before the fetch moved
+                    // them and land last: a read started now lands after it
+                    // (specs/FetchLoadsRace.tla, `InFlight`).
+                    Ok(Some((remote, tags))) => {
+                        this.loads.with(|l| l.in_flight()) || this.snapshot.with_untracked(|s| s.remote != *remote || s.tags != *tags)
+                    }
                     Ok(None) => true,
                     Err(_) => false,
                 };
