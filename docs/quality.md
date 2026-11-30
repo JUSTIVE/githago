@@ -1,0 +1,142 @@
+# What top-tier means for githago
+
+The bar: a native git client people choose over GitKraken, Fork, Tower and
+Sublime Merge, because it is faster, clearer and safer. Each item says how it
+is checked; **Status** is filled from that check, with the evidence, and
+re-checked when the code it covers changes.
+
+Last audit: 2026-12-01, at `16077d6` (four read-only auditors, by area), while
+the redesign run was in progress.
+
+Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
+
+## A. Everyday git
+
+| ID | Item | Check | Status | Evidence |
+|---|---|---|---|---|
+| A1 | Open, clone and init a repository | clone from URL with progress; init a folder; open by drag onto the window or `githago <path>` | 🟡 | Open a folder with ⌘O (workspace.rs) or `githago <path>` (lib.rs). Gap: No clone with progress, no init, no drag onto the window. |
+| A2 | Status of the work tree, always current | external edits show without pressing refresh (file-system watching) | ❌ | Status is reread only on refresh, after an operation, or on a tab switch; no file-watch crate. Gap: No file-system watching. |
+| A3 | Stage and unstage files | per file and all, by click and keyboard | 🟡 | Per-file and all stage/unstage buttons (changes.rs) on Op::Stage/Unstage; covered by tests. Gap: No stage key on a selected file. |
+| A4 | Stage and unstage hunks and lines | from the diff | ❌ | diff_view gets only `.patch()` and `.layout()`; no `git apply --cached`. Gap: Hunk and line staging missing. |
+| A5 | Discard changes | per file, hunk and all, with a confirm and a way back | ❌ | "Discard all changes" is `icon_button(.., \|\| {})` (changes.rs). Gap: No discard of files, hunks or all; no confirm or undo. |
+| A6 | Commit | summary + body, amend, sign-off, GPG/SSH signing honoured, hooks run and their output shown | 🟡 | Summary and body through `--file -`, amend with the HEAD message, ⌘↩; hooks and signing honoured (no --no-verify). Gap: No sign-off; "Commit options" is inert; hook output shown only on failure. |
+| A7 | Branches | create, rename, delete (with unmerged warning), checkout, set upstream, ahead/behind counts | 🟡 | Create at a commit, checkout branch or detached; push sets upstream for a new branch. Gap: No rename, delete, set-upstream or ahead/behind; sidebar branch rows do nothing. |
+| A8 | Merge | merge a branch into the current one, fast-forward or not | ❌ | No `git merge` anywhere in src. Gap: Merge missing. |
+| A9 | Rebase | onto a commit; interactive (reorder, squash, fixup, reword, drop) with a UI | 🟡 | Rebase onto; reword, drop and move by a scripted `rebase -i`; tested. Gap: No squash or fixup, no interactive rebase UI, merges refused. |
+| A10 | Cherry-pick, revert, reset | from the history | ✅ | Cherry-pick, revert (merge `-m 1`), reset soft/mixed/hard (hard confirms); abort on conflict; tested. |
+| A11 | Conflicts | list conflicted files, pick ours/theirs per hunk, mark resolved, continue or abort | 🟡 | Conflicted files parsed (UU/AA/DD) and listed; staging marks resolved. Gap: No ours/theirs, continue or abort UI; app actions abort instead. |
+| A12 | Stash | create (with message, include untracked), apply, pop, drop, show its diff | 🟡 | Stashes listed in the sidebar. Gap: Create, apply, pop, drop, show all missing (Stash/Pop buttons are no-ops). |
+| A13 | Tags | create (light and annotated), delete, push | 🟡 | Light and annotated tags from the context menu; tested. Gap: No tag delete or push. |
+| A14 | Remotes | add, remove, fetch, pull (ff / rebase / merge), push, force-with-lease with a confirm | 🟡 | Fetch (`--all --prune`), pull (`--ff-only`), push wired in the toolbar. Gap: No remote add/remove, pull with rebase or merge, or force-with-lease. |
+| A15 | Undo | undo the last operation (reflog-based), as the toolbar promises | ❌ | Undo and Redo toolbar buttons are no-ops; no reflog code. Gap: Undo missing. |
+| A16 | History tools | file history, blame, search commits by message, author, sha and path | ❌ | History filter/date/id/columns icons and toolbar Search are no-ops. Gap: No file history, blame or commit search. |
+| A17 | Submodules, worktrees, LFS | shown and usable | 🟡 | Worktrees listed and created from a commit. Gap: Worktree rows do nothing; no submodules or LFS. |
+
+## B. GitHub
+
+| ID | Item | Check | Status | Evidence |
+|---|---|---|---|---|
+| B1 | Pull requests | list, open, check out, create | ✅ | `gh pr list`; rows open the PR, hover checks out, Create runs `gh pr create --web`. Gap: Create opens the browser, not an in-app form. |
+| B2 | PR detail | description, checks, review comments, diff | ❌ | PullRequest holds number, title, url, head, draft, author; a press opens the browser. Gap: No in-app description, checks, comments or diff. |
+| B3 | Commit status | CI result beside each commit | ❌ | No status or checks query anywhere. Gap: No CI result beside commits. |
+| B4 | Issues | list and open | ✅ | `gh issue list`; rows open the issue; disabled issues fall back. |
+| B5 | Sign-in | through `gh`; the app holds no token; a clear state when not signed in | ✅ | All through `gh` with prompts off; no token held; unavailable state shown; tested. Gap: Not-signed-in shows gh's raw line, no `gh auth login` guidance. |
+
+## C. History and graph
+
+| ID | Item | Check | Status | Evidence |
+|---|---|---|---|---|
+| C1 | Correct lane layout | merges, octopus merges, many branches; unit tested | 🟡 | graph.rs handles merges and octopus merges; 2 unit tests (straight line, one merge). Gap: No tests for octopus, many branches, crossings, the 32-lane fold; lanes past 8 not drawn. |
+| C2 | Graph quality | smooth curves, readable lane colours, merge nodes distinct, refs tied to their lane | 🟡 | Right-angle 2 pt segments plus one bar (history.rs); 8 lane colours; screenshot shows square elbows. Gap: No curves, merge nodes look like any commit, refs not tied to lanes. (Redesign run in progress.) |
+| C3 | Big histories | 100k+ commits: loads progressively, scrolls without stutter | 🟡 | HISTORY_LIMIT 2000, loaded once; rows virtualized. open-webui (8337 commits): log 0.33 s at -n 2000, 0.35–0.50 s unlimited. Gap: Nothing past 2000 commits ever loads; no progressive loading. |
+| C4 | Navigation | jump to HEAD, to a branch, to a sha; keyboard up/down through commits | ❌ | No up/down, jump-to-HEAD, branch or sha navigation; sidebar ref rows have no press. Gap: Keyboard and jump navigation missing. |
+| C5 | Filters | by branch, author, path; hide remotes | ❌ | Filter icons in the history header are no-ops; the filter only filters sidebar refs; `--remotes` always. Gap: No branch, author or path filters; can't hide remotes. |
+| C6 | Commit detail | message, author, date, parents (clickable), files, diff | 🟡 | Full message, author, date, short id, parents, files (each opens its diff), View all changes. Gap: Parents not clickable; no committer or commit date. |
+
+## D. Diff
+
+| ID | Item | Check | Status | Evidence |
+|---|---|---|---|---|
+| D1 | Unified and split | switchable, remembered | 🟡 | Unified/Split segments bound to diff_layout. Gap: Not remembered (resets every launch). |
+| D2 | Syntax highlighting and word diff | | ✅ | DiffView defaults: syntax colours by path, word-level inline diff. Gap: No control over inline mode. |
+| D3 | Whitespace and context options | ignore whitespace, context lines | ❌ | Plain `git diff -M` (-U3, never -w); no context_lines or expand_all. Gap: No whitespace or context options; separators can't show more. |
+| D4 | Images, binaries, large files | image side by side, binary notice, huge files don't freeze | 🟡 | Binary stanzas read as binary by DiffView. Gap: No image diff, no own binary notice, no size cap on huge patches. |
+| D5 | Renames and mode changes | shown as such | 🟡 | `-M` everywhere; DiffView shows old → new and modes. Gap: Commit file list shows a rename like a modify, new path only. |
+
+## E. Performance
+
+| ID | Item | Check | Status | Evidence |
+|---|---|---|---|---|
+| E1 | Startup | window with content in under 500 ms on a large repository | ⏱ | Not measured in the GUI. Startup runs `toplevel` (~21 ms git) and workspace.json I/O on the engine thread, then refresh (7 git) + hub (2 gh) for every saved tab at once. Gap: Measure first content with N tabs; load only the active tab at launch. |
+| E2 | Refresh | status + history refresh on open-webui under 200 ms; git processes per refresh counted | 🟡 | Snapshot::load on open-webui (release): 113 ms median (109–137, n=15), 7 git processes in series (cold one by one: 218 ms); graph layout 0.13 ms. Hub: 2 serial gh calls, 0.67–0.84 s each. Gap: Under 200 ms only warm; serial processes; ~1.5 s of gh on each Refresh. |
+| E3 | No work on the UI thread | every git call and parse off the engine thread | 🟡 | All git calls in store and menus run in `blocking`. Gap: On the engine thread: `toplevel` at startup, workspace.json read/write on every tab switch, the history keys closure cloning 2000 ids per snapshot. |
+| E4 | Lists virtualized | history, files, tags, pull requests, branches | 🟡 | History virtualized. Gap: Tags (83), PRs/issues (50), branches, stashes, work-tree and commit file lists use `each` in `scroll`; collapsed sections still build rows. |
+| E5 | Rows cheap | bindings and views per history row; no per-row clones of the snapshot | 🟡 | ~29 views and ~60 bindings per history row (19 for the graph); the commit memo clones a Commit per row; every visible row reruns on any snapshot change. Gap: Fewer views (one drawing per row), memo `names`/`span`, borrow instead of clone. |
+| E6 | Memory | peak and steady memory on a large repository | 🟡 | ~403 B per commit, ~0.8 MB per snapshot per tab; bench peak 22.4 MB RSS. Gap: App memory with several tabs not measured; extra list clones in sidebar/changes memos. |
+
+## F. Correctness and safety
+
+| ID | Item | Check | Status | Evidence |
+|---|---|---|---|---|
+| F1 | Never lose work | destructive actions confirm and name what is lost; nothing deletes without a way back | 🟡 | Hard reset and drop confirm with what is lost; rewrites use --autostash. Gap: Mixed/soft reset, rebase onto, move, reword, checkout don't confirm; no undo; Discard is a no-op. |
+| F2 | Operations leave the repository consistent | a failed rebase, cherry-pick or revert is aborted or clearly in progress | ✅ | Cherry-pick, revert, rebase and rewrites abort on failure and say so; tested; pull is --ff-only. Gap: A failing --abort, or an operation already in progress from outside, isn't surfaced. |
+| F3 | Concurrency is modelled | async state (refresh, run, tabs, selection) has TLA+ models that pass, with must-fail mutations | 🟡 | everystate: 5 passing configs, 6 must-fail mutations failing as expected (StoreRefresh, Cancel, Error, BusyGlyph). Gap: No models for Store::run's busy gate, tabs, or selection/detail loads. |
+| F4 | State keyed by identity | selection and open diffs follow the commit, not the row index, across refreshes | ❌ | `selected` is a row index (store.rs); a commit, fetch or pull that adds rows silently moves the selection and details to another commit. Diffs are keyed by id (fine). Gap: Key the selection by commit id. |
+| F5 | Errors are understandable | git's message shown, with what to do | 🟡 | git's stderr shown verbatim, selectable, dismissable; conflicts explained. Gap: No next step ("stash first", "set upstream", "gh auth login"). |
+| F6 | Tests | unit tests for git parsing and actions; headless UI tests for each flow | ✅ | 21 unit tests and 5 headless UI tests pass. Gap: No headless tests for fetch/pull/push, PR checkout, filter, error bar, selection across refresh. |
+| F7 | No shell injection | git and gh run with argument lists, never a shell string with user data | 🟡 | Every git/gh call uses argument lists; no `sh -c`; the two shell strings hold only app-made temp paths. Gap: User-typed branch and tag names go in unchecked: `-d` would be read as an option. Use `--` / `check-ref-format`. |
+
+## G. Design and interaction
+
+| ID | Item | Check | Status | Evidence |
+|---|---|---|---|---|
+| G1 | One design system | tokens in theme.json, controls in src/ui, no raw colors in panes | ✅ | No raw colours in src/shell or src/ui; tokens in theme.json; panes import crate::ui. Gap: Some pressable rows are hand-built views rather than one shared row control. |
+| G2 | The five principles | clean/light/open/fast, typography, motion, content not chrome, authentically digital | 🟡 | Flat, open, quiet labels, content-first (docs/screenshot.png). Gap: One weight and size throughout; little motion; the disabled commit bar is heavier than the rest. (Redesign run in progress.) |
+| G3 | Light and dark | both designed and checked | 🟡 | theme.json has light and dark; light checked once by screenshot. Gap: No committed light screenshot or contrast check. |
+| G4 | Empty, loading and error states | for every pane | 🟡 | Diff, details, GitHub: loading/failed/empty; no-repository window; error bar; Refresh spinner. Gap: History, changes and sidebar have no empty or loading state. |
+| G5 | Motion | state changes animate; reduced motion honoured | 🟡 | Busy spinner and error-bar layout animation, both honour reduced motion. Gap: Selection, diff open/close, sections, tabs all switch instantly. |
+| G6 | Keyboard first | every action by keyboard; command palette (⌘K); shortcuts listed | ❌ | 5 shortcuts: ⌘1–9, ⌘O, ⌘↩, Escape (×2). Gap: No ⌘K palette, no arrow keys in history, no shortcut list; the "⌘⌥F" hint has no binding. |
+| G7 | Accessibility | VoiceOver names and roles, focus visible, contrast | 🟡 | Icon buttons labelled; every press has a role or button; focus rings. Gap: History rows have a role but no label; no contrast check. |
+| G8 | Native macOS | menu bar with real menus, ⌘, settings, window state restored, drag and drop | ❌ | No application menu; only window dragging; only tabs are saved. Gap: No menu bar, ⌘, settings, window frame restore or drag and drop. |
+| G9 | Settings | appearance, git, GitHub, repositories | ❌ | No settings view or store. Gap: Settings missing (queued). |
+| G10 | Localization | English and Korean | ❌ | Every string is an inline English literal. Gap: No localization layer, no Korean. |
+
+## H. Product and engineering
+
+| ID | Item | Check | Status | Evidence |
+|---|---|---|---|---|
+| H1 | App bundle | `.app` with icon, name, version | ❌ | No Info.plist, icon, nsh.json or bundling. Gap: Bare binary only. |
+| H2 | Signing and notarization | | ❌ | No signing or notarization. |
+| H3 | Updates | an update channel | ❌ | No updater or feed. |
+| H4 | CI | build, test, clippy `-D warnings`, fmt, specs on every push | ❌ | No .github or other CI. Gap: Nothing runs build, test, clippy, fmt or specs on push. |
+| H5 | Warning-free | clippy pedantic at 0 | ❌ | `cargo clippy --all-targets`: 36 warnings with pedantic (16 redundant closures, 9 missing `# Errors`); 69 without the allows. Gap: Not at 0. |
+| H6 | README and docs | what it is, install, build, architecture | ❌ | No README.md at the root. Gap: What it is, install, build, architecture. |
+| H7 | License | | ❌ | Cargo.toml says MIT; no LICENSE file. Gap: Add the MIT text. |
+
+## Order of work
+
+From the audit, most harmful first. Each line runs through the `feature`
+workflow (`docs/workflow.md`) unless it says otherwise, and its items are
+re-checked here when it lands.
+
+1. **Redesign on the five principles, with the git graph** (C2, G2, G4, G5, part
+   of G7 and E5): in progress.
+2. **Safety**: selection keyed by commit id (F4); branch and tag names checked and
+   passed after `--` (F7); confirms on every history rewrite (F1); Discard with a
+   confirm (A5); Undo of the last operation from the reflog (A15). A model of
+   `Store::run` and the selection (F3).
+3. **Settings page** (G9), with the application menu and ⌘, (part of G8).
+4. **Performance** (E1–E6, C3): load only the shown tab at launch; git work and
+   workspace I/O off the engine thread; parallel or fewer git processes per
+   refresh; virtualize long lists; progressive history past 2000 commits; measure
+   startup and memory in the app.
+5. **Everyday git gaps**: file-system watching (A2); hunk and line staging (A4);
+   stash actions (A12); branch rename/delete/upstream/ahead-behind (A7); merge (A8);
+   pull modes and force-with-lease (A14); conflict resolution (A11).
+6. **Finding things**: ⌘K command palette and arrow-key history (G6, C4); search,
+   filters, file history and blame (A16, C5).
+7. **Engineering, done directly**: LICENSE (H7), README (H6), CI running build,
+   tests, fmt, clippy and the specs (H4), clippy to 0 (H5).
+8. **Later**: GitHub PR detail and CI status (B2, B3), diff options and image diff
+   (D1, D3, D4), localization with Korean (G10), app bundle, signing and updates
+   (H1–H3).
