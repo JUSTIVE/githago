@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::git::{git, git_with_input};
+use crate::git::{RefName, git, git_with_input};
+use crate::undo::Kind;
 
 /// How `git reset` moves the branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,12 +63,17 @@ impl CommitAction {
         let merge = is_merge(root, id);
         match self {
             Self::Checkout => git(root, &["checkout", "--detach", id]).map(drop),
-            Self::CheckoutBranch(name) => git(root, &["checkout", name]).map(drop),
+            // `--`: the name is a branch, never a path.
+            Self::CheckoutBranch(name) => git(root, &["checkout", name, "--"]).map(drop),
             Self::CreateWorktree => {
                 let path = worktree_path(root, id)?;
                 git(root, &["worktree", "add", "--detach", &path.to_string_lossy(), id]).map(drop)
             }
-            Self::CreateBranch(name) => git(root, &["branch", name.trim(), id]).map(drop),
+            // Checked, and after `--`: a typed name is never read as an option.
+            Self::CreateBranch(name) => {
+                let name = RefName::Branch.verify(root, name)?;
+                git(root, &["branch", "--", &name, id]).map(drop)
+            }
             Self::CherryPick => {
                 let args = if merge { vec!["cherry-pick", "-m", "1", id] } else { vec!["cherry-pick", id] };
                 git(root, &args).map(drop).map_err(|e| abort(root, "cherry-pick", e))
@@ -82,14 +88,51 @@ impl CommitAction {
             Self::Drop => rewrite(root, id, Edit::Drop),
             Self::MoveUp => rewrite(root, id, Edit::MoveUp),
             Self::MoveDown => rewrite(root, id, Edit::MoveDown),
-            Self::CreateTag(name) => git(root, &["tag", name.trim(), id]).map(drop),
-            Self::CreateAnnotatedTag { name, message } => git(root, &["tag", "-a", name.trim(), "-m", message, id]).map(drop),
+            Self::CreateTag(name) => {
+                let name = RefName::Tag.verify(root, name)?;
+                git(root, &["tag", "--", &name, id]).map(drop)
+            }
+            Self::CreateAnnotatedTag { name, message } => {
+                let name = RefName::Tag.verify(root, name)?;
+                git(root, &["tag", "-a", "-m", message, "--", &name, id]).map(drop)
+            }
             Self::SavePatch(to) => {
                 let patch = git(root, &["format-patch", "-1", "--stdout", id])?;
                 std::fs::write(to, patch).map_err(|e| format!("{}: {e}", to.display()))
             }
         }
     }
+}
+
+impl CommitAction {
+    /// How Undo moves HEAD back after this action, and what to call it
+    /// ("drop of 1a2b3c4"); `None` for one that leaves HEAD where it is.
+    pub fn undo(&self, id: &str) -> Option<(String, Kind)> {
+        let short = &id[..id.len().min(7)];
+        let (what, kind) = match self {
+            Self::Checkout => (format!("checkout of {short}"), Kind::Checkout),
+            Self::CheckoutBranch(name) => (format!("checkout of {name}"), Kind::Checkout),
+            Self::CherryPick => (format!("cherry pick of {short}"), Kind::Keep),
+            Self::RebaseOnto => (format!("rebase onto {short}"), Kind::Keep),
+            Self::Reset(ResetMode::Soft) => (format!("soft reset to {short}"), Kind::Soft),
+            Self::Reset(ResetMode::Mixed) => (format!("mixed reset to {short}"), Kind::Mixed),
+            Self::Reset(ResetMode::Hard) => (format!("hard reset to {short}"), Kind::Keep),
+            Self::Revert => (format!("revert of {short}"), Kind::Keep),
+            Self::Reword(_) => (format!("message edit of {short}"), Kind::Keep),
+            Self::Drop => (format!("drop of {short}"), Kind::Keep),
+            Self::MoveUp | Self::MoveDown => (format!("move of {short}"), Kind::Keep),
+            Self::CreateWorktree | Self::CreateBranch(_) | Self::CreateTag(_) | Self::CreateAnnotatedTag { .. } | Self::SavePatch(_) => {
+                return None;
+            }
+        };
+        Some((what, kind))
+    }
+}
+
+/// How many commits are on HEAD after `id` (`id..HEAD`): what a reset,
+/// rebase or rewrite of `id` touches.
+pub fn commits_after(root: &Path, id: &str) -> Option<usize> {
+    git(root, &["rev-list", "--count", &format!("{id}..HEAD")]).ok()?.trim().parse().ok()
 }
 
 /// Whether the commit can be rewritten in place: an ancestor of HEAD with
@@ -350,6 +393,26 @@ mod tests {
         let patch = dir.join("p.patch");
         CommitAction::SavePatch(patch.clone()).run(&dir, &one).unwrap();
         assert!(std::fs::read_to_string(&patch).unwrap().contains("Subject: [PATCH] one"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typed_names_are_checked_before_git_reads_them() {
+        let dir = repo("names");
+        let one = id_of(&dir, "one");
+        for bad in ["-d", "a..b", "with space", "", "  ", "x@{1}", "-f"] {
+            assert!(CommitAction::CreateBranch(bad.into()).run(&dir, &one).is_err(), "branch {bad:?}");
+            assert!(CommitAction::CreateTag(bad.into()).run(&dir, &one).is_err(), "tag {bad:?}");
+            assert!(
+                CommitAction::CreateAnnotatedTag { name: bad.into(), message: "m".into() }.run(&dir, &one).is_err(),
+                "annotated tag {bad:?}"
+            );
+        }
+        assert_eq!(git(&dir, &["branch", "--list"]).unwrap().trim(), "* main");
+        assert_eq!(git(&dir, &["tag", "--list"]).unwrap(), "");
+        // A message that looks like an option is still a message.
+        CommitAction::CreateAnnotatedTag { name: "v2".into(), message: "-d".into() }.run(&dir, &one).unwrap();
+        assert_eq!(git(&dir, &["tag", "-l", "-n1", "v2"]).unwrap().split_whitespace().last(), Some("-d"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

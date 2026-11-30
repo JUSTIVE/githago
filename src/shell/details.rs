@@ -67,7 +67,7 @@ fn commit_file(store: Store, commit: &Commit, file: &FileChange) -> nsh_base::Bu
     let source = DiffSource::Commit { id: commit.id.clone(), parent: commit.parents.first().cloned(), path: Some(file.path.clone()) };
     let open = source.clone();
     let (glyph, tone) = change_glyph(file.change);
-    file_row(glyph, tone, &file.path, move || store.diff.with(|d| d.as_ref() == Some(&source)), move || store.open_diff(open.clone()), None)
+    file_row(glyph, tone, &file.path, move || store.diff.with(|d| d.as_ref() == Some(&source)), move || store.open_diff(open.clone()), Vec::new())
 }
 
 /// What shows while the commit's details load: bars for the message and
@@ -193,11 +193,7 @@ fn parents(store: Store, commit: &Commit) -> impl IntoElement {
     row.children(commit.parents.iter().map(|p| {
         let short = p[..p.len().min(7)].to_owned();
         let id = p.clone();
-        button(short.clone(), Variant::Ghost, Size::Sm, move || {
-            if let Some(row) = store.row_of(&id) {
-                store.select_and_reveal(row);
-            }
-        })
+        button(short.clone(), Variant::Ghost, Size::Sm, move || store.select_and_reveal(&id))
         .accessibility_label(format!("Select parent {short}"))
         .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
     }))
@@ -205,7 +201,7 @@ fn parents(store: Store, commit: &Commit) -> impl IntoElement {
 
 pub fn details() -> impl IntoElement {
     let store = store();
-    let commit = computed(move || store.selected.get().and_then(|i| store.commit_at(i)));
+    let commit = store.selected_commit;
     let short = move || commit.with(|c| c.as_ref().map(|c| SharedString::from(c.short_id().to_owned())).unwrap_or_default());
     // Coming in from the changes: a cross-fade.
     let arrive = motion().entering(motion::fade());

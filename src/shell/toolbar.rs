@@ -10,7 +10,7 @@ use nsh_core::{
 
 use crate::git::Remote;
 use crate::store::store;
-use crate::ui::controls::{IconSize, busy_icon_button, tool_button, with_hint};
+use crate::ui::controls::{IconSize, busy_icon_button, tool_button, tool_button_bound, with_hint};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, typography::Type};
 
@@ -45,6 +45,23 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
         store.refresh_hub();
     };
     on_key("mod+r", move |_| do_refresh());
+    // ⌘Z and ⇧⌘Z are the text field's own while one is being edited.
+    let keys = KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
+    let browsing = move || store.prompt.with_untracked(Option::is_none);
+    on_key_with("mod+z", keys, move |_| {
+        if browsing() {
+            store.undo();
+        }
+    });
+    on_key_with("mod+shift+z", keys, move |_| {
+        if browsing() {
+            store.redo();
+        }
+    });
+    let undo_label = move || SharedString::from(store.undo_label().unwrap_or_else(|| "Nothing to undo".to_owned()));
+    let redo_label = move || SharedString::from(store.redo_label().unwrap_or_else(|| "Nothing to redo".to_owned()));
+    let undo = tool_button_bound(Icon::Undo, undo_label, "⌘Z", move || busy() || store.undo_label().is_none(), move || store.undo());
+    let redo = tool_button_bound(Icon::Redo, redo_label, "⇧⌘Z", move || busy() || store.redo_label().is_none(), move || store.redo());
     let remote = move || store.remote.get().map(|r| format!("· {}…", r.label()));
     view()
         .h(px(t::TOOLBAR_H))
@@ -89,7 +106,7 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
                 .items_center()
                 .justify_center()
                 .gap_4()
-                .child(group([later(Icon::Undo, "Undo"), later(Icon::Redo, "Redo")]))
+                .child(group([undo, redo]))
                 .child(group([
                     tool(Icon::Fetch, "Fetch", Box::new(move || store.sync(Remote::Fetch)), Box::new(busy)),
                     tool(Icon::Pull, "Pull", Box::new(move || store.sync(Remote::Pull)), Box::new(busy)),

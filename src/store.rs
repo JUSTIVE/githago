@@ -6,9 +6,10 @@ use nsh_base::DiffLayout;
 use nsh_core::prelude::*;
 
 use crate::actions::CommitAction;
-use crate::git::{self, Commit, CommitDetail, DiffSource, Op, Remote, Snapshot};
+use crate::git::{self, Commit, CommitDetail, DiffSource, Discard, Op, Remote, Snapshot};
 use crate::github::{self, Hub};
 use crate::graph::{self, Row};
+use crate::undo::{History, Kind, Position, Refused, Step};
 
 /// What the changes panel lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +34,11 @@ pub struct Prompt {
     pub confirm: &'static str,
     pub fields: Vec<PromptField>,
     pub on_confirm: std::rc::Rc<dyn Fn(Vec<String>)>,
+    /// A line under the title saying what confirming changes.
+    pub note: Option<String>,
+    /// Why the first field's value cannot be confirmed (shown under the
+    /// fields, the confirm disabled); `None` when it can.
+    pub check: Option<fn(&str) -> Option<String>>,
 }
 
 /// A loaded value, or why it is not there.
@@ -102,8 +108,15 @@ pub struct Store {
     pub load_error: Signal<Option<SharedString>>,
     /// Why the last operation failed.
     pub error: Signal<Option<SharedString>>,
-    /// The selected history row: `None` is the work in progress.
-    pub selected: Signal<Option<usize>>,
+    /// The selected commit's id: `None` is the work in progress. Keyed by
+    /// id, not row, so a refresh that adds or removes rows leaves it on
+    /// the same commit (or, once that commit is gone, clears it:
+    /// specs/SelectionById.tla).
+    pub selected: Signal<Option<String>>,
+    /// The selected commit's history row, following the rows.
+    pub selected_row: Memo<Option<usize>>,
+    /// The selected commit, as the history has it now.
+    pub selected_commit: Memo<Option<Commit>>,
     /// The selected commit's message and files.
     pub detail: Signal<Load<CommitDetail>>,
     /// What the diff viewer shows; `None` shows the history.
@@ -128,9 +141,12 @@ pub struct Store {
     pub hub: Signal<Load<Hub>>,
     /// The open text dialog.
     pub prompt: Signal<Option<Prompt>>,
-    /// The history row to scroll into view, asked for by a press outside
-    /// the history (a ref in the sidebar, a parent in the details).
-    pub reveal: Signal<Option<usize>>,
+    /// The commit whose row to scroll into view, asked for by a press
+    /// outside the history (a ref in the sidebar, a parent in the details)
+    /// or the arrow keys.
+    pub reveal: Signal<Option<String>>,
+    /// What Undo and Redo can move HEAD back and forth over.
+    pub history: Signal<History>,
     /// The first read's rows come in as a wave; set when it lands.
     pub wave: Stored<bool>,
     /// The commit the user's Commit made, so its row can land.
@@ -151,6 +167,15 @@ impl Store {
             snapshot.with(|s| graph::layout(s.commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice()))))
         });
         let lanes = computed(move || rows.with(|r| graph::width(r)).clamp(1, graph::MAX_LANES));
+        let selected: Signal<Option<String>> = signal(None);
+        let selected_row = computed(move || {
+            let id = selected.get()?;
+            snapshot.with(|s| s.commits.iter().position(|c| c.id == id))
+        });
+        let selected_commit = computed(move || {
+            let at = selected_row.get()?;
+            snapshot.with(|s| s.commits.get(at).cloned())
+        });
         let this = Self {
             dir: stored(dir),
             snapshot,
@@ -160,7 +185,9 @@ impl Store {
             loaded: signal(false),
             error: signal(None),
             load_error: signal(None),
-            selected: signal(None),
+            selected,
+            selected_row,
+            selected_commit,
             detail: signal(Load::Loading),
             diff: signal(None),
             diff_opens: signal(0),
@@ -175,7 +202,8 @@ impl Store {
             remote: signal(None),
             hub: signal(Load::Loading),
             prompt: signal_with(None, SignalEquals::Never),
-            reveal: signal(None),
+            reveal: signal_with(None, SignalEquals::Never),
+            history: signal(History::default()),
             wave: stored(false),
             landing: stored(None),
             amend_loaded: stored(false),
@@ -196,7 +224,7 @@ impl Store {
     fn follow_selection(&self) {
         let this = *self;
         effect(move || {
-            let Some(commit) = this.selected.get().and_then(|i| this.commit_at(i)) else { return };
+            let Some(commit) = this.selected_commit.get() else { return };
             this.detail.set(Load::Loading);
             let root = this.root();
             spawn(async move {
@@ -250,6 +278,14 @@ impl Store {
                 if apply {
                     match result {
                         Ok(Ok(snapshot)) => {
+                            // The selection stays on its commit; one the
+                            // history no longer has is let go.
+                            let gone = this.selected.with_untracked(|id| {
+                                id.as_ref().is_some_and(|id| !snapshot.commits.iter().any(|c| &c.id == id))
+                            });
+                            if gone {
+                                this.selected.set(None);
+                            }
                             this.snapshot.set(snapshot);
                             this.load_error.set(None);
                             if !this.loaded.get_untracked() {
@@ -298,6 +334,45 @@ impl Store {
         work: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
         done: impl FnOnce() + 'static,
     ) {
+        self.run_recorded(None, work, done);
+    }
+
+    /// [`Store::run`] of an operation that may move HEAD: with `undo`
+    /// (what to call it, and how to move back), HEAD is read on the same
+    /// thread right before and after `work`, and if it moved the step goes
+    /// on the undo list as the busy gate opens (specs/UndoRun.tla, `Run`,
+    /// `Finish`). The gate keeps the two reads around this operation alone.
+    fn run_recorded(
+        &self,
+        undo: Option<(String, Kind)>,
+        work: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        done: impl FnOnce() + 'static,
+    ) {
+        self.run_then(
+            move |root| {
+                let Some((what, kind)) = undo else { return work(root).map(|()| None) };
+                let before = Position::read(root);
+                work(root)?;
+                let after = Position::read(root);
+                Ok(Step::of(what, kind, before, after))
+            },
+            move |this, step| {
+                if let Some(step) = step {
+                    this.history.update(|h| h.record(step));
+                }
+                done();
+            },
+        );
+    }
+
+    /// The gate itself: `work`'s value goes to `done` on success, with the
+    /// busy flag cleared in the same batch (specs/UndoRun.tla, `Start`,
+    /// `Finish`).
+    fn run_then<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(Store, T) + 'static,
+    ) {
         if self.busy.get_untracked() {
             return;
         }
@@ -311,15 +386,74 @@ impl Store {
                 this.busy.set(false);
                 this.remote.set(None);
                 match result {
-                    Ok(()) => {
+                    Ok(value) => {
                         this.error.set(None);
-                        done();
+                        done(this, value);
                     }
                     Err(e) => this.error.set(Some(e.into())),
                 }
             });
             this.refresh();
         }));
+    }
+
+    /// Undoes the last step (toolbar Undo, ⌘Z): moves HEAD back to where
+    /// it was before it (specs/UndoRun.tla, `Undo`). A step whose HEAD has
+    /// moved since is forgotten; one git refuses (changes in the way)
+    /// stays, with git's reason in the error bar.
+    pub fn undo(&self) {
+        let Some(step) = self.history.with_untracked(|h| h.undo.last().cloned()) else { return };
+        self.travel(step, true);
+    }
+
+    /// Redoes the last undone step (Redo, ⇧⌘Z).
+    pub fn redo(&self) {
+        let Some(step) = self.history.with_untracked(|h| h.redo.last().cloned()) else { return };
+        self.travel(step, false);
+    }
+
+    fn travel(&self, step: Step, back: bool) {
+        let go = step.clone();
+        self.run_then(
+            move |root| Ok(if back { go.undo(root) } else { go.redo(root) }),
+            move |this, outcome: Result<(), Refused>| match outcome {
+                Ok(()) => this.history.update(|h| if back { h.undone(&step) } else { h.redone(&step) }),
+                Err(refused) => {
+                    if matches!(refused, Refused::Moved(_)) {
+                        this.history.update(|h| h.forget(&step));
+                    }
+                    this.error.set(Some(refused.message().to_owned().into()));
+                }
+            },
+        );
+    }
+
+    /// What Undo would undo ("Undo commit “Fix it”"), or `None`.
+    pub fn undo_label(&self) -> Option<String> {
+        self.history.with(|h| h.undo.last().map(Step::undo_label))
+    }
+
+    pub fn redo_label(&self) -> Option<String> {
+        self.history.with(|h| h.redo.last().map(Step::redo_label))
+    }
+
+    /// Throws away the work tree's changes `discard` names, keeping a
+    /// copy on the stash list first.
+    /// A diff of a discarded file closes: there is nothing left to show.
+    pub fn discard(&self, discard: Discard) {
+        let this = *self;
+        let paths: Vec<String> = discard.files.iter().map(|(p, _)| p.clone()).collect();
+        let all = discard.all;
+        self.run(move |root| discard.run(root), move || {
+            let shown = this.diff.with_untracked(|d| match d {
+                Some(DiffSource::Unstaged(p) | DiffSource::Untracked(p)) => all || paths.contains(p),
+                Some(DiffSource::Staged(_)) => all,
+                _ => false,
+            });
+            if shown {
+                this.close_diff();
+            }
+        });
     }
 
     pub fn stage(&self, paths: Vec<String>) {
@@ -351,7 +485,10 @@ impl Store {
         // lands, not one a fetch or another tool put on top.
         let made = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
         let wrote = made.clone();
-        self.run(
+        let summary = self.summary.with_untracked(|s| s.trim().to_owned());
+        let what = if self.amend.get_untracked() { format!("amend of “{summary}”") } else { format!("commit “{summary}”") };
+        self.run_recorded(
+            Some((what, Kind::Soft)),
             move |root| {
                 op.run(root)?;
                 let head = git::git(root, &["rev-parse", "HEAD"])?;
@@ -374,27 +511,16 @@ impl Store {
         }
         let this = *self;
         self.remote.set(Some(remote));
-        self.run(move |root| remote.run(root), move || this.refresh_hub());
+        let undo = (remote == Remote::Pull).then(|| ("pull".to_owned(), Kind::Keep));
+        self.run_recorded(undo, move |root| remote.run(root), move || this.refresh_hub());
     }
 
-    /// Runs `action` on commit `id`. One that rewrites history clears the
-    /// selection, whose row may now be another commit.
+    /// Runs `action` on commit `id`; one that moves HEAD can be undone.
+    /// The selection is by id, so a rewrite that replaces the selected
+    /// commit lets it go when the history is read again.
     pub fn act(&self, id: String, action: CommitAction) {
-        let this = *self;
-        let rewrites = matches!(
-            action,
-            CommitAction::Reword(_)
-                | CommitAction::Drop
-                | CommitAction::MoveUp
-                | CommitAction::MoveDown
-                | CommitAction::Reset(_)
-                | CommitAction::RebaseOnto
-        );
-        self.run(move |root| action.run(root, &id), move || {
-            if rewrites {
-                this.select(None);
-            }
-        });
+        let undo = action.undo(&id);
+        self.run_recorded(undo, move |root| action.run(root, &id), || {});
     }
 
     pub fn ask(&self, prompt: Prompt) {
@@ -414,7 +540,8 @@ impl Store {
     }
 
     pub fn checkout_pull_request(&self, number: u64) {
-        self.run(move |root| github::checkout_pull_request(root, number), || {});
+        let undo = Some((format!("checkout of pull request #{number}"), Kind::Checkout));
+        self.run_recorded(undo, move |root| github::checkout_pull_request(root, number), || {});
     }
 
     /// Turns amending on or off. On, an empty composer takes the last
@@ -449,12 +576,18 @@ impl Store {
         });
     }
 
-    /// Selects a history row (`None`: the work in progress), closing a diff.
-    pub fn select(&self, row: Option<usize>) {
+    /// Selects commit `id` (`None`: the work in progress), closing a diff.
+    pub fn select(&self, id: Option<String>) {
         batch(|| {
-            self.selected.set(row);
+            self.selected.set(id);
             self.diff.set(None);
         });
+    }
+
+    /// Selects the commit at history row `row`.
+    pub fn select_row(&self, row: Option<usize>) {
+        let id = row.and_then(|i| self.snapshot.with_untracked(|s| s.commits.get(i).map(|c| c.id.clone())));
+        self.select(id);
     }
 
     /// Whether `id`, now the newest commit, is the one the user's Commit
@@ -467,18 +600,29 @@ impl Store {
         landed
     }
 
-    /// Selects history row `row` and scrolls it into view: a press from
-    /// outside the history (a ref, a parent).
-    pub fn select_and_reveal(&self, row: usize) {
+    /// Selects commit `id` (a full or abbreviated sha) and scrolls its row
+    /// into view: a press from outside the history (a ref, a parent). A
+    /// commit the history does not show is not selected.
+    pub fn select_and_reveal(&self, id: &str) {
+        let Some(id) = self.snapshot.with_untracked(|s| s.commits.iter().find(|c| c.id.starts_with(id)).map(|c| c.id.clone()))
+        else {
+            return;
+        };
         batch(|| {
-            self.select(Some(row));
-            self.reveal.set(Some(row));
+            self.select(Some(id.clone()));
+            self.reveal.set(Some(id));
         });
     }
 
-    /// The history row of commit `id` (a full or abbreviated sha).
+    /// The history row of commit `id` (a full or abbreviated sha), now.
     pub fn row_of(&self, id: &str) -> Option<usize> {
-        self.snapshot.with(|s| s.commits.iter().position(|c| c.id.starts_with(id)))
+        self.snapshot.with_untracked(|s| s.commits.iter().position(|c| c.id.starts_with(id)))
+    }
+
+    fn reveal_row(&self, row: usize) {
+        if let Some(id) = self.snapshot.with_untracked(|s| s.commits.get(row).map(|c| c.id.clone())) {
+            self.select_and_reveal(&id);
+        }
     }
 
     /// Moves the history's selection by `by` rows (↑ ↓), from the work in
@@ -489,13 +633,13 @@ impl Store {
             return;
         }
         let wip = self.change_count_untracked() > 0;
-        let at = self.selected.get_untracked().map_or(-1, |i| i as isize);
+        let at = self.selected_row.get_untracked().map_or(-1, |i| i as isize);
         let low = if wip { -1 } else { 0 };
         let next = (at + by).clamp(low, count as isize - 1);
         if next < 0 {
             self.select(None);
         } else {
-            self.select_and_reveal(next as usize);
+            self.reveal_row(next as usize);
         }
     }
 
@@ -503,7 +647,7 @@ impl Store {
     pub fn select_end(&self, last: bool) {
         let count = self.snapshot.with_untracked(|s| s.commits.len());
         if count > 0 {
-            self.select_and_reveal(if last { count - 1 } else { 0 });
+            self.reveal_row(if last { count - 1 } else { 0 });
         }
     }
 

@@ -9,15 +9,14 @@ use nsh_core::{element::desktop::title_bar, prelude::*};
 use crate::ui::controls::{focus_ring, icon_button, monogram};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
+use crate::store::Store;
 use crate::workspace::{Repo, Workspace, workspace};
 
 /// A tab's height, and the gap between tabs.
 const TAB_H: f32 = 44.0;
 const TAB_GAP: f32 = 2.0;
 
-fn tab(ws: Workspace, repo: Repo) -> impl IntoElement {
-    let store = repo.store;
-    let id = repo.id;
+fn tab(ws: Workspace, id: u64, store: Store) -> impl IntoElement {
     let name = store.dir.with(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let active = move || ws.active.get() == Some(id);
     let changed = move || store.change_count() > 0;
@@ -140,7 +139,10 @@ pub fn rail() -> impl IntoElement {
                     .relative()
                     .gap(px(TAB_GAP))
                     .child(selection(ws))
-                    .child(each(ws.repos, |r: &Repo| r.id, move |r, _| tab(ws, r.get_untracked()))),
+                    .child(each(ws.repos, |r: &Repo| r.id, move |r, _| {
+                        let repo = r.get_untracked();
+                        tab(ws, repo.id, repo.store)
+                    })),
             ),
         )
         .child(

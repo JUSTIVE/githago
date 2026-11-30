@@ -3,10 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Root, Size};
-use nsh_testing::Headless;
+use nsh_testing::{DialogAnswer, Headless};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
@@ -60,6 +61,16 @@ fn context_menu_actions() -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
     app.wait_for_within("Commit three", WAIT)?;
+    // Every rewrite confirms first: the alerts are answered with their
+    // action, and kept to check what they named.
+    let alerts = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let seen = alerts.clone();
+    app.on_dialog(move |d| {
+        seen.lock().unwrap().push((d.title.clone().unwrap_or_default(), d.message.clone().unwrap_or_default()));
+        let ok = d.buttons.iter().find(|b| b.text != "Cancel").map(|b| b.text.clone()).unwrap_or_default();
+        DialogAnswer::Press(ok)
+    });
+    let last_alert = move || alerts.lock().unwrap().last().cloned().unwrap_or_default();
     let head = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
 
     // The newest commit: everything but moving it up.
@@ -87,6 +98,8 @@ fn context_menu_actions() -> Result<(), String> {
     open_menu(&mut app, "text:Commit two >> nth=0")?;
     app.choose_menu_item("Edit commit message…")?;
     app.wait_for_within("Save", WAIT)?;
+    // The dialog is the confirm, and says what saving rewrites.
+    assert!(app.screen().shows("Saving rewrites this commit: it and the 1 commit after it get new ids."));
     assert_eq!(app.screen().input_text("id:prompt-field-0")?.as_deref(), Some("Commit two"));
     app.clear("id:prompt-field-0")?;
     app.type_text("id:prompt-field-0", "Commit TWO")?;
@@ -98,6 +111,9 @@ fn context_menu_actions() -> Result<(), String> {
     open_menu(&mut app, "text:Commit TWO >> nth=0")?;
     app.choose_menu_item("Move commit down")?;
     app.wait_until("the move", WAIT, |_| subjects(&dir) == ["Commit three", "Commit one", "Commit TWO"])?;
+    let (title, message) = last_alert();
+    assert!(title.starts_with("Move commit ") && title.ends_with(" down?"), "{title}");
+    assert!(message.contains("both and the 1 commit after it get new ids"), "{message}");
     // The history shows the new order before the next right click.
     app.wait_until("the history to follow", WAIT, |screen| {
         let texts = screen.texts();
@@ -107,7 +123,33 @@ fn context_menu_actions() -> Result<(), String> {
     open_menu(&mut app, "text:Commit TWO >> nth=0")?;
     app.choose_menu_item("Reset main to this commit > Soft – keep all changes")?;
     app.wait_until("the reset", WAIT, |_| subjects(&dir) == ["Commit TWO"])?;
+    // The selection stays on the commit (it is still there), so its
+    // details stay; back to the work in progress.
+    app.wait_for_within("label:Back to work in progress", WAIT)?;
+    app.press("label:Back to work in progress")?;
     app.wait_for_within("label:Staged files (2)", WAIT)?;
+    let (title, message) = last_alert();
+    assert!(title.starts_with("Reset main to ") && title.ends_with(", keeping all changes?"), "{title}");
+    assert!(message.starts_with("The 2 commits after it leave main; their changes stay staged."), "{message}");
+
+    // Undo puts the commits back, its tooltip saying what it undoes.
+    app.wait_for_within(r"label:/^Undo soft reset to [0-9a-f]{7}$/", WAIT)?;
+    app.press(r"label:/^Undo soft reset to [0-9a-f]{7}$/")?;
+    app.wait_until("the undo", WAIT, |_| subjects(&dir) == ["Commit three", "Commit one", "Commit TWO"])?;
+    app.wait_for_within("Working tree clean", WAIT)?;
+    app.wait_for_within(r"label:/^Redo soft reset to [0-9a-f]{7}$/", WAIT)?;
+
+    // A checkout with changes in the tree says what happens to them.
+    std::fs::write(dir.join("wip.txt"), "wip").unwrap();
+    app.press("label:Refresh")?;
+    app.wait_for_within("label:Unstaged files (1)", WAIT)?;
+    open_menu(&mut app, "text:Commit one >> nth=0")?;
+    app.choose_menu_item("Checkout this commit")?;
+    app.wait_until("the checkout", WAIT, |_| git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).trim() == "HEAD")?;
+    let (title, message) = last_alert();
+    assert!(title.starts_with("Check out ") && title.ends_with(" with uncommitted changes?"), "{title}");
+    assert!(message.contains("git refuses the checkout"), "{message}");
+    assert!(dir.join("wip.txt").exists(), "the change came along");
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

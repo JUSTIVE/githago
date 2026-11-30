@@ -37,6 +37,16 @@ everystate -config PromptInertLate.cfg PromptInert.tla                      # th
 everystate -config PromptInertMine.cfg PromptInert.tla                      # the code (inert = not mine), effects late: passes
 everystate -config PromptInertNever.cfg PromptInert.tla                     # mutation (never inert, the code before): must exit 12
 everystate -config CommitLandingAsWritten.cfg CommitLanding.tla             # the code before: must exit 12
+everystate UndoRun.tla                                                      # the code (busy gate + undo record)
+everystate -config UndoRunUngated.cfg UndoRun.tla                           # mutation (no busy check): must exit 12
+everystate -config UndoRunUnchecked.cfg UndoRun.tla                         # mutation (undo without the HEAD check): must exit 12
+everystate SelectionById.tla                                                # the code (selection keyed by commit id)
+everystate -config SelectionByIdIndex.cfg SelectionById.tla                 # the code before (a row index): must exit 12
+everystate -config SelectionByIdNoClear.cfg SelectionById.tla               # mutation (a gone commit stays selected): must exit 12
+everystate -config UndoGo.cfg UndoGo.tla                                    # the code (Step::go: check, then move): exits 12 (open finding)
+everystate -config UndoGoAtomic.cfg UndoGo.tla                              # a suggested fix (compare-and-swap move): passes
+everystate SelectionDetail.tla                                              # the code (follow_selection cancels the older load)
+everystate -config SelectionDetailNoCancel.cfg SelectionDetail.tla          # mutation (no cancel on rerun): must exit 12
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -59,8 +69,27 @@ mean something.
 | `DiffReopen` | `DiffMotion::close` / `enter` / `finish`, `diff_pane`'s effect on `diff_opens`, `Store::open_diff` / `close_diff` / `select`, repository()'s `cleanup`, Escape and the Back button's owners (`src/shell/diff.rs`, `src/shell/mod.rs`, `src/store.rs`) | once no exit plays, the middle pane shows the diff the user last asked for, an open diff's pane can be seen, and Escape / Back on an open diff is not ignored | 2026-12-01, review of the diff fix: `DiffReopen.cfg` (the code) passes (775 states) with 2 sources, `MaxOpens = 4`, 3 close tasks; 9482 states at 3 / 6 / 4; mutations exit 12: `DiffReopenNoReplay.cfg` (entrance only on mount) on `VisibleWhenOpen`, `DiffReopenNoBumpSame.cfg` (no count for the diff already open) on `ShowsAsked`, `DiffReopenNoFinish.cfg` (no cleanup on a tab switch) on `ShowsAsked`. Assumes effects run before the next input event (a task may resume first); untimed |
 | `CommitLanding` | `Store::commit`'s `newest`, `Store.landing`, `Store::landed`, `commit_row`'s effect (`src/shell/history.rs`), `Store::refresh` | the drop-in plays only for a commit the user's Commit made | 2026-12-01, rigor review of the redesign: `CommitLandingAsWritten.cfg` (`Exact = FALSE`, the code) exits 12 on `LandsOwn`; `CommitLanding.cfg` (`Exact = TRUE`, `landing` holds the id the op made: a suggested fix) passes (342658 states) at `MaxCommits = 3`, `MaxLoads = 4`; rerun in the review of the dialog and diff fixes: `Store::landed` unchanged (`before != id`), same results, **fixed after the run**: `Store::commit` now reads `HEAD` after the commit and `landing` holds that id; `landed` compares equal, so `CommitLanding.cfg` (`Exact = TRUE`) is the code and `CommitLandingAsWritten.cfg` the code before |
 | `PromptInert` | the card's `leaving` (`accessibility_elements_hidden`, `pointer_events`, the fields' blur), its `confirm` and Cancel, `PromptMotion::close`, `prompt_layer`'s effect, `Store::ask` / `close_prompt` / `step_back` (`src/shell/prompt.rs`, `src/store.rs`, `src/shell/mod.rs`) | a dialog the user confirmed or cancelled can no longer be reached (screen reader, pointer, keyboard) while its exit plays; a press on a card acts for that card's dialog only; one opening acts at most once | 2026-12-01, review of the inert-card round (uncommitted on `c876815`): `PromptInert.cfg` (`Inert = "storeNone"`, the code; `Sync = TRUE`, an effect runs in the turn of its write, as nsh-core 0.6.1 does outside a `batch`) passes (279 states) at `MaxAsks = 3`, `MaxTasks = 4`; `PromptInertLate.cfg` (the code, `Sync = FALSE`) exits 12 on `LeavingInert`; `PromptInertMine.cfg` (`Inert = "notMine"`, a hardening) passes with effects late (524 states); `PromptInertNever.cfg` (the card never inert, the code before) exits 12 on `LeavingInert`. `PromptDismiss` rerun: same results (its actions still match). **Hardened after the run**: the card's `leaving` is now "the store's dialog is not mine" (`Rc::ptr_eq` on `on_confirm`), and Confirm and Cancel act only while it is mine, so `PromptInertMine.cfg` is the code |
+| `UndoRun` | `Store::run_then` (the busy gate), `Store::run_recorded`, `Store::undo` / `redo` / `travel` (`src/store.rs`); `Position::read`, `Step::of` / `undo` / `redo` / `go`, `History::record` / `undone` / `redone` / `forget` (`src/undo.rs`) | a step recorded for an operation names exactly the move it made (unless HEAD was moved from outside during its blocking work); Undo and Redo move HEAD only from where the step left it; `busy` holds exactly while a task runs, one at a time | 2026-12-01, the safety batch (uncommitted on `d766067`): `UndoRun.cfg` (the code) passes (6350 states) at `MaxMoves = 4`, `MaxStarts = 5`; `UndoRunUngated.cfg` (run without the busy check) exits 12 on `OwnMove` (two operations' reads interleave: a step spans both moves); `UndoRunUnchecked.cfg` (`Step::go` without the HEAD check) exits 12 on `NoBlindMove` (an outside commit, then Undo resets over it). Git refusing (`Refused::Blocked`) is a nondeterministic choice; the outside may move HEAD at any step |
+| `SelectionById` | `Store.selected` / `selected_row` / `selected_commit`, `Store::refresh`'s apply (the clear of a gone commit), `select` / `select_row` / `select_and_reveal` / `step_selection` (`src/store.rs`), the history rows, the details, a tab switch (`src/shell/mod.rs`, `src/workspace.rs`) | the details show the commit the user picked while the history has it, and nothing else; a selection always has a commit to show | 2026-12-01, the safety batch (uncommitted on `d766067`): `SelectionById.cfg` (the code) passes (27432 states) with 2 tabs, `MaxIds = 5`, `MaxLen = 3`; `SelectionByIdIndex.cfg` (`ByIndex = TRUE`, the code before) exits 12 on `SameCommit` (a commit on top, a refresh: the details move to another commit); `SelectionByIdNoClear.cfg` (`Clear = FALSE`) exits 12 on `NoBlankDetails`. Loads are applied atomically here (`StoreRefresh` covers their order); `StoreRefresh`'s apply now also clears the selection, which that model leaves out |
+| `UndoGo` | `Step::go` (`src/undo.rs`): `Position::read`, then the `git reset` / `git checkout`; `Store::travel` (`src/store.rs`) | Undo and Redo move HEAD only from where the step left it | 2026-12-01, rigor review of the safety batch (uncommitted on `d766067`): `UndoGo.cfg` (`Atomic = FALSE`, the code) exits 12 on `NoBlindMove` at `MaxMoves = 3`, `MaxTravels = 2` (trace: Undo's check reads HEAD at the step's `after`, a terminal commits, the reset moves HEAD back over that commit); `UndoGoAtomic.cfg` (`Atomic = TRUE`, a compare-and-swap move: a suggested fix) passes (21 states). `UndoRun` models `Step::go` as one action, so its `NoBlindMove` holds only under that assumption |
+| `SelectionDetail` | `Store::follow_selection` (the effect on `selected_commit`, its load task and the task's cancellation), `select`, `Store::refresh`'s apply (the clear of a gone selection, a ref put on the selected commit) (`src/store.rs`), the details (`src/shell/details.rs`) | while a commit is selected the details show it or a loading state, never another commit's; once no load is in flight they show the selected one's | 2026-12-01, rigor review of the safety batch: `SelectionDetail.cfg` (`Cancel = TRUE`, the code) passes with 3 commits, `MaxSteps = 5` (3760 states; 12008 at 7); `SelectionDetailNoCancel.cfg` (the load task not cancelled when the effect reruns) exits 12 on `DetailsMatch` (select a, select b, a's load lands). Assumes nsh-core 0.6.1 runs the effect as the batch ends (before any task resumes) and that its cleanups cancel the task; load errors are left out |
+
+All the configurations above were rerun in the rigor review of the safety
+batch (uncommitted on `d766067`), with the results each row gives. The
+existing models' actions still match the code: `run` delegates to
+`run_then`, whose gate is unchanged; `StoreRefresh`'s apply now also lets go
+of a gone selection (`SelectionById`, `SelectionDetail`), which it leaves out.
 
 ## Open findings
+
+- **UndoGo: Undo's HEAD check and its move are two git processes**
+  (minor; found in the rigor review of the safety batch). `Step::go` runs
+  `Position::read`, then `git reset --keep|--soft|--mixed <to>` or `git
+  checkout`. A commit made outside githago between them is reset over
+  (it stays in the reflog; `--keep` still refuses to touch changed
+  files) (`UndoGo.cfg`, exit 12 on `NoBlindMove`). Fix: move the ref with
+  a compare-and-swap, `git update-ref -m "githago undo" HEAD <to> <from>`,
+  then bring the index and work tree along (`UndoGoAtomic.cfg` passes).
 
 - **PromptInert: the leaving card is inert only while the store has no
   dialog** (minor; found in the review of the inert-card round). The card's
@@ -76,12 +105,6 @@ mean something.
   id on `Prompt`) for `leaving` and in `confirm` (`PromptInertMine.cfg`
   passes with effects late).
 
-- **Revealing the same row twice does nothing** (minor). `Store.reveal`
-  is a `signal` (equal writes notify no one) and is never cleared, so a
-  second press on the same ref in the sidebar (or the same parent in the
-  details) after scrolling away does not scroll the history back. Fix:
-  `signal_with(None, SignalEquals::Never)`, or clear it after the scroll.
-
 - **CommitLanding: the drop-in can play for a commit the user did not
   make** (minor; found in the review of the redesign). `landing` holds the
   newest commit *before* the Commit and plays for any other id at row 0.
@@ -93,6 +116,26 @@ mean something.
   or clear `landing` when the load after the Commit is applied.
 
 ## Resolved findings
+
+- **Discard: a file name was read as a pathspec, so more files were
+  thrown away than the confirm named** (major; found in the rigor review
+  of the safety batch, fixed after it). `git.rs` now passes the global
+  `--literal-pathspecs` before the subcommand on `Discard::run`'s restore
+  and clean, `snapshot`'s `add --all --force`, `Op::Stage`, both forms of
+  `Op::Unstage`, and `DiffSource::load`'s per-file diffs; a literal `.`
+  still means the whole tree. Checked in the follow-up review:
+  `git::tests::file_names_are_literal` passes, and in a scratch repository
+  `git clean -n -- '*.txt'` lists `*.txt` and `a.txt` while `git
+  --literal-pathspecs clean -n -- '*.txt'` lists only `*.txt`. Not
+  ordering-sensitive, so no model; all configurations above rerun with the
+  same results.
+
+- **Revealing the same row twice did nothing** (minor; fixed in the
+  safety batch). `Store.reveal` was a `signal` (equal writes notify no
+  one), so a second press on the same ref after scrolling away did not
+  scroll the history back. It now holds the commit's id (the selection is
+  keyed by id, `SelectionById`) and is `signal_with(None,
+  SignalEquals::Never)`.
 
 - **The menu test failed most runs: the leaving dialog's field satisfied
   its wait** (found in the review of the dialog fix; fixed in the next

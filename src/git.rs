@@ -222,11 +222,11 @@ impl Op {
     pub fn run(&self, root: &Path) -> Result<(), String> {
         match self {
             Op::Stage(paths) if paths.is_empty() => git(root, &["add", "--all"]).map(drop),
-            Op::Stage(paths) => git(root, &with_paths(&["add", "--all", "--"], paths)).map(drop),
+            Op::Stage(paths) => git(root, &with_paths(&[LITERAL, "add", "--all", "--"], paths)).map(drop),
             Op::Unstage(paths) => {
                 // An unborn branch has no HEAD to restore the index from.
                 let born = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
-                let args: &[&str] = if born { &["restore", "--staged", "--"] } else { &["rm", "--cached", "-r", "--quiet", "--"] };
+                let args: &[&str] = if born { &[LITERAL, "restore", "--staged", "--"] } else { &[LITERAL, "rm", "--cached", "-r", "--quiet", "--"] };
                 let all = [String::from(".")];
                 git(root, &with_paths(args, if paths.is_empty() { &all } else { paths })).map(drop)
             }
@@ -242,6 +242,177 @@ impl Op {
             }
         }
     }
+}
+
+/// A name the user types for a new ref.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefName {
+    Branch,
+    Tag,
+}
+
+impl RefName {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Branch => "branch",
+            Self::Tag => "tag",
+        }
+    }
+
+    /// Why `name` (trimmed) cannot be this kind of ref, by
+    /// `git check-ref-format`'s rules (and no leading `-`, which git would
+    /// read as an option): the dialog's inline error. `Ok` holds the
+    /// trimmed name.
+    ///
+    /// # Errors
+    ///
+    /// The reason, as a sentence, when git would refuse the name.
+    pub fn check(self, name: &str) -> Result<String, String> {
+        let name = name.trim();
+        let noun = self.noun();
+        let bad = |why: &str| Err(format!("A {noun} name {why}."));
+        if name.is_empty() {
+            return bad("can't be empty");
+        }
+        if name.starts_with('-') {
+            return bad("can't start with “-”");
+        }
+        if name == "@" || (self == Self::Branch && name == "HEAD") {
+            return Err(format!("“{name}” can't be a {noun} name."));
+        }
+        if let Some(c) = name.chars().find(|c| c.is_whitespace() || c.is_control()) {
+            return bad(if c == ' ' { "can't contain spaces" } else { "can't contain spaces or control characters" });
+        }
+        if let Some(c) = name.chars().find(|c| matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')) {
+            return Err(format!("A {noun} name can't contain “{c}”."));
+        }
+        if name.contains("..") {
+            return bad("can't contain “..”");
+        }
+        if name.contains("@{") {
+            return bad("can't contain “@{”");
+        }
+        if name.starts_with('/') || name.ends_with('/') || name.contains("//") {
+            return bad("can't start or end with “/” or have “//”");
+        }
+        if name.ends_with('.') {
+            return bad("can't end with “.”");
+        }
+        if name.split('/').any(|part| part.starts_with('.') || part.strip_suffix(".lock").is_some()) {
+            return bad("can't have a part that starts with “.” or ends with “.lock”");
+        }
+        Ok(name.to_owned())
+    }
+
+    /// [`RefName::check`], then git's own `check-ref-format` on it: what
+    /// the actions run before they create the ref.
+    ///
+    /// # Errors
+    ///
+    /// Why the name was refused.
+    pub fn verify(self, root: &Path, name: &str) -> Result<String, String> {
+        let name = self.check(name)?;
+        let ok = match self {
+            Self::Branch => git(root, &["check-ref-format", "--branch", &name]).is_ok(),
+            Self::Tag => git(root, &["check-ref-format", &format!("refs/tags/{name}")]).is_ok(),
+        };
+        if ok { Ok(name) } else { Err(format!("“{name}” is not a valid {} name.", self.noun())) }
+    }
+}
+
+/// What a Discard throws away: the work tree's changes to `paths` (the
+/// index is kept), or with `all` every change, staged ones too. Either way
+/// a copy goes on the stash list first ([`snapshot`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Discard {
+    /// Unstaged files: (path, untracked).
+    pub files: Vec<(String, bool)>,
+    pub all: bool,
+}
+
+impl Discard {
+    /// The stash message that names it.
+    pub fn message(&self) -> String {
+        if self.all {
+            return "githago discard: all changes".to_owned();
+        }
+        let names: Vec<&str> = self.files.iter().map(|(p, _)| p.as_str()).collect();
+        format!("githago discard: {}", names.join(", "))
+    }
+
+    /// Keeps the copy, then throws the changes away.
+    ///
+    /// # Errors
+    ///
+    /// Git's message; with no commit yet, or when the copy cannot be made,
+    /// nothing is thrown away.
+    pub fn run(&self, root: &Path) -> Result<(), String> {
+        if git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+            return Err("There is no commit yet to keep a copy of the changes against: commit first, then discard.".to_owned());
+        }
+        let paths: Vec<String> = self.files.iter().map(|(p, _)| p.clone()).collect();
+        snapshot(root, if self.all { None } else { Some(&paths) }, &self.message())?;
+        let untracked: Vec<String> = if self.all {
+            let (_, unstaged) = parse_status(&git(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"])?);
+            unstaged.into_iter().filter(|f| f.change == Change::Untracked).map(|f| f.path).collect()
+        } else {
+            self.files.iter().filter(|(_, u)| *u).map(|(p, _)| p.clone()).collect()
+        };
+        let tracked: Vec<String> = self.files.iter().filter(|(_, u)| !*u).map(|(p, _)| p.clone()).collect();
+        if self.all {
+            git(root, &["reset", "--hard", "--quiet"])?;
+        } else if !tracked.is_empty() {
+            git(root, &with_paths(&[LITERAL, "restore", "--worktree", "--"], &tracked))?;
+        }
+        if !untracked.is_empty() {
+            git(root, &with_paths(&[LITERAL, "clean", "--force", "--quiet", "--"], &untracked))?;
+        }
+        Ok(())
+    }
+}
+
+/// Puts the work tree's state of `paths` (every change, untracked files
+/// included, with `None`) on the stash list as `message`, touching neither
+/// the index nor the work tree: a stash whose base is HEAD, whose index
+/// commit is the index, and whose tree is the index with those paths as
+/// they are on disk. `git stash apply` brings them back.
+///
+/// # Errors
+///
+/// Git's message, when a step fails (no stash is stored then).
+pub fn snapshot(root: &Path, paths: Option<&[String]>, message: &str) -> Result<String, String> {
+    let index = git(root, &["rev-parse", "--git-path", "index"])?;
+    let index = root.join(index.trim());
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let temp = std::env::temp_dir().join(format!("githago-index-{}-{nanos}", std::process::id()));
+    if index.exists() {
+        std::fs::copy(&index, &temp).map_err(|e| format!("{}: {e}", index.display()))?;
+    }
+    let in_temp = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .env("GIT_INDEX_FILE", &temp)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+    };
+    let tree = match paths {
+        Some(paths) => in_temp(&with_paths(&[LITERAL, "add", "--all", "--force", "--"], paths)),
+        None => in_temp(&["add", "--all"]),
+    }
+    .and_then(|_| in_temp(&["write-tree"]));
+    let _ = std::fs::remove_file(&temp);
+    let tree = tree?;
+    let head = git(root, &["rev-parse", "HEAD"])?;
+    let head = head.trim();
+    let index_tree = git(root, &["write-tree"])?;
+    let index_commit = git(root, &["commit-tree", index_tree.trim(), "-p", head, "-m", &format!("index: {message}")])?;
+    let stash = git(root, &["commit-tree", tree.trim(), "-p", head, "-p", index_commit.trim(), "-m", message])?;
+    let stash = stash.trim().to_owned();
+    git(root, &["stash", "store", "--quiet", "-m", message, &stash])?;
+    Ok(stash)
 }
 
 /// What a diff shows.
@@ -281,8 +452,8 @@ impl DiffSource {
     /// The unified diff, as `git diff` writes it.
     pub fn load(&self, root: &Path) -> Result<String, String> {
         match self {
-            Self::Unstaged(p) => git(root, &["diff", "-M", "--", p]),
-            Self::Staged(p) => git(root, &["diff", "--cached", "-M", "--", p]),
+            Self::Unstaged(p) => git(root, &[LITERAL, "diff", "-M", "--", p]),
+            Self::Staged(p) => git(root, &[LITERAL, "diff", "--cached", "-M", "--", p]),
             // `--no-index` exits 1 when the files differ, which they do.
             Self::Untracked(p) => git_allowing(root, &["diff", "--no-index", "--", "/dev/null", p], 1),
             Self::AgainstWorkTree(id) => git(root, &["diff", "-M", id]),
@@ -292,6 +463,7 @@ impl DiffSource {
                     None => vec!["diff-tree", "--root", "-p", "-M", "--no-commit-id", id.as_str()],
                 };
                 if let Some(p) = path {
+                    args.insert(0, LITERAL);
                     args.extend(["--", p.as_str()]);
                 }
                 git(root, &args)
@@ -383,6 +555,11 @@ pub fn split_message(message: &str) -> (String, String) {
     let (summary, rest) = message.split_once('\n').unwrap_or((message, ""));
     (summary.trim().to_owned(), rest.trim().to_owned())
 }
+
+/// Git's global option that reads every pathspec as a literal path: a file
+/// named `*.txt` or `:!keep` means that one file, not a glob or pathspec
+/// magic. It goes before the subcommand, on every command given file names.
+const LITERAL: &str = "--literal-pathspecs";
 
 fn with_paths<'a>(args: &[&'a str], paths: &'a [String]) -> Vec<&'a str> {
     args.iter().copied().chain(paths.iter().map(String::as_str)).collect()
@@ -681,6 +858,123 @@ mod tests {
             .load(&dir)
             .unwrap();
         assert!(patch.contains("-one") && patch.contains("+two"), "{patch}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ref_names_are_checked() {
+        for good in ["main", "feature/x", "v1.0", "fix-2", "a.b/c_d", "@x"] {
+            assert_eq!(RefName::Branch.check(good).as_deref(), Ok(good), "{good}");
+        }
+        assert_eq!(RefName::Tag.check("  v1  ").as_deref(), Ok("v1"), "trimmed");
+        let err = |kind: RefName, name: &str| kind.check(name).unwrap_err();
+        assert_eq!(err(RefName::Branch, ""), "A branch name can't be empty.");
+        assert_eq!(err(RefName::Tag, "   "), "A tag name can't be empty.");
+        assert_eq!(err(RefName::Branch, "-d"), "A branch name can't start with “-”.");
+        assert_eq!(err(RefName::Tag, "--force"), "A tag name can't start with “-”.");
+        assert_eq!(err(RefName::Branch, "a..b"), "A branch name can't contain “..”.");
+        assert_eq!(err(RefName::Branch, "my branch"), "A branch name can't contain spaces.");
+        assert_eq!(err(RefName::Branch, "a@{1}"), "A branch name can't contain “@{”.");
+        assert_eq!(err(RefName::Branch, "@"), "“@” can't be a branch name.");
+        assert_eq!(err(RefName::Branch, "HEAD"), "“HEAD” can't be a branch name.");
+        for bad in ["a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b", "/a", "a/", "a//b", "a.", ".a", "a/.b", "a.lock", "a\tb"] {
+            assert!(RefName::Branch.check(bad).is_err(), "{bad:?}");
+        }
+        // The pure check and git's agree on what git rejects.
+        let dir = std::env::temp_dir();
+        for name in ["-d", "a..b", "with space", "x@{1}", "ok/name"] {
+            assert_eq!(RefName::Branch.verify(&dir, name).is_ok(), name == "ok/name", "{name}");
+        }
+    }
+
+    /// Discarding a modified and an untracked file keeps a copy on the
+    /// stash list, and the staged side of a file is kept.
+    #[test]
+    fn discard_keeps_a_copy() {
+        let dir = std::env::temp_dir().join(format!("githago-discard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet", "-b", "main"]).unwrap();
+        git(&dir, &["config", "user.name", "Test"]).unwrap();
+        git(&dir, &["config", "user.email", "test@example.com"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        // Before the first commit there is nothing to keep a copy against.
+        let early = Discard { files: vec![("a.txt".into(), true)], all: false };
+        assert!(early.run(&dir).is_err());
+        assert!(dir.join("a.txt").exists());
+        Op::Stage(vec![]).run(&dir).unwrap();
+        Op::Commit { message: "First".into(), amend: false }.run(&dir).unwrap();
+
+        std::fs::write(dir.join("a.txt"), "a staged\n").unwrap();
+        Op::Stage(vec!["a.txt".into()]).run(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a unstaged\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b changed\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        let discard = Discard { files: vec![("a.txt".into(), false), ("new.txt".into(), true)], all: false };
+        discard.run(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a staged\n", "the index is kept");
+        assert!(!dir.join("new.txt").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b changed\n", "other files are not touched");
+        let stashes = Snapshot::load(&dir).unwrap().stashes;
+        assert_eq!(stashes.len(), 1);
+        assert!(stashes[0].message.contains("githago discard: a.txt, new.txt"), "{stashes:?}");
+        let copy = git(&dir, &["show", "stash@{0}:a.txt"]).unwrap();
+        assert_eq!(copy, "a unstaged\n");
+        assert_eq!(git(&dir, &["show", "stash@{0}:new.txt"]).unwrap(), "new\n");
+
+        // Everything, staged changes too; then the copy comes back.
+        Discard { files: vec![], all: true }.run(&dir).unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+        assert_eq!(Snapshot::load(&dir).unwrap().stashes.len(), 2);
+        git(&dir, &["stash", "apply", "--quiet", "stash@{1}"]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a unstaged\n");
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "new\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// File names are literal paths, never globs or pathspec magic: a
+    /// file named `*.txt` is that one file, and `:!keep.txt` is not "all
+    /// but keep.txt", for discard, its copy, stage and unstage alike.
+    #[test]
+    fn file_names_are_literal() {
+        let dir = std::env::temp_dir().join(format!("githago-literal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        git(&dir, &["init", "--quiet", "-b", "main"]).unwrap();
+        git(&dir, &["config", "user.name", "Test"]).unwrap();
+        git(&dir, &["config", "user.email", "test@example.com"]).unwrap();
+        std::fs::write(dir.join("keep.txt"), "keep\n").unwrap();
+        Op::Stage(vec![]).run(&dir).unwrap();
+        Op::Commit { message: "First".into(), amend: false }.run(&dir).unwrap();
+        for name in ["*.txt", ":!keep.txt", "other.txt", "sub/c.txt"] {
+            std::fs::write(dir.join(name), "x\n").unwrap();
+        }
+        let staged = || git(&dir, &["diff", "--cached", "--name-only", "-z"]).unwrap();
+
+        Op::Stage(vec!["*.txt".into()]).run(&dir).unwrap();
+        assert_eq!(staged(), "*.txt\0", "stage adds only the named file");
+        Op::Stage(vec!["other.txt".into()]).run(&dir).unwrap();
+        Op::Unstage(vec!["*.txt".into()]).run(&dir).unwrap();
+        assert_eq!(staged(), "other.txt\0", "unstage takes out only the named file");
+        Op::Unstage(vec![]).run(&dir).unwrap();
+
+        Discard { files: vec![("*.txt".into(), true)], all: false }.run(&dir).unwrap();
+        assert!(!dir.join("*.txt").exists());
+        for name in [":!keep.txt", "other.txt", "sub/c.txt", "keep.txt"] {
+            assert!(dir.join(name).exists(), "{name} is not discarded");
+        }
+        let copy = git(&dir, &["show", "--name-only", "--format=", "stash@{0}"]).unwrap();
+        assert_eq!(copy.trim(), "*.txt", "the copy holds only the named file");
+
+        Discard { files: vec![(":!keep.txt".into(), true)], all: false }.run(&dir).unwrap();
+        assert!(!dir.join(":!keep.txt").exists());
+        for name in ["other.txt", "sub/c.txt", "keep.txt"] {
+            assert!(dir.join(name).exists(), "{name} is not discarded");
+        }
+
+        std::fs::write(dir.join("keep.txt"), "changed\n").unwrap();
+        assert!(DiffSource::Unstaged("*.txt".into()).load(&dir).unwrap().is_empty(), "a glob name does not diff other files");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

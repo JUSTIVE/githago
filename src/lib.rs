@@ -9,6 +9,7 @@ mod store;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use store::load_hold;
+pub mod undo;
 mod workspace;
 mod ui;
 

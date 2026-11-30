@@ -4,7 +4,7 @@
 #
 #   scripts/shot.sh <repository> <out.png> [scene] [light|dark]
 #
-# scene: history (default), commit, diff, split, prompt, error, load-error,
+# scene: history (default), commit, diff, split, prompt, prompt-error, error, load-error,
 # loading, first-load, wip, empty-window, empty-repo
 # (src/shell/scene.rs). wip wants a repository with changes, empty-repo a
 # fresh `git init`. The image is scaled to 1600 px wide.

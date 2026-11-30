@@ -48,6 +48,12 @@ pub fn glide(ms: f32) {
 
 /// A tooltip saying `label`: the hint on icon-only controls.
 pub fn hint(label: impl Into<SharedString>) -> impl IntoTooltip {
+    let label = label.into();
+    hint_bound(move || label.clone())
+}
+
+/// [`hint`] whose words follow `label` ("Undo commit “Fix it”").
+pub fn hint_bound(label: impl Fn() -> SharedString + 'static) -> impl IntoTooltip {
     tooltip()
         .px_2()
         .py_1()
@@ -55,7 +61,7 @@ pub fn hint(label: impl Into<SharedString>) -> impl IntoTooltip {
         .bg(move || theme().popover)
         .border_1()
         .border_color(move || theme().border)
-        .child(Type::Meta.apply(text(label.into())).text_color(move || theme().foreground))
+        .child(Type::Meta.apply(text(label)).text_color(move || theme().foreground))
 }
 
 /// The size of an icon button: SM (24, 14 pt glyph) in rows and pane
@@ -120,6 +126,22 @@ pub fn tool_button(glyph: Icon, label: &'static str, on_press: impl Fn() + 'stat
 /// `control` with a tooltip saying `tip` (its label, a shortcut).
 pub fn with_hint(control: impl IntoElement, tip: impl Into<SharedString>) -> View {
     view().tooltip(hint(tip)).child(control)
+}
+
+/// A toolbar action whose label follows `label` (what it would do now),
+/// read by screen readers and shown as its tooltip with `shortcut`;
+/// disabled while `disabled` holds.
+pub fn tool_button_bound(
+    glyph: Icon,
+    label: impl Fn() -> SharedString + Copy + 'static,
+    shortcut: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    let button = icon_button_sized(glyph, label(), IconSize::Md, on_press)
+        .accessibility_label(move || Some(label()))
+        .disabled(disabled);
+    view().tooltip(hint_bound(move || SharedString::from(format!("{} ({shortcut})", label())))).child(button)
 }
 
 /// [`icon_button`] that says it is working: while `busy` holds, its glyph
@@ -396,16 +418,16 @@ pub fn sidebar_row(
 }
 
 /// A file of the changes or of a commit: its change glyph on the 12 pt
-/// spine, its directory (muted, truncating first) and name, and an action
-/// at the end (stage, unstage) revealed on hover, on the keyboard's focus
-/// or while the row is selected. A press opens its diff.
+/// spine, its directory (muted, truncating first) and name, and actions
+/// at the end (discard, stage, unstage) revealed on hover, on the
+/// keyboard's focus or while the row is selected. A press opens its diff.
 pub fn file_row(
     glyph: Icon,
     tone: fn() -> AdaptiveColor,
     path: &str,
     selected: impl Fn() -> bool + 'static,
     on_open: impl Fn() + 'static,
-    action: Option<nsh_base::ButtonElement>,
+    actions: Vec<nsh_base::ButtonElement>,
 ) -> nsh_base::ButtonElement {
     let selected = computed(selected);
     let selected = move || selected.get();
@@ -440,7 +462,7 @@ pub fn file_row(
                 .child(Type::Body.apply(text(dir)).flex_shrink(1.0).min_w(px(0.0)).truncate().text_color(move || theme().muted_foreground))
                 .child(Type::Body.apply(text(name)).flex_shrink_0()),
         )
-        .child(action.map(|a| {
+        .children(actions.into_iter().map(move |a| {
             a.opacity(0.0)
                 .transition_opacity()
                 .duration(motion::INSTANT)
@@ -454,6 +476,17 @@ pub fn file_row(
 /// A line in Meta on the row spine: what a group with nothing in it says.
 pub fn empty_row(message: impl IntoReactive<SharedString>) -> Text {
     Type::Meta.apply(text(message)).pl(px(12.0)).pr_3().py_1()
+}
+
+/// Why a field's value cannot be used, under the field in the
+/// destructive tone (Meta); takes no room while there is nothing to say.
+/// Screen readers hear it as an alert when it appears.
+pub fn field_error(message: impl Fn() -> Option<String> + Copy + 'static) -> Text {
+    Type::Meta
+        .apply(text(move || SharedString::from(message().unwrap_or_default())))
+        .text_color(move || theme().destructive)
+        .role(AccessibilityRole::Alert)
+        .style_when(move || message().is_none(), Styled::hidden)
 }
 
 /// A text field: a grey fill, framed in the accent only while focused.

@@ -1,10 +1,10 @@
 //! The right pane: the work in progress, split into unstaged and staged
 //! files, and the commit composer under them. A clean tree says so.
 
-use nsh_base::{input, theme};
+use nsh_base::{alert_dialog, input, theme};
 use nsh_core::prelude::*;
 
-use crate::git::{DiffSource, FileChange};
+use crate::git::{Change, DiffSource, Discard, FileChange};
 use crate::shell::details::{change_glyph, first_files, pane_header, show_all};
 use crate::store::{FileView, Store, store};
 use crate::ui::controls::{
@@ -33,6 +33,51 @@ impl Side {
     }
 }
 
+/// "a.txt", "a.txt and b.txt", "a.txt, b.txt and 3 more files".
+fn name_files(paths: &[&str]) -> String {
+    const SHOWN: usize = 5;
+    match paths {
+        [] => "no files".to_owned(),
+        [one] => (*one).to_owned(),
+        _ if paths.len() <= SHOWN => format!("{} and {}", paths[..paths.len() - 1].join(", "), paths[paths.len() - 1]),
+        _ => format!("{} and {} more files", paths[..SHOWN].join(", "), paths.len() - SHOWN),
+    }
+}
+
+/// Asks before Discard throws `discard`'s changes away, naming the files;
+/// a copy goes on the stash list first, which the alert says.
+pub fn confirm_discard(store: Store, discard: Discard) {
+    let (title, lost) = if discard.all {
+        let mut paths: Vec<String> = store.snapshot.with_untracked(|s| s.staged.iter().chain(&s.unstaged).map(|f| f.path.clone()).collect());
+        paths.sort();
+        paths.dedup();
+        let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let n = names.len();
+        (
+            if n == 1 { "Discard all changes to 1 file?".to_owned() } else { format!("Discard all changes to {n} files?") },
+            format!("Every change to {}, staged or not, is thrown away; new files are deleted.", name_files(&names)),
+        )
+    } else {
+        let names: Vec<&str> = discard.files.iter().map(|(p, _)| p.as_str()).collect();
+        let new: Vec<&str> = discard.files.iter().filter(|(_, u)| *u).map(|(p, _)| p.as_str()).collect();
+        let lost = if new.len() == names.len() {
+            format!("{} {} deleted.", name_files(&new), if new.len() == 1 { "is" } else { "are" })
+        } else {
+            format!("The unstaged changes to {} are thrown away; staged changes stay.", name_files(&names))
+        };
+        (format!("Discard changes to {}?", name_files(&names)), lost)
+    };
+    let description = format!("{lost} A copy goes on the stash list as “{}”: apply it there to get them back.", discard.message());
+    spawn(async move {
+        let answer =
+            alert_dialog().title(title).description(description).cancel("cancel", "Cancel").destructive("ok", "Discard").show().await;
+        if matches!(answer, Ok(r) if r.action.as_deref() == Some("ok")) {
+            glide(motion::BASE);
+            store.discard(discard);
+        }
+    });
+}
+
 fn change_row(store: Store, side: Side, file: FileChange) -> nsh_base::ButtonElement {
     let path = file.path.clone();
     let source = DiffSource::of_file(&file, side == Side::Staged);
@@ -44,7 +89,17 @@ fn change_row(store: Store, side: Side, file: FileChange) -> nsh_base::ButtonEle
     };
     let action = icon_button(action_glyph, format!("{verb} {}", file.path), move || side.act(store, vec![path.clone()]))
         .disabled(move || store.busy.get());
-    file_row(glyph, tone, &file.path, move || store.diff.with(|d| d.as_ref() == Some(&source)), move || store.open_diff(open.clone()), Some(action))
+    let mut actions = Vec::new();
+    // A conflicted file is resolved, not discarded.
+    if side == Side::Unstaged && file.change != Change::Conflicted {
+        let one = Discard { files: vec![(file.path.clone(), file.change == Change::Untracked)], all: false };
+        actions.push(
+            icon_button(Icon::Trash, format!("Discard changes to {}", file.path), move || confirm_discard(store, one.clone()))
+                .disabled(move || store.busy.get()),
+        );
+    }
+    actions.push(action);
+    file_row(glyph, tone, &file.path, move || store.diff.with(|d| d.as_ref() == Some(&source)), move || store.open_diff(open.clone()), actions)
 }
 
 /// Two skeleton rows, for a group before the first read.
@@ -213,10 +268,14 @@ pub fn changes() -> impl IntoElement {
                     store.file_view.set(FileView::Tree);
                 }))
                 .child(
-                    // Discarding has no handler yet: disabled, not a press that does nothing.
-                    icon_button(Icon::Trash, "Discard all changes", || {})
-                        .disabled(true)
-                        .ml_1(),
+                    icon_button(Icon::Trash, "Discard all changes", move || {
+                        let files = store.snapshot.with_untracked(|s| {
+                            s.unstaged.iter().map(|f| (f.path.clone(), f.change == Change::Untracked)).collect::<Vec<_>>()
+                        });
+                        confirm_discard(store, Discard { files, all: true });
+                    })
+                    .disabled(move || store.busy.get() || count() == 0)
+                    .ml_1(),
                 ),
         )
         .child(when(

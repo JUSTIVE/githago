@@ -43,7 +43,6 @@ fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git:
         let filter = store.filter.get();
         store.snapshot.with(|s| pick(s).iter().filter(|r| matches(&filter, &r.name)).cloned().collect::<Vec<_>>())
     });
-    let selected_id = computed(move || store.selected.get().and_then(|i| store.commit_at(i)).map(|c| c.id));
     loaded(
         store,
         view()
@@ -58,12 +57,8 @@ fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git:
                         glyph,
                         r.name.clone(),
                         r.is_head,
-                        move || selected_id.with(|s| s.as_deref() == Some(mine.as_str())),
-                        move || {
-                            if let Some(row) = store.row_of(&target) {
-                                store.select_and_reveal(row);
-                            }
-                        },
+                        move || store.selected.with(|s| s.as_deref() == Some(mine.as_str())),
+                        move || store.select_and_reveal(&target),
                     )
                 },
             ))

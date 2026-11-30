@@ -8,6 +8,7 @@
 //! | `diff` | the first changed file's diff, or else the newest commit's |
 //! | `split` | the same diff, side by side |
 //! | `prompt` | the new-branch dialog |
+//! | `prompt-error` | the new-branch dialog with a name git would refuse: its inline error |
 //! | `error` | the error bar |
 //! | `load-error` | the error bar, as a failed read of the repository leaves it |
 //! | `loading` | a load in flight for good: the Refresh glyph turning |
@@ -43,7 +44,7 @@ pub fn apply(store: Store) {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
     // Once the repository has been read.
     set_timeout(Duration::from_millis(1500), move || match scene.as_str() {
-        "commit" => store.select(Some(0)),
+        "commit" => store.select_row(Some(0)),
         "diff" | "split" => {
             if scene == "split" {
                 store.diff_layout.set(DiffLayout::Split);
@@ -55,17 +56,23 @@ pub fn apply(store: Store) {
                 Some((f, staged)) => store.open_diff(DiffSource::of_file(&f, staged)),
                 None => {
                     if let Some(c) = store.commit_at(0) {
-                        store.select(Some(0));
+                        store.select(Some(c.id.clone()));
                         store.open_diff(DiffSource::Commit { id: c.id, parent: c.parents.first().cloned(), path: None });
                     }
                 }
             }
         }
-        "prompt" => store.ask(Prompt {
+        "prompt" | "prompt-error" => store.ask(Prompt {
             title: "New branch at HEAD".to_owned(),
             confirm: "Create branch",
-            fields: vec![PromptField { placeholder: "Branch name", initial: "feature/example".to_owned(), multiline: false }],
+            fields: vec![PromptField {
+                placeholder: "Branch name",
+                initial: if scene == "prompt" { "feature/example" } else { "-d my branch" }.to_owned(),
+                multiline: false,
+            }],
             on_confirm: std::rc::Rc::new(|_| {}),
+            note: None,
+            check: Some(|name| crate::git::RefName::Branch.check(name).err()),
         }),
         "error" => store.error.set(Some("fatal: an example error from git, to see the bar.".into())),
         "load-error" => store.load_error.set(Some(

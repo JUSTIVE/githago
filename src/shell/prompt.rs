@@ -10,7 +10,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::store::{Prompt, Store, store};
-use crate::ui::controls::{Size, Variant, button, flat_input};
+use crate::ui::controls::{Size, Variant, button, field_error, flat_input};
 use crate::ui::theme::{motion, radius, typography::Type};
 
 /// The dialog's motions, made by the window, and the dialog on screen:
@@ -66,6 +66,15 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
     let values: Vec<Signal<String>> = prompt.fields.iter().map(|f| signal(f.initial.clone())).collect();
     let first = values.first().copied();
     let blank = move || first.is_some_and(|v| v.with(|v| v.trim().is_empty()));
+    // Why the first field's value would be refused (a branch name git
+    // cannot take): said under the fields, the confirm disabled. A blank
+    // field only disables it.
+    let check = prompt.check;
+    let problem = computed(move || {
+        let (check, first) = (check?, first?);
+        first.with(|v| if v.trim().is_empty() { None } else { check(v) })
+    });
+    let problem = move || problem.get();
     let mine = {
         let prompt = prompt.clone();
         computed(move || is_open(store, &prompt))
@@ -80,7 +89,7 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
                 return;
             }
             let got: Vec<String> = values.iter().map(|v| v.get_untracked()).collect();
-            if got.first().is_some_and(|v| v.trim().is_empty()) {
+            if got.first().is_some_and(|v| v.trim().is_empty()) || problem().is_some() {
                 return;
             }
             // Gone before it acts, and acting once: a second Confirm
@@ -138,8 +147,13 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
         .label(prompt.title.clone())
         // A press on the card is not a press on the backdrop.
         .on_press(|| {})
-        .child(Type::Title.apply(text(prompt.title.clone())))
-        .child(view().gap_2().children(fields))
+        .child(
+            view()
+                .gap_1()
+                .child(Type::Title.apply(text(prompt.title.clone())))
+                .child(prompt.note.clone().map(|note| Type::Body.apply(text(note)).text_color(move || theme().muted_foreground))),
+        )
+        .child(view().gap_2().children(fields).child(field_error(problem)))
         .child(
             view()
                 .flex_row()
@@ -152,7 +166,7 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
                 }))
                 .child(
                     button(prompt.confirm, Variant::Primary, Size::Md, move || confirm_press())
-                        .disabled(move || blank() || !mine.get()),
+                        .disabled(move || blank() || problem().is_some() || !mine.get()),
                 ),
         )
 }

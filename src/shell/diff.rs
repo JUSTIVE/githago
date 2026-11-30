@@ -5,7 +5,7 @@
 use nsh_base::{DiffLayout, diff_view, theme};
 use nsh_core::prelude::*;
 
-use crate::git::DiffSource;
+use crate::git::{Change, DiffSource, Discard};
 use crate::shell::details::pane_header;
 use crate::store::{Load, Store, store};
 use crate::ui::controls::{Size, Variant, after_delay, button, icon_button, segment};
@@ -86,6 +86,27 @@ impl DiffMotion {
     }
 }
 
+/// Discard the open file's unstaged changes (a confirm first), when it
+/// has some and is not in conflict.
+fn discard_action(store: Store) -> impl IntoElement {
+    let target = move || {
+        let (path, untracked) = match store.diff.get() {
+            Some(DiffSource::Unstaged(p)) => (p, false),
+            Some(DiffSource::Untracked(p)) => (p, true),
+            _ => return None,
+        };
+        let conflicted = store.snapshot.with(|s| s.unstaged.iter().any(|f| f.path == path && f.change == Change::Conflicted));
+        (!conflicted).then_some((path, untracked))
+    };
+    icon_button(Icon::Trash, "Discard changes to this file", move || {
+        if let Some(file) = target() {
+            super::changes::confirm_discard(store, Discard { files: vec![file], all: false });
+        }
+    })
+    .disabled(move || store.busy.get())
+    .style_when(move || target().is_none(), Styled::hidden)
+}
+
 /// Stage or unstage the open file, when it is in the work in progress.
 fn file_action(store: Store) -> impl IntoElement {
     let action = move || match store.diff.get() {
@@ -145,6 +166,7 @@ fn header(store: Store, close: impl Fn() + 'static) -> impl IntoElement {
                     store.diff_layout.set(DiffLayout::Split);
                 })),
         )
+        .child(discard_action(store))
         .child(file_action(store))
 }
 

@@ -297,7 +297,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let chips = computed(move || info.with(|i| i.as_ref().map(|i| (i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
     let wip_above = computed(move || at.index() == 0 && store.change_count() > 0);
-    let selected = move || store.selected.get() == Some(at.index());
+    let selected = move || store.selected_row.get() == Some(at.index());
     // Where the message column starts: on the graph past the row's last
     // lane when it has chips, after the graph column otherwise.
     let start = computed(move || {
@@ -340,10 +340,10 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
         .label(field(|i| i.label.clone()))
         .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
         .focusable(false)
-        .on_press(move || store.select(Some(at.index())))
+        .on_press(move || store.select_row(Some(at.index())))
         .on_context_menu(move |e: &ContextMenuEvent| {
             if let Some(commit) = store.commit_at(at.index()) {
-                store.select(Some(at.index()));
+                store.select(Some(commit.id.clone()));
                 super::commit_menu::open(store, commit, e.page_position);
             }
         })
@@ -439,7 +439,8 @@ fn commit_list(store: Store) -> impl IntoElement {
     // The rows in full view, to scroll only when the selection leaves them.
     let visible = stored(None::<(usize, usize)>);
     effect(move || {
-        let Some(row) = store.reveal.get() else { return };
+        let Some(id) = store.reveal.get() else { return };
+        let Some(row) = store.row_of(&id) else { return };
         let shown = visible.with(|v| v.is_some_and(|(a, b)| (a..=b).contains(&row)));
         if !shown {
             let above = visible.with(|v| v.is_some_and(|(a, _)| row < a));
@@ -473,7 +474,7 @@ fn commit_list(store: Store) -> impl IntoElement {
         // the focused control's.
         if focused.get_untracked()
             && browsing()
-            && let Some(c) = store.selected.get_untracked().and_then(|i| store.commit_at(i))
+            && let Some(c) = store.selected_commit.get_untracked()
         {
             store.open_diff(DiffSource::Commit { id: c.id, parent: c.parents.first().cloned(), path: None });
         }
