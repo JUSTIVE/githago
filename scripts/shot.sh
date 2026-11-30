@@ -1,0 +1,23 @@
+#!/bin/sh
+# Screenshots githago's window in a given state, without touching the
+# saved tabs. Builds the debug binary first.
+#
+#   scripts/shot.sh <repository> <out.png> [scene] [light|dark]
+#
+# scene: history (default), commit, diff, split, prompt, error
+# (src/shell/scene.rs). The image is scaled to 1600 px wide.
+set -eu
+repo=$1 out=$2 scene=${3:-history} appearance=${4:-dark}
+here=$(cd "$(dirname "$0")/.." && pwd)
+cargo build --quiet --manifest-path "$here/Cargo.toml"
+pkill -x githago 2>/dev/null || true
+GITHAGO_EPHEMERAL=1 GITHAGO_SCENE=$scene GITHAGO_APPEARANCE=$appearance \
+  "$here/target/debug/githago" "$repo" >/dev/null 2>&1 &
+pid=$!
+sleep 6
+id=$(swift "$here/scripts/window-id.swift")
+if [ -z "$id" ]; then echo "githago's window did not appear" >&2; kill $pid; exit 1; fi
+screencapture -x -o -l "$id" "$out"
+sips -Z 1600 "$out" >/dev/null
+kill $pid
+echo "$out"

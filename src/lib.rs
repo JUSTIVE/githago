@@ -44,6 +44,12 @@ fn initial_workspace() -> workspace::Workspace {
     if !given.is_empty() {
         return workspace::Workspace::new(workspace::Saved { repos: given, active: Some(0) }, None);
     }
+    // A throwaway run (screenshots, reviews): the argument's repository
+    // alone, and the saved tabs neither read nor written.
+    if std::env::var_os("GITHAGO_EPHEMERAL").is_some() {
+        let dir = std::env::args_os().nth(1).map(PathBuf::from).and_then(|d| toplevel(&d));
+        return workspace::Workspace::new(workspace::Saved { repos: dir.into_iter().collect(), active: Some(0) }, None);
+    }
     let file = workspace::default_file();
     let mut saved = file.as_deref().map(workspace::Saved::read).unwrap_or_default();
     let arg = std::env::args_os().nth(1).map(PathBuf::from);

@@ -1,0 +1,52 @@
+//! Debug builds only: `GITHAGO_SCENE` opens the window in a given state,
+//! so a screenshot (`scripts/shot.sh`) can show it without clicking.
+//!
+//! | value | shows |
+//! |---|---|
+//! | `history` (or unset) | the history and the work in progress |
+//! | `commit` | the newest commit selected, its details on the right |
+//! | `diff` | the first changed file's diff, or else the newest commit's |
+//! | `split` | the same diff, side by side |
+//! | `prompt` | the new-branch dialog |
+//! | `error` | the error bar |
+
+use std::time::Duration;
+
+use nsh_base::DiffLayout;
+use nsh_core::prelude::*;
+
+use crate::git::DiffSource;
+use crate::store::{Prompt, PromptField, Store};
+
+pub fn apply(store: Store) {
+    let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
+    // Once the repository has been read.
+    set_timeout(Duration::from_millis(1500), move || match scene.as_str() {
+        "commit" => store.select(Some(0)),
+        "diff" | "split" => {
+            if scene == "split" {
+                store.diff_layout.set(DiffLayout::Split);
+            }
+            let file = store.snapshot.with_untracked(|s| {
+                s.unstaged.first().map(|f| (f.clone(), false)).or_else(|| s.staged.first().map(|f| (f.clone(), true)))
+            });
+            match file {
+                Some((f, staged)) => store.open_diff(DiffSource::of_file(&f, staged)),
+                None => {
+                    if let Some(c) = store.commit_at(0) {
+                        store.select(Some(0));
+                        store.open_diff(DiffSource::Commit { id: c.id, parent: c.parents.first().cloned(), path: None });
+                    }
+                }
+            }
+        }
+        "prompt" => store.ask(Prompt {
+            title: "New branch at HEAD".to_owned(),
+            confirm: "Create Branch",
+            fields: vec![PromptField { placeholder: "Branch name", initial: "feature/example".to_owned(), multiline: false }],
+            on_confirm: std::rc::Rc::new(|_| {}),
+        }),
+        "error" => store.error.set(Some("fatal: an example error from git, to see the bar.".into())),
+        _ => {}
+    });
+}

@@ -9,6 +9,8 @@ mod github;
 mod history;
 mod prompt;
 mod rail;
+#[cfg(debug_assertions)]
+mod scene;
 mod sidebar;
 mod toolbar;
 
@@ -62,6 +64,8 @@ fn empty() -> impl IntoElement {
 /// One repository: its toolbar, then the sidebar, history and changes.
 fn repository() -> impl IntoElement {
     let store = store();
+    #[cfg(debug_assertions)]
+    scene::apply(store);
     view()
         .relative()
         .flex_1()
