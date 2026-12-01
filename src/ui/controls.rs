@@ -1,5 +1,5 @@
 //! The app's styled controls, flat and quiet: fills instead of borders,
-//! no shadows (the floating dock's one elevation aside), one accent. Features compose these; they never style
+//! no shadows, one accent. Features compose these; they never style
 //! `nsh_base` controls themselves.
 
 use std::time::Duration;
@@ -141,8 +141,8 @@ pub fn tool_button(glyph: Icon, label: &'static str, on_press: impl Fn() + 'stat
 }
 
 /// A floating bar of actions (the repository's dock): a pill on the
-/// `popover` surface with a 1 pt hairline and the one soft elevation,
-/// `dock::PAD` round its MD icon buttons; screen readers hear a toolbar
+/// `popover` surface with a 1 pt hairline and no shadow (flat, like
+/// everything else), `dock::PAD` round its MD icon buttons; screen readers hear a toolbar
 /// named `label`. Its items are groups of [`tool_button`]s with a
 /// [`dock_separator`] between them.
 pub fn dock_bar(label: &'static str, items: impl IntoIterator<Item = View>) -> View {
@@ -156,8 +156,6 @@ pub fn dock_bar(label: &'static str, items: impl IntoIterator<Item = View>) -> V
         .bg(move || theme().popover)
         .border_1()
         .border_color(move || theme().border)
-        .shadow_md()
-        .shadow_color(t::elevation())
         .role(AccessibilityRole::Toolbar)
         .label(label)
         .children(items)

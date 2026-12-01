@@ -91,9 +91,14 @@ fn themed(accent: Accent) -> Result<String, String> {
     serde_json::to_string(&theme).map_err(|e| e.to_string())
 }
 
-/// A custom token, or `fallback` (which should look wrong) when missing.
+/// A custom token, or the neutral `muted_foreground` when the theme has
+/// none by that name. `set_tokens` takes effect after the pass that calls
+/// it, so a token read once while the first view is built (not inside a
+/// closure) is nsh's default theme's, which has none of these: read them
+/// inside the closure that styles (`.bg(move || t::rail())`). The
+/// fallback is never red, so such a slip reads as grey, not as an error.
 fn token(name: &str) -> AdaptiveColor {
-    theme().color(name).unwrap_or(theme().destructive)
+    theme().color(name).unwrap_or_else(|| theme().muted_foreground)
 }
 
 pub fn added() -> AdaptiveColor {
@@ -148,13 +153,6 @@ pub const LANE_TINT: f32 = 0.16;
 /// A skeleton's bars while content is genuinely loading.
 pub fn skeleton() -> AdaptiveColor {
     token("skeleton")
-}
-
-/// The one elevation: the soft shadow under the floating dock, the only
-/// surface that floats over content (docs/design/dock.md). Its alpha is
-/// the shadow's.
-pub fn elevation() -> AdaptiveColor {
-    token("elevation")
 }
 
 /// Radius tiers (the theme's `radius-sm`, `radius` and `radius-lg`):
