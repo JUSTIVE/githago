@@ -30,6 +30,11 @@ pub struct Prefs {
     /// How many times Settings was closed by Escape, ⌘W or its Close: the
     /// keyboard goes back to the rail's Settings row.
     pub closes: Signal<u64>,
+    /// What was last chosen from the command palette, newest first, at
+    /// most five ids (`command:Fetch`, `tab:<path>`, `branch:<name>`,
+    /// `commit:<id>`): its RECENT group. Kept for the session; ids that no
+    /// longer name anything are dropped as the palette lists them.
+    pub palette_recent: Signal<Vec<String>>,
     /// Where the values are saved; `None` keeps them in memory.
     file: Stored<Option<PathBuf>>,
     /// A save is running: one at a time, since every save writes the same
@@ -51,6 +56,7 @@ impl Prefs {
             checking: signal(false),
             opens: signal(0),
             closes: signal(0),
+            palette_recent: signal(Vec::new()),
             file: stored(file),
             saving: stored(false),
             dirty: stored(false),

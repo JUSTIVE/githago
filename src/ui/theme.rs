@@ -167,6 +167,15 @@ pub const SIDEBAR_W: f32 = 236.0;
 pub const CHANGES_W: f32 = 360.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
+/// The command palette's card: its width (narrower windows take the
+/// window less 48) and its field band's height.
+pub const PALETTE_W: f32 = 560.0;
+pub const PALETTE_FIELD_H: f32 = 52.0;
+/// The palette card's top edge, from the window's: the toolbar's bottom
+/// plus 24, so the repository's name stays readable through the scrim.
+pub const PALETTE_TOP: f32 = TOOLBAR_H + 24.0;
+/// The palette card's tallest.
+pub const PALETTE_MAX_H: f32 = 480.0;
 
 /// The commit graph's geometry, in points (docs/design/redesign.md, "The
 /// graph"). One canvas per row draws it.

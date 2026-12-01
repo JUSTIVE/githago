@@ -93,13 +93,13 @@ pub(super) fn path_of(file: Memo<Option<FileChange>>) -> impl Fn() -> SharedStri
     move || file.with(|f| f.as_ref().map(|f| SharedString::from(f.path.clone())).unwrap_or_default())
 }
 
-fn commit_file(store: Store, commit: &Commit, file: Memo<Option<FileChange>>) -> nsh_base::ButtonElement {
+fn commit_file(store: Store, commit: &Commit, file: Memo<Option<FileChange>>, refs: &crate::shell::KeyRefs<String>) -> View {
     let (id, parent) = (commit.id.clone(), commit.parents.first().cloned());
     let source = computed(move || {
         file.with(|f| f.as_ref().map(|f| DiffSource::Commit { id: id.clone(), parent: parent.clone(), path: Some(f.path.clone()) }))
     });
     let (glyph, tone) = glyph_of(file);
-    file_row_bound(
+    let row = file_row_bound(
         glyph,
         tone,
         path_of(file),
@@ -111,6 +111,19 @@ fn commit_file(store: Store, commit: &Commit, file: Memo<Option<FileChange>>) ->
         },
         Vec::new(),
     )
+    .element_ref(&refs.bound(move || path_of(file)().to_string()))
+    // The file's menu: File History, Blame, Open in Editor, Copy Path.
+    .on_context_menu(move |e: &ContextMenuEvent| super::file_menu::open(store, &path_of(file)(), e.page_position));
+    let me = element_ref();
+    view()
+        .element_ref(&me)
+        .on_key_down(move |e: &KeyEvent| {
+            let m = e.modifiers;
+            if e.key == "Enter" && m.ctrl && !m.cmd && !m.alt && !m.shift {
+                super::file_menu::open_under(store, path_of(file)().to_string(), me);
+            }
+        })
+        .child(row)
 }
 
 /// What shows while the commit's details load: bars for the message and
@@ -146,6 +159,28 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
     };
     let summary = commit.summary.clone();
     let row_commit = commit.clone();
+    // ↩ in the history: the first file row takes the keyboard (or View all
+    // changes, with no files).
+    let refs: crate::shell::KeyRefs<String> = crate::shell::KeyRefs::default();
+    let view_all = element_ref();
+    let asked = stored(untracked(|| store.focus().details.get()));
+    {
+        let refs = refs.clone();
+        effect(move || {
+            let n = store.focus().details.get();
+            let ready = matches!(store.detail.get(), Load::Ready(_));
+            if !ready || asked.with(|a| *a) == n {
+                return;
+            }
+            asked.replace(n);
+            let first = files.with_untracked(|f| f.first().map(|f| f.path.clone()));
+            let refs = refs.clone();
+            set_timeout(std::time::Duration::ZERO, move || match first.and_then(|p| refs.get(&p)) {
+                Some(row) => row.focus(),
+                None => view_all.focus(),
+            });
+        });
+    }
     // The details of each commit come in rising.
     let arrive = motion().entering(motion::rise());
     // One scroll for the message and the files: a long message must not
@@ -212,12 +247,12 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                             .child(Type::Eyebrow.apply(text("CHANGED FILES")))
                             .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
                             .child(view().flex_1())
-                            .child(button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone()))),
+                            .child(button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone())).element_ref(&view_all)),
                     )
                     .child(
                         view()
                             .pb_2()
-                            .child(file_list(first_files(files, all_files), move |f| commit_file(store, &row_commit, f)))
+                            .child(file_list(first_files(files, all_files), move |f| commit_file(store, &row_commit, f, &refs)))
                             .child(show_all(files, all_files)),
                     ),
             ),
@@ -246,7 +281,16 @@ pub fn details() -> impl IntoElement {
     let short = move || commit.with(|c| c.as_ref().map(|c| SharedString::from(c.short_id().to_owned())).unwrap_or_default());
     // Coming in from the changes: a cross-fade.
     let arrive = motion().entering(motion::fade());
+    // The keyboard in the details: Escape brings it back to the history.
+    let me = element_ref();
+    me.on_focus_in(move || {
+        store.focus().in_details.replace(true);
+    });
+    me.on_focus_out(move || {
+        store.focus().in_details.replace(false);
+    });
     view()
+        .element_ref(&me)
         .w(px(t::CHANGES_W))
         .flex_1()
         .bind_motion(&arrive)

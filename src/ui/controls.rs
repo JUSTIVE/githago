@@ -1408,3 +1408,594 @@ pub fn repository_row(name: &str, path: &std::path::Path, actions: Vec<nsh_base:
         )
         .child(view().flex_row().items_center().gap_1().flex_shrink_0().children(actions))
 }
+
+// --- Finding things (docs/design/finding-things.md, section 3) ----------
+
+/// `text` in role `ty` with the bytes of `ranges` (sorted and disjoint)
+/// lit: in `primary`'s ink with the same weight, so typing never reflows
+/// it; under [`Type::Mono`] in `foreground` instead (a lit sha prefix in
+/// the accent would look like a link). Screen readers hear the plain text.
+pub fn matched_text(full: &str, ranges: &[std::ops::Range<usize>], ty: Type) -> Text {
+    let lit_ink = move || if ty == Type::Mono { theme().foreground } else { theme().primary };
+    let mut pieces: Vec<Text> = Vec::new();
+    let mut at = 0;
+    for r in ranges {
+        let (start, end) = (r.start.max(at).min(full.len()), r.end.min(full.len()));
+        if start >= end || !full.is_char_boundary(start) || !full.is_char_boundary(end) {
+            continue;
+        }
+        if start > at {
+            pieces.push(text(full[at..start].to_owned()));
+        }
+        pieces.push(text(full[start..end].to_owned()).text_color(lit_ink));
+        at = end;
+    }
+    if at < full.len() || pieces.is_empty() {
+        pieces.push(text(full[at..].to_owned()));
+    }
+    ty.apply(text(String::new())).label(full.to_owned()).children(pieces)
+}
+
+/// A glyph of a palette row: none (its slot kept), an icon, or a
+/// repository's monogram.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum PaletteGlyph {
+    #[default]
+    None,
+    Icon(Icon),
+    Monogram(String),
+}
+
+/// What a palette row shows besides its label (the side table the
+/// palette's rows read by id): the label's matched bytes, the detail
+/// (Meta; Mono for a commit's sha, which leads it), the trailing text at
+/// rest (a shortcut, a tab's key) and the verb ↩ performs, shown on the
+/// highlighted row in its place.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PaletteRow {
+    pub glyph: PaletteGlyph,
+    pub ranges: Vec<std::ops::Range<usize>>,
+    pub detail: SharedString,
+    /// The detail's first word is a sha (set in Mono).
+    pub sha: Option<SharedString>,
+    pub trailing: SharedString,
+    pub verb: SharedString,
+}
+
+/// The palette's side table, compared by identity: one per query.
+#[derive(Clone, Default)]
+pub struct PaletteRows(pub std::rc::Rc<std::collections::HashMap<SharedString, PaletteRow>>);
+
+impl PartialEq for PaletteRows {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// One row of the palette: on the 16 pt spine (the item's 6 pt inset and
+/// its 10 pt padding), a 16 pt glyph slot, 12, the label (Body, matches
+/// lit), 8, the detail (Meta, truncating first), then the trailing Meta
+/// (the verb while highlighted). The highlight is the `selection` fill,
+/// washing in; a press deepens it to `secondary`; a disabled row is muted
+/// at 0.6.
+fn palette_row(
+    entry: &nsh_base::CommandEntry,
+    rows: Signal<PaletteRows>,
+    lit: Signal<Option<SharedString>>,
+) -> View {
+    let id = entry.id.clone();
+    let label = entry.label.clone();
+    let disabled = entry.disabled;
+    let row = {
+        let id = id.clone();
+        computed(move || rows.with(|r| r.0.get(&id).cloned().unwrap_or_default()))
+    };
+    let highlighted = {
+        let id = id.clone();
+        computed(move || lit.with(|l| l.as_ref() == Some(&id)))
+    };
+    let glyph = untracked(|| row.with(|r| r.glyph.clone()));
+    let glyph_view = match glyph {
+        PaletteGlyph::None => view().into_element(),
+        PaletteGlyph::Icon(g) => icon(g, size::GLYPH_SM).text_color(move || theme().muted_foreground).into_element(),
+        PaletteGlyph::Monogram(name) => monogram(&name, 16.0).into_element(),
+    };
+    let label_view = {
+        let label = label.clone();
+        dynamic(move || {
+            let ranges = row.with(|r| r.ranges.clone());
+            matched_text(&label, &ranges, Type::Body)
+                .text_color(move || if disabled { theme().muted_foreground } else { theme().foreground })
+                .number_of_lines(1)
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .into_element()
+        })
+    };
+    let detail = move || row.with(|r| r.detail.clone());
+    let sha = move || row.with(|r| r.sha.clone().unwrap_or_default());
+    let trailing = move || {
+        row.with(|r| if highlighted.get() && !r.verb.is_empty() && !disabled { r.verb.clone() } else { r.trailing.clone() })
+    };
+    let reduced = reduce_motion();
+    view()
+        .flex_1()
+        .flex_row()
+        .items_center()
+        .h(px(t::ROW_H))
+        .px(px(10.0))
+        .rounded(radius::sm())
+        .transition_colors()
+        .duration(if reduced { 0.0 } else { motion::INSTANT })
+        .ease_out()
+        .bg(move || if highlighted.get() && !disabled { t::selection() } else { t::selection().opacity(0.0) })
+        .group_active(|s| s.bg(move || theme().secondary))
+        .opacity(if disabled { 0.6 } else { 1.0 })
+        .accessibility_elements_hidden(true)
+        .child(view().size(px(16.0)).flex_shrink_0().items_center().justify_center().child(glyph_view))
+        .child(view().w(px(12.0)).flex_shrink_0())
+        .child(view().flex_row().items_baseline().flex_1().min_w(px(0.0)).child(label_view).child(
+            view()
+                .flex_row()
+                .items_baseline()
+                .gap_1()
+                .ml_2()
+                .flex_shrink(1000.0)
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(Type::Mono.apply(text(sha)).flex_shrink_0().style_when(move || sha().is_empty(), Styled::hidden))
+                .child(Type::Meta.apply(text(detail)).truncate().min_w(px(0.0))),
+        ))
+        .child(Type::Meta.apply(text(trailing)).tabular_nums().flex_shrink_0().ml_2())
+}
+
+/// The command palette's card (docs/design/finding-things.md, G6), on
+/// `nsh_base::Command` with `filterable(false)`: the app answers the
+/// query (`items`, in the order and groups it chose; `rows` says what each
+/// row shows), `Command` gives the keys (↑ ↓ past disabled rows and round
+/// the ends, ⇞ ⇟, ↩, Escape clearing then cancelling), the virtualized
+/// rows and what screen readers hear. 560 wide (the window less 48 when
+/// narrower), at most `max_h` tall, `popover` with the 1 pt `border` and
+/// `radius-lg`; a 52 pt field band with the query in Title; rows inset 6
+/// with `radius-sm`; Eyebrow group headings on the 16 pt spine. `empty`
+/// (`Some` while nothing matched) is a 64 pt Body `muted_foreground`
+/// line under the field, above the rows that still show (HISTORY's
+/// `Search history for …`): it heads the first group.
+#[allow(clippy::too_many_arguments)]
+pub fn palette(
+    query: Signal<String>,
+    items: Memo<Vec<nsh_base::CommandItem>>,
+    rows: Signal<PaletteRows>,
+    width: impl Fn() -> f32 + 'static,
+    max_h: impl Fn() -> f32 + 'static,
+    empty: impl Fn() -> Option<SharedString> + Copy + 'static,
+    on_choose: impl Fn(SharedString) + 'static,
+    on_close: impl Fn() + 'static,
+) -> View {
+    let lit = signal(None::<SharedString>);
+    let command = nsh_base::command()
+        .items(move || items.get())
+        .filterable(false)
+        .separator(false)
+        .auto_focus(true)
+        .query(move || Some(SharedString::from(query.get())))
+        .on_query_change(move |q: &SharedString| query.set(q.to_string()))
+        .on_highlight_change(move |id: &Option<SharedString>| lit.set(id.clone()))
+        .on_select(move |id: &SharedString| on_choose(id.clone()))
+        .on_cancel(on_close)
+        .placeholder("Search commands, branches, commits…")
+        .accessibility_label("Results")
+        .search_accessibility_label("Search commands, repositories, branches and commits")
+        .search_bar_style(|s| s.flex_row().items_center().h(px(t::PALETTE_FIELD_H)).flex_shrink_0().px(px(16.0)).gap(px(12.0)))
+        .search_prefix(icon(Icon::Search, 16.0).text_color(move || theme().muted_foreground))
+        .search_style(|s| {
+            Type::Title
+                .apply(s)
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(t::PALETTE_FIELD_H))
+                .text_color(move || theme().foreground)
+                .bg(move || theme().popover.opacity(0.0))
+                .border(px(0.0))
+        })
+        .list_style(|s| s.pb(px(6.0)))
+        .item_style(|s| s.mx(px(6.0)).flex_row().group())
+        .render_group(move |g: &nsh_base::CommandGroup| {
+            let heading = g.heading.clone();
+            let first = {
+                let heading = heading.clone();
+                move || items.with(|i| i.first().and_then(|i| i.group.clone())).as_ref() == Some(&heading)
+            };
+            view()
+                .child(
+                    no_matches(move || empty().unwrap_or_default())
+                        .style_when(move || !(first() && empty().is_some()), Styled::hidden),
+                )
+                .child(
+                    view()
+                        .h(px(size::LIST_ROW))
+                        .pt(px(4.0))
+                        .px(px(16.0))
+                        .justify_center()
+                        .child(Type::Eyebrow.apply(text(heading.clone())).label(sentence(&heading))),
+                )
+        })
+        .render_item(move |e: &nsh_base::CommandEntry| palette_row(e, rows, lit))
+        .empty(no_matches(move || empty().unwrap_or_default()))
+        .flex_shrink(1.0)
+        .min_h(px(0.0));
+    view()
+        .w(move || px(width()))
+        .max_h(move || px(max_h()))
+        .rounded(radius::lg())
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .overflow_hidden()
+        .role(AccessibilityRole::Dialog)
+        .label("Command palette")
+        // A press on the card is not a press on the scrim.
+        .on_press(|| {})
+        .child(command)
+}
+
+/// The palette's line for a query nothing matched: 64 pt, Body in
+/// `muted_foreground`, on the 16 pt spine.
+fn no_matches(message: impl Fn() -> SharedString + 'static) -> View {
+    view()
+        .h(px(64.0))
+        .justify_center()
+        .px(px(16.0))
+        .child(Type::Body.apply(text(message)).text_color(move || theme().muted_foreground))
+}
+
+/// The search band's field (`flat_input`'s look, MD 28): a leading 14 pt
+/// search glyph (muted, `foreground` while focused), and a clear button
+/// at its end while it holds text. `value` and `on_change` make it
+/// controlled; `field` is put on its input.
+pub fn search_field(
+    placeholder: impl Fn() -> SharedString + 'static,
+    name: impl Fn() -> SharedString + 'static,
+    value: impl Fn() -> String + Copy + 'static,
+    on_change: impl Fn(String) + Copy + 'static,
+    field: ElementRef,
+) -> View {
+    let focused = signal(false);
+    let input = tracks_editing(input())
+        .element_ref(&field)
+        .value(value)
+        .on_change(move |t: &str| on_change(t.to_owned()))
+        .placeholder(move || placeholder().to_string())
+        .optional_label(move || Some(name()))
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().primary))
+        .submit_behavior(SubmitBehavior::Submit)
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false))
+        .h(px(size::MD))
+        .flex_1()
+        .min_w(px(0.0))
+        .pl(px(28.0))
+        .pr(px(24.0))
+        .text_sm()
+        .rounded(radius::md())
+        .bg(move || theme().secondary)
+        .border_1()
+        .border_color(move || theme().secondary)
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+        .focus(|s| s.border_color(move || theme().ring).bg(move || theme().background));
+    let clear = icon_frame("Clear search".into(), IconSize::Sm)
+        .size(px(20.0))
+        .on_press(move || on_change(String::new()))
+        .child(icon(Icon::Close, 12.0));
+    view()
+        .relative()
+        .flex_row()
+        .items_center()
+        .flex_1()
+        .min_w(px(120.0))
+        .child(input)
+        .child(
+            icon(Icon::Search, size::GLYPH_SM)
+                .absolute()
+                .left(px(8.0))
+                .text_color(move || if focused.get() { theme().foreground } else { theme().muted_foreground })
+                .accessibility_elements_hidden(true),
+        )
+        .child(view().absolute().right(px(2.0)).style_when(move || value().is_empty(), Styled::hidden).child(clear))
+}
+
+/// A filter chip (SM 24): its value and a 12 pt chevron; it opens a menu
+/// (`on_press`). At rest (a default value) no fill and muted text; set (a
+/// value that narrows the list) the `secondary` fill and `foreground`
+/// text; hover washes it (`input` once set), a press scales it to
+/// `PRESS` on the soft settle, and the pressed fill holds while its menu
+/// is `open`. Screen readers hear `name` (`Branches: All branches`), a
+/// button, expanded while the menu is up.
+pub fn filter_chip(
+    label: impl Fn() -> SharedString + 'static,
+    name: impl Fn() -> SharedString + 'static,
+    set: impl Fn() -> bool + Copy + 'static,
+    open: Signal<bool>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    let reduced = reduce_motion();
+    view()
+        .role(AccessibilityRole::Button)
+        .label(name)
+        .accessibility_state(move || AccessibilityState { expanded: Some(open.get()), disabled: disabled(), ..AccessibilityState::default() })
+        .disabled(disabled)
+        .on_press(move || {
+            if !disabled() {
+                on_press();
+            }
+        })
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(size::SM))
+        .px(px(8.0))
+        .flex_shrink_0()
+        .rounded(radius::md())
+        .transition_colors()
+        .duration(if reduced { 0.0 } else { motion::INSTANT })
+        .style_with(move |s| {
+            if open.get() {
+                s.bg(move || theme().input).text_color(move || theme().foreground)
+            } else if set() {
+                s.bg(move || theme().secondary).text_color(move || theme().foreground)
+            } else {
+                s.text_color(move || theme().muted_foreground)
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || if set() || open.get() { theme().input } else { theme().secondary }).text_color(move || theme().foreground)
+        })
+        .active(move |s| {
+            let s = s.bg(move || theme().input);
+            if reduced { s } else { s.scale(motion::PRESS) }
+        })
+        .focus_visible(focus_ring)
+        .disabled_style(|s| s.opacity(0.35))
+        .child(text(label).text_sm().font_weight(FontWeight::NORMAL).number_of_lines(1))
+        .child(icon(Icon::ChevronDown, 12.0))
+}
+
+/// The toolbar's MD icon button with a selected look: the `secondary`
+/// fill and `foreground` glyph while `selected` (exposed to screen
+/// readers); its rest, hover, press, focus and disabled are
+/// [`icon_button`]'s.
+pub fn tool_toggle(glyph: Icon, label: &'static str, selected: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    icon_frame(label.into(), IconSize::Md)
+        .on_press(on_press)
+        .selected(selected)
+        .style_with(move |s| if selected() { s.bg(move || theme().secondary).text_color(move || theme().foreground) } else { s })
+        .child(icon(glyph, IconSize::Md.glyph()))
+}
+
+/// A row of FILE HISTORY (44 pt, two lines): a 20 pt tinted avatar on the
+/// 12 pt spine, the summary (Body) over `meta` (Meta; the sha in Mono
+/// leads it). Hover `muted`, pressed `secondary`, selected the
+/// `selection` fill washing in, with its inset ring while the list has the
+/// keyboard. Made for a recycled cell: everything is bound. While `wip`
+/// it is the work in progress: a 12 pt pencil in `modified` where the
+/// avatar was and no sha, as the history's work in progress row.
+#[allow(clippy::too_many_arguments)]
+pub fn commit_line(
+    wip: impl Fn() -> bool + Copy + 'static,
+    summary: impl Fn() -> SharedString + 'static,
+    sha: impl Fn() -> SharedString + 'static,
+    meta: impl Fn() -> SharedString + 'static,
+    initials: impl Fn() -> SharedString + 'static,
+    hue: impl Fn() -> usize + 'static,
+    label: impl Fn() -> SharedString + 'static,
+    selected: impl Fn() -> bool + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view()
+        .h(px(44.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .pl_3()
+        .pr_3()
+        .relative()
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
+        .focusable(false)
+        .on_press(on_press)
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+        .hover(|s| s.bg(move || theme().muted))
+        .active(|s| s.bg(move || theme().secondary))
+        .child(selection_fill(selected, focused))
+        .child(avatar_bound(initials, hue, 20.0, Tone::Tint).style_when(wip, Styled::hidden))
+        .child(
+            view()
+                .size(px(20.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .style_when(move || !wip(), Styled::hidden)
+                .child(icon(Icon::Pencil, 12.0).text_color(t::modified)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(Type::Body.apply(text(summary)).truncate())
+                .child(
+                    view()
+                        .flex_row()
+                        .items_baseline()
+                        .gap_1()
+                        .min_w(px(0.0))
+                        .child(Type::Mono.apply(text(sha)).flex_shrink_0().style_when(wip, Styled::hidden))
+                        .child(Type::Meta.apply(text(meta)).truncate().min_w(px(0.0))),
+                ),
+        )
+}
+
+/// The blame gutter's columns (docs/design/finding-things.md, section 2):
+/// sha, author, age, and the line number after the gutter.
+pub mod blame_gutter {
+    pub const SHA_W: f32 = 56.0;
+    pub const AUTHOR_W: f32 = 96.0;
+    pub const AGE_W: f32 = 36.0;
+    pub const LINE_W: f32 = 40.0;
+    /// The gutter: 12 + sha + 8 + author + 8 + age + 12, then the 12 to the
+    /// line numbers.
+    pub const WIDTH: f32 = 240.0;
+}
+
+/// What one line of a blame shows, bound to the line a recycled cell shows
+/// now.
+pub struct BlameLineParts<S, A, G, N, C, F, L, R, H, P, K, U>
+where
+    S: Fn() -> SharedString + 'static,
+    A: Fn() -> SharedString + 'static,
+    G: Fn() -> SharedString + 'static,
+    N: Fn() -> SharedString + 'static,
+    C: Fn() -> SharedString + 'static,
+    F: Fn() -> bool + Copy + 'static,
+    L: Fn() -> bool + Copy + 'static,
+    R: Fn() -> bool + Copy + 'static,
+    H: Fn() -> bool + Copy + 'static,
+    P: Fn() -> bool + Copy + 'static,
+    K: Fn() -> bool + Copy + 'static,
+    U: Fn() -> SharedString + 'static,
+{
+    /// The run's commit: its short sha, author and age (shown on its first
+    /// line only).
+    pub sha: S,
+    pub author: A,
+    pub age: G,
+    pub number: N,
+    pub code: C,
+    /// This line starts its run.
+    pub first: F,
+    /// This line ends its run.
+    pub last: L,
+    /// Its run's commit is the one selected in FILE HISTORY.
+    pub selected: R,
+    /// The pointer is over its run.
+    pub hovered: H,
+    /// Its run's button is pressed.
+    pub pressed: P,
+    /// Its run has the keyboard (the blame list's focused run).
+    pub focused: K,
+    /// The run button's name for screen readers.
+    pub run_label: U,
+}
+
+/// One 20 pt line of a blame: the 240 pt gutter (pinned while the code
+/// scrolls sideways: it follows `scroll_x`), the line number (Mono,
+/// muted) and the code (Mono, `foreground`, never wrapping). A run's
+/// first line names its commit and is the run's button for screen
+/// readers; a press on any line of the run presses it, so every line of
+/// the run washes `muted` while the pointer is over the run, `secondary`
+/// while pressed, `selection` while its commit is the selected one. The
+/// run with the keyboard is ringed (`focus_ring_inset`'s ring) from its
+/// first line to its last.
+#[allow(clippy::type_complexity)]
+pub fn blame_line<S, A, G, N, C, F, L, R, H, P, K, U>(
+    parts: BlameLineParts<S, A, G, N, C, F, L, R, H, P, K, U>,
+    scroll_x: &AnimatedValue,
+    on_hover: impl Fn(bool) + Copy + 'static,
+    on_press_down: impl Fn(bool) + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View
+where
+    S: Fn() -> SharedString + 'static,
+    A: Fn() -> SharedString + 'static,
+    G: Fn() -> SharedString + 'static,
+    N: Fn() -> SharedString + 'static,
+    C: Fn() -> SharedString + 'static,
+    F: Fn() -> bool + Copy + 'static,
+    L: Fn() -> bool + Copy + 'static,
+    R: Fn() -> bool + Copy + 'static,
+    H: Fn() -> bool + Copy + 'static,
+    P: Fn() -> bool + Copy + 'static,
+    K: Fn() -> bool + Copy + 'static,
+    U: Fn() -> SharedString + 'static,
+{
+    use blame_gutter::{AGE_W, AUTHOR_W, LINE_W, SHA_W, WIDTH};
+    let BlameLineParts { sha, author, age, number, code, first, last, selected, hovered, pressed, focused, run_label } = parts;
+    // The focused run's ring: its sides on every line, its top on the
+    // first and its bottom on the last, so the lines draw one ring.
+    let edge = move |on: bool| px(if focused() && on { 2.0 } else { 0.0 });
+    let ring = view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .accessibility_elements_hidden(true)
+        .border_color(move || theme().ring)
+        .border_l(move || edge(true))
+        .border_r(move || edge(true))
+        .border_t(move || edge(first()))
+        .border_b(move || edge(last()))
+        .style_when(move || !focused(), Styled::hidden);
+    let reduced = reduce_motion();
+    let fill = move || {
+        if selected() {
+            t::selection()
+        } else if pressed() {
+            theme().secondary
+        } else if hovered() {
+            theme().muted
+        } else {
+            theme().background
+        }
+    };
+    let gutter = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .w(px(WIDTH))
+        .h(px(size::DIFF_LINE))
+        .flex_row()
+        .items_center()
+        .pl_3()
+        .bind_translate_x(scroll_x)
+        .transition_colors()
+        .duration(if reduced { 0.0 } else { motion::INSTANT })
+        .bg(fill)
+        .role(AccessibilityRole::Button)
+        .label(run_label)
+        .accessibility_elements_hidden(move || !first())
+        .focusable(false)
+        .on_mouse_enter(move |_: &MouseEvent| on_hover(true))
+        .on_mouse_leave(move |_: &MouseEvent| on_hover(false))
+        .on_press_down(move |_: &PressEvent| on_press_down(true))
+        .on_press_up(move |_: &PressEvent| on_press_down(false))
+        .on_press(on_press)
+        .child(Type::Mono.apply(text(sha)).w(px(SHA_W)).flex_shrink_0().style_when(move || !first(), Styled::invisible))
+        .child(Type::Meta.apply(text(author)).truncate().w(px(AUTHOR_W)).ml_2().flex_shrink_0().style_when(move || !first(), Styled::invisible))
+        .child(
+            Type::Meta
+                .apply(text(age))
+                .tabular_nums()
+                .text_right()
+                .w(px(AGE_W))
+                .ml_2()
+                .flex_shrink_0()
+                .style_when(move || !first(), Styled::invisible),
+        )
+        .child(ring);
+    view()
+        .h(px(size::DIFF_LINE))
+        .flex_row()
+        .items_center()
+        .relative()
+        .child(view().w(px(WIDTH)).flex_shrink_0())
+        .child(Type::Mono.apply(text(number)).text_right().w(px(LINE_W)).flex_shrink_0().accessibility_elements_hidden(true))
+        .child(Type::Mono.apply(text(code)).text_color(move || theme().foreground).number_of_lines(1).ml_3().flex_shrink_0())
+        .child(gutter)
+}

@@ -7,14 +7,32 @@ use nsh_core::desktop::MenuRole;
 use nsh_core::element::desktop::{MenuItem, set_application_menu};
 use nsh_core::prelude::*;
 
-use crate::commands::{self, Command, Item, MenuState, OpMenu, Role};
+use crate::commands::{self, Command, FileSubject, Item, MenuState, OpMenu, Role};
 use crate::git::Remote;
 use crate::prefs::{Prefs, prefs};
 use crate::ui::controls::editing;
 use crate::workspace::{Workspace, workspace};
 
+/// The file File History and Blame would act on (tracked): the file view's,
+/// else a single file's diff.
+fn file_subject(store: crate::store::Store) -> Option<FileSubject> {
+    if let Some(open) = store.inspect().open.get() {
+        return Some(FileSubject { path: open.path, committed: true });
+    }
+    let source = store.diff.get()?;
+    let path = source.path()?.to_owned();
+    let committed = match source {
+        crate::git::DiffSource::Unstaged(_) | crate::git::DiffSource::Staged(_) | crate::git::DiffSource::Untracked(_) => {
+            let change = store.snapshot.with(|s| crate::find::change_of(&s.staged, &s.unstaged, &path));
+            !crate::find::never_committed(change)
+        }
+        _ => true,
+    };
+    Some(FileSubject { path, committed })
+}
+
 /// What the menus follow, now (tracked).
-fn state(ws: Workspace, prefs: Prefs) -> MenuState {
+pub(super) fn state(ws: Workspace, prefs: Prefs) -> MenuState {
     let store = ws.current().map(|r| r.store);
     let active = ws.active.get();
     MenuState {
@@ -57,6 +75,7 @@ fn state(ws: Workspace, prefs: Prefs) -> MenuState {
                 rebase: op.kind == crate::operation::Kind::Rebase,
             })
         }),
+        file: store.and_then(file_subject),
     }
 }
 
@@ -93,6 +112,24 @@ pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
         Command::ShowTab(n) => {
             prefs.leave();
             ws.show_nth(n);
+        }
+        Command::Palette => super::palette::toggle(),
+        Command::SearchHistory => {
+            if let Some(s) = store {
+                if s.search().open.get_untracked() && s.search().field_focused.with(|f| *f) {
+                    s.close_search();
+                } else {
+                    s.open_search();
+                }
+            }
+        }
+        Command::FileHistory | Command::Blame => {
+            let lens = if command == Command::Blame { crate::store::Lens::Blame } else { crate::store::Lens::History };
+            if let Some(s) = store
+                && let Some(file) = untracked(|| file_subject(s)).filter(|f| f.committed)
+            {
+                s.open_file(file.path, lens);
+            }
         }
         Command::GitDocs => drop(open_url(commands::GIT_DOCS)),
         Command::GhManual => drop(open_url(commands::GH_MANUAL)),

@@ -318,6 +318,10 @@ impl Snapshot {
     }
 }
 
+/// How `git log` writes a commit for [`parse_log`]: the history's read,
+/// and the search's (`crate::find`).
+pub const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e";
+
 /// How many commits the history loads at first, and how many more each
 /// time it is scrolled near its end ([`Snapshot::load_upto`]).
 pub const HISTORY_PAGE: usize = 2000;
@@ -386,7 +390,7 @@ impl Snapshot {
                         "--topo-order",
                         "-n",
                         &n,
-                        "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e",
+                        LOG_FORMAT,
                     ],
                 )
                 .map(|out| parse_log(&out))

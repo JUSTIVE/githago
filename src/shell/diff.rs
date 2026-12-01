@@ -91,6 +91,11 @@ impl DiffMotion {
             if self.closing.with(|c| *c == Some(at)) && store.diff_opens.get_untracked() == at {
                 self.closing.replace(None);
                 store.close_diff();
+                // Opened by Space in the history: the keyboard goes back
+                // to the same row.
+                if store.focus().from_history.replace(false) {
+                    store.focus().history.set(true);
+                }
                 self.history.play(motion::enter(
                     motion::FAST,
                     Easing::EaseOut,
@@ -590,9 +595,26 @@ fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
                     store.diff_layout.set(DiffLayout::Split);
                 })),
         )
+        .child(file_more(shown))
         .child(discard_action(shown))
         .child(file_action(shown))
         .child(conflict_actions(shown))
+}
+
+/// The file's menu ([⋯]: File History, Blame, Open in Editor, Copy Path),
+/// on a single file's diff.
+fn file_more(shown: Shown) -> impl IntoElement {
+    let store = shown.store();
+    let path = move || store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
+    let name = move || path().map(|p| p.rsplit('/').next().unwrap_or_default().to_owned()).unwrap_or_default();
+    let more = element_ref();
+    icon_button_bound(Icon::More, move || SharedString::from(format!("More actions for {}", name())), move || {
+        if let Some(p) = path() {
+            super::file_menu::open_under(store, p, more);
+        }
+    })
+    .element_ref(&more)
+    .style_when(move || path().is_none(), Styled::hidden)
 }
 
 /// A line in the middle of the pane, for a diff that has nothing to draw.
@@ -737,6 +759,14 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
         }
     });
     keys(shown, dv);
+    // Opened by Space in the history: Back takes the keyboard, once the
+    // pane is laid out and the diff view has settled (a turn later, the
+    // history it hides lets go of the keyboard first).
+    if store.focus().from_history.with(|f| *f) {
+        let back = shown.back;
+        set_timeout(std::time::Duration::from_millis(50), move || back.focus());
+    }
+    super::palette::remember_focus(shown.back);
     // After a hunk button's action, once the patch is read again (a
     // different patch, or the diff of the file's other side): the same
     // button of the hunk now at that index, else Back.

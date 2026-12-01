@@ -236,6 +236,11 @@ pub fn resolve_menu(store: Store, path: String, at: Point<Points>, resolving: im
         if resolved {
             items.push(item("Restore conflict".to_owned(), Box::new(move || store.restore_conflict(p5.clone()))));
         }
+        // The file's own menu after them: File History, Blame, Open in
+        // Editor, Copy Path.
+        items.push(nsh_core::element::desktop::MenuItem::separator());
+        let committed = super::file_menu::committed(store, &path);
+        items.extend(super::file_menu::items(store, &path, committed));
         nsh_core::element::desktop::popup_menu_at(items, at).await;
     });
 }
@@ -307,7 +312,7 @@ fn conflict_row(store: Store, file: Memo<Option<FileChange>>, focusing: RowFocus
     .child(row)
 }
 
-fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing: RowFocusing) -> nsh_base::ButtonElement {
+fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing: RowFocusing) -> View {
     let path = path_of(file);
     let source = computed(move || file.with(|f| f.as_ref().map(|f| DiffSource::of_file(f, side == Side::Staged))));
     let (glyph, tone) = glyph_of(file);
@@ -343,7 +348,21 @@ fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing
         },
         actions,
     );
-    if side == Side::Unstaged { row.element_ref(&focusing.rows.with(|r| r.bound(move || (false, path().to_string())))) } else { row }
+    // The file's menu (a right-click, ⌃↩): File History, Blame, Open in
+    // Editor, Copy Path.
+    let me = element_ref();
+    let row = row
+        .on_context_menu(move |e: &ContextMenuEvent| super::file_menu::open(store, &path(), e.page_position));
+    let row = if side == Side::Unstaged { row.element_ref(&focusing.rows.with(|r| r.bound(move || (false, path().to_string())))) } else { row };
+    view()
+        .element_ref(&me)
+        .on_key_down(move |e: &KeyEvent| {
+            let m = e.modifiers;
+            if e.key == "Enter" && m.ctrl && !m.cmd && !m.alt && !m.shift {
+                super::file_menu::open_under(store, path().to_string(), me);
+            }
+        })
+        .child(row)
 }
 
 /// Two skeleton rows, for a group before the first read.

@@ -36,6 +36,13 @@ impl Row {
     pub fn is_merge(&self) -> bool {
         self.parents >= 2
     }
+
+    /// A row of limited search results: the commit's mark alone on lane
+    /// 0, no lines, as parentage between such rows is not real
+    /// (docs/design/finding-things.md, section 2).
+    pub fn mark_only(parents: usize) -> Self {
+        Row { parents: parents.min(usize::from(u8::MAX)) as u8, ..Row::default() }
+    }
 }
 
 /// Lays out commits given newest first, in topological order, as

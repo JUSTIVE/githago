@@ -6,9 +6,12 @@ mod changes;
 mod commit_menu;
 mod details;
 mod diff;
+mod file_menu;
+mod file_view;
 mod github;
 mod history;
 mod menu_bar;
+mod palette;
 mod prompt;
 mod rail;
 #[cfg(debug_assertions)]
@@ -215,6 +218,8 @@ pub fn window() -> impl IntoElement {
                 })))
                 .child(when(in_settings, settings::settings_page)),
         )
+        // ⌘K's palette, over everything, rail included.
+        .child(palette::palette_layer())
 }
 
 /// No repository open: a headline and the way to open one.
@@ -424,8 +429,9 @@ fn repository() -> impl IntoElement {
     // Escape steps back: the dialog, then the diff, then the selection.
     let prefs = prefs();
     on_key("escape", move |_| {
-        // Settings over the repository owns Escape.
-        if prefs.shown.get_untracked() {
+        // Settings over the repository owns Escape, and so does the
+        // palette over it.
+        if prefs.shown.get_untracked() || untracked(palette::is_open) {
             return;
         }
         // A second Escape while the dialog's exit plays is spent on it,
@@ -459,6 +465,8 @@ fn repository() -> impl IntoElement {
     // the focus moves to the history's selected row, else Refresh, never
     // to nothing.
     let banner_refocus = stored(false);
+    let file_open = computed(move || store.inspect().open.with(Option::is_some));
+    let file_open = move || file_open.get();
     effect(move || {
         if !in_progress.get() && banner_refocus.replace(false) {
             set_timeout(Duration::ZERO, move || {
@@ -484,21 +492,26 @@ fn repository() -> impl IntoElement {
                 .flex_row()
                 .child(sidebar::sidebar())
                 .child(
-                    // The history stays mounted under a diff, keeping its scroll.
+                    // The history stays mounted under a diff or the file
+                    // view, keeping its scroll.
                     view()
                         .flex_1()
                         .min_w(px(0.0))
                         .bind_motion(&diff_moves.history)
-                        .style_when(move || store.diff.with(Option::is_some), Styled::hidden)
+                        .style_when(move || store.diff.with(Option::is_some) || file_open(), Styled::hidden)
                         .child(history::history()),
                 )
-                .child(when(move || store.diff.with(Option::is_some), move || diff::diff_pane(diff_moves)))
+                .child(when(move || store.diff.with(Option::is_some) && !file_open(), move || diff::diff_pane(diff_moves)))
+                .child(when(file_open, move || file_view::file_pane(diff_moves)))
                 .child(
                     view()
                         .flex_shrink_0()
                         .child(dynamic(move || {
-                            // The stash pane, a commit's details, or the changes.
-                            let pane = if store.stash().selected.with(Option::is_some) {
+                            // The file's history, the stash pane, a
+                            // commit's details, or the changes.
+                            let pane = if file_open() {
+                                3
+                            } else if store.stash().selected.with(Option::is_some) {
                                 0
                             } else if store.selected.with(Option::is_some) {
                                 1
@@ -508,6 +521,7 @@ fn repository() -> impl IntoElement {
                             untracked(|| match pane {
                                 0 => stash::stash_pane().into_element(),
                                 1 => details::details().into_element(),
+                                3 => file_view::file_history_pane().into_element(),
                                 _ => changes::changes().into_element(),
                             })
                         })),

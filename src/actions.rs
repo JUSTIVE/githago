@@ -40,6 +40,9 @@ pub enum CommitAction {
     Checkout,
     /// Check out a local branch that points at the commit.
     CheckoutBranch(String),
+    /// Check out remote branch `origin/x` as a new local `x` tracking it
+    /// (the palette, when no local `x` exists).
+    CheckoutTracking(String),
     /// A new worktree beside the repository, at the commit.
     CreateWorktree,
     CreateBranch(String),
@@ -68,6 +71,7 @@ impl CommitAction {
             Self::Checkout => git(root, &["checkout", "--detach", id]).map(drop),
             // `--`: the name is a branch, never a path.
             Self::CheckoutBranch(name) => git(root, &["checkout", name, "--"]).map(drop),
+            Self::CheckoutTracking(remote) => git(root, &["checkout", "--track", remote, "--"]).map(drop),
             Self::CreateWorktree => {
                 let path = worktree_path(root, id)?;
                 git(root, &["worktree", "add", "--detach", &path.to_string_lossy(), id]).map(drop)
@@ -115,6 +119,7 @@ impl CommitAction {
         let (what, kind) = match self {
             Self::Checkout => (format!("checkout of {short}"), Kind::Checkout),
             Self::CheckoutBranch(name) => (format!("checkout of {name}"), Kind::Checkout),
+            Self::CheckoutTracking(remote) => (format!("checkout of {remote}"), Kind::Checkout),
             Self::CherryPick => (format!("cherry pick of {short}"), Kind::Keep),
             Self::RebaseOnto => (format!("rebase onto {short}"), Kind::Keep),
             Self::Reset(ResetMode::Soft) => (format!("soft reset to {short}"), Kind::Soft),

@@ -2,11 +2,13 @@
 
 pub mod actions;
 mod commands;
+mod find;
 pub mod git;
 pub mod github;
 pub mod graph;
 pub mod hunks;
 pub mod operation;
+mod palette;
 mod prefs;
 mod settings;
 mod shell;
@@ -14,6 +16,9 @@ mod store;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use store::load_hold;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use store::search_hold;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use git::probe;

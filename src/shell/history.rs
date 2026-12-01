@@ -9,10 +9,14 @@ use nsh_base::theme;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::prelude::*;
 
+use crate::find::{self, Branches, Scope};
 use crate::git::{Change, DiffSource, RefKind};
 use crate::graph::{self, Row, Seg};
-use crate::store::{Store, store};
-use crate::ui::controls::{self, RefKind as ChipKind, Size, Tone, Variant, avatar_bound, empty_state, ref_chip, skeleton, skeleton_bar};
+use crate::store::{Store, commits_text, store};
+use crate::ui::controls::{
+    self, RefKind as ChipKind, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, icon_button, matched_text,
+    ref_chip, search_field, skeleton, skeleton_bar,
+};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, graph as g, motion, size, typography::Type};
 
@@ -60,9 +64,10 @@ struct RowInfo {
 
 fn row_info(store: Store, index: usize) -> Option<RowInfo> {
     let row = store.rows.with(|r| r.get(index).copied())?;
-    store.snapshot.with(|s| {
-        let c = s.commits.get(index)?;
-        let chips = c.decorations(&s.remote);
+    let remote = store.snapshot.with(|s| s.remote.clone());
+    store.with_listed(|commits| {
+        let c = commits.get(index)?;
+        let chips = c.decorations(&remote);
         let head = c.is_head();
         let date = format_date(c.time);
         // Every name at the commit, as git spells them.
@@ -100,7 +105,7 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
 
 /// The row of the commit HEAD is at, and its lane.
 fn head_at(store: Store) -> Option<(usize, usize)> {
-    let at = store.snapshot.with(|s| s.commits.iter().position(crate::git::Commit::is_head))?;
+    let at = store.with_listed(|c| c.iter().position(crate::git::Commit::is_head))?;
     store.rows.with(|r| r.get(at).map(|r| (at, r.lane as usize)))
 }
 
@@ -296,7 +301,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let chips = computed(move || info.with(|i| i.as_ref().map(|i| (i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
-    let wip_above = computed(move || at.index() == 0 && store.change_count() > 0);
+    let wip_above = computed(move || at.index() == 0 && store.wip_shows());
     // One memo per row: a new selection reruns the bindings of the row it
     // leaves and the row it lands on, not every binding of every row.
     let is_selected = computed(move || store.selected_row.get() == Some(at.index()));
@@ -343,7 +348,11 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
         .label(field(|i| i.label.clone()))
         .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
         .focusable(false)
-        .on_press(move || store.select_row(Some(at.index())))
+        .on_press(move || {
+            store.select_row(Some(at.index()));
+            // A pressed row gives the list the keyboard: its keys follow.
+            store.focus().history.set(true);
+        })
         .on_context_menu(move |e: &ContextMenuEvent| {
             if let Some(commit) = store.commit_at(at.index()) {
                 store.select(Some(commit.id.clone()));
@@ -386,7 +395,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
                     let reach = (g::width(store.lanes.get()) - start.get() - CHIP_GAP).max(0.0);
                     chips.with(|(c, lane)| chips_view(c, *lane, selected).min_w(px(reach))).into_element()
                 }))
-                .child(Type::Body.apply(text(field(|i| i.summary.clone()))).flex_1().min_w(px(0.0)).truncate()),
+                .child(summary_view(store, info)),
         )
         .child(
             avatar_bound(field(|i| i.initials.clone()), move || info.with(|i| i.as_ref().map_or(0, |i| i.hue)), AVATAR, Tone::Tint)
@@ -394,7 +403,48 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
                 .mr(px((AUTHOR_W - AVATAR) / 2.0)),
         )
         .child(Type::Meta.apply(text(field(|i| i.date.clone()))).tabular_nums().text_right().w(px(DATE_W)).ml(px(GAP)).flex_shrink_0())
-        .child(Type::Mono.apply(text(field(|i| i.short.clone()))).text_right().w(px(ID_W)).ml(px(GAP)).flex_shrink_0())
+        .child(view().w(px(ID_W)).ml(px(GAP)).flex_shrink_0().items_end().child(short_view(store, info)))
+}
+
+/// What a search lights: the query in a Message search (`Some(text)`),
+/// the sha prefix in a Sha search.
+fn lit(store: Store, scope: Scope) -> Option<String> {
+    store.search().shown.with(|r| r.as_ref().filter(|r| r.query.scope == scope && !r.query.text().is_empty()).map(|r| r.query.text().to_owned()))
+}
+
+/// The row's summary: with its first match lit while a Message search
+/// shows (same weight, so nothing reflows).
+fn summary_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
+    let query = computed(move || lit(store, Scope::Message));
+    dynamic(move || match query.get() {
+        None => untracked(|| {
+            Type::Body.apply(text(move || info.with(|i| i.as_ref().map(|i| i.summary.clone()).unwrap_or_default()))).flex_1().min_w(px(0.0)).truncate()
+        })
+        .into_element(),
+        Some(q) => dynamic(move || {
+            let summary = info.with(|i| i.as_ref().map(|i| i.summary.to_string()).unwrap_or_default());
+            let ranges: Vec<_> = find::first_match(&summary, &q).into_iter().collect();
+            matched_text(&summary, &ranges, Type::Body).flex_1().min_w(px(0.0)).truncate().into_element()
+        }),
+    })
+}
+
+/// The row's short id: its matched prefix in `foreground` while a Sha
+/// search shows.
+fn short_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
+    let prefix = computed(move || lit(store, Scope::Sha));
+    dynamic(move || match prefix.get() {
+        None => untracked(|| Type::Mono.apply(text(move || info.with(|i| i.as_ref().map(|i| i.short.clone()).unwrap_or_default()))).text_right())
+            .into_element(),
+        Some(p) => dynamic(move || {
+            let short = info.with(|i| i.as_ref().map(|i| i.short.to_string()).unwrap_or_default());
+            let n = p.len().min(short.len());
+            let lit = short.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase()[..n]);
+            let range = 0..n;
+            let ranges: &[std::ops::Range<usize>] = if lit { std::slice::from_ref(&range) } else { &[] };
+            matched_text(&short, ranges, Type::Mono).text_right().into_element()
+        }),
+    })
 }
 
 /// Twelve rows of bars while the first read runs: a disc and a line on
@@ -434,84 +484,122 @@ fn skeleton_rows() -> impl IntoElement {
     })))
 }
 
-/// The list of commits: one stop of Tab, ↑ ↓ within; the selected row
-/// shows a ring while it has the keyboard.
+/// The list of commits: one stop of Tab; ↑ ↓, ⇞ ⇟, Home, End and ⌘↑ ⌘↓
+/// move the selection (revealed at once, so a held key never trails, and
+/// on across the page boundary), ↩ moves the keyboard into the details'
+/// files, Space opens and closes the commit's diff
+/// (docs/design/finding-things.md, C4). The selected row shows a ring
+/// while the list has the keyboard.
 fn commit_list(store: Store) -> impl IntoElement {
     let list = element_ref();
     let focused = signal(false);
-    // Asked for when the in-progress banner went with the focus in it.
+    // Asked for when the in-progress banner went with the focus in it, a
+    // row was pressed, a search closed, or Escape came back from the
+    // details or a diff.
     let me = element_ref();
+    super::palette::remember_focus(me);
     effect(move || {
         if store.focus().history.get() {
-            me.focus();
+            store.focus().in_details.replace(false);
+            set_timeout(Duration::ZERO, move || me.focus());
         }
     });
     // The rows in full view, to scroll only when the selection leaves them.
     let visible = stored(None::<(usize, usize)>);
     effect(move || {
         let Some(id) = store.focus().reveal.get() else { return };
+        // A key's step scrolls at once; a reveal from outside eases.
+        let instant = store.focus().instant.replace(false);
         let Some(row) = store.row_of(&id) else { return };
         let shown = visible.with(|v| v.is_some_and(|(a, b)| (a..=b).contains(&row)));
         if !shown {
             let above = visible.with(|v| v.is_some_and(|(a, _)| row < a));
-            list.scroll_to_index(row as u32, percentage(if above { 0.0 } else { 1.0 }), px(0.0), !reduce_motion());
+            list.scroll_to_index(row as u32, percentage(if above { 0.0 } else { 1.0 }), px(0.0), !instant && !reduce_motion());
         }
     });
     let keys = KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
     let prefs = crate::prefs::prefs();
-    // Not while Settings covers the repository.
+    // Not while Settings covers the repository, a dialog, the palette, a
+    // diff or a file view.
     let browsing = move || {
-        !prefs.shown.get_untracked() && store.prompt.with_untracked(Option::is_none) && store.diff.with_untracked(Option::is_none)
+        !prefs.shown.get_untracked()
+            && store.prompt.with_untracked(Option::is_none)
+            && store.diff.with_untracked(Option::is_none)
+            && store.inspect().open.with_untracked(Option::is_none)
+            && !untracked(super::palette::is_open)
     };
-    on_key_with("down", keys, move |_| {
-        if browsing() {
-            store.step_selection(1);
+    // A page: the rows wholly in view, less one kept for context.
+    let page = move || visible.with(|v| v.map_or(10, |(a, b)| (b - a).max(1))) as isize;
+    let bind = move |key: &'static str, f: Box<dyn Fn()>| {
+        on_key_with(key, keys, move |_| {
+            if browsing() {
+                f();
+            }
+        });
+    };
+    bind("down", Box::new(move || store.step_selection(1)));
+    bind("up", Box::new(move || store.step_selection(-1)));
+    bind("pagedown", Box::new(move || store.step_selection(page())));
+    bind("pageup", Box::new(move || store.step_selection(-page())));
+    bind("mod+down", Box::new(move || store.select_end(true)));
+    bind("end", Box::new(move || store.select_end(true)));
+    let first = move || {
+        store.select_end(false);
+        if store.selected.with_untracked(Option::is_none) {
+            list.scroll_to_index(0, percentage(0.0), px(0.0), false);
         }
-    });
-    on_key_with("up", keys, move |_| {
-        if browsing() {
-            store.step_selection(-1);
-        }
-    });
-    on_key_with("mod+down", keys, move |_| {
-        if browsing() {
-            store.select_end(true);
-        }
-    });
-    on_key_with("mod+up", keys, move |_| {
-        if browsing() {
-            store.select_end(false);
-        }
-    });
+    };
+    bind("mod+up", Box::new(first));
+    bind("home", Box::new(first));
     on_key_with("enter", keys, move |_| {
         // Only while the history has the keyboard: elsewhere Return is
-        // the focused control's.
-        if focused.get_untracked()
-            && browsing()
-            && let Some(c) = store.selected_commit.get_untracked()
-        {
-            store.open_diff(DiffSource::Commit { id: c.id, parent: c.parents.first().cloned(), path: None });
+        // the focused control's. Into the details' files.
+        if focused.get_untracked() && browsing() && store.selected.with_untracked(Option::is_some) {
+            store.focus().in_details.replace(true);
+            store.focus().details.update(|n| *n += 1);
         }
     });
+    on_key_with("space", keys, move |_| {
+        if !(focused.get_untracked() && browsing()) {
+            return;
+        }
+        // The commit's whole diff (the work in progress: all changes), its
+        // Back taking the keyboard; Space there closes it.
+        let source = match store.selected_commit.get_untracked() {
+            Some(c) => DiffSource::Commit { id: c.id, parent: c.parents.first().cloned(), path: None },
+            None if store.selected.with_untracked(Option::is_none) && store.change_count_now() > 0 => DiffSource::AgainstWorkTree("HEAD".to_owned()),
+            None => return,
+        };
+        store.focus().from_history.replace(true);
+        store.open_diff(source);
+    });
     let viewability = Viewability { item_visible_threshold: Some(Percentage(1.0)), ..Viewability::default() };
+    let label = move || {
+        SharedString::from(match store.search().shown.with(|r| r.as_ref().map(|r| r.count.unwrap_or(r.commits.len()))) {
+            Some(1) => "History, 1 matching commit".to_owned(),
+            Some(n) => format!("History, {n} matching commits"),
+            None => "History".to_owned(),
+        })
+    };
     view()
         .flex_1()
         .min_h(px(0.0))
         .focusable(true)
         .element_ref(&me)
         .role(AccessibilityRole::List)
-        .label("History")
+        .label(label)
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .child(
-            virtual_list(move || store.snapshot.with(|s| s.commits.len()), move |at| commit_row(store, at, focused))
-                .keys(move || store.snapshot.with(|s| s.commits.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
+            virtual_list(move || store.with_listed(<[crate::git::Commit]>::len), move |at| commit_row(store, at, focused))
+                .keys(move || store.with_listed(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
                 .estimated_item_size(px(t::ROW_H))
                 .viewability(viewability)
                 .on_viewable_items_change(move |v: &ViewableItems| {
                     visible.replace(v.viewable);
                 })
-                // Near the end of a history cut at its page: the next page.
+                // Near the end of a history (or results) cut at its page:
+                // the next page.
                 .on_load_more(move || store.load_more())
                 .footer(older_commits(store))
                 .element_ref(&list)
@@ -522,7 +610,7 @@ fn commit_list(store: Store) -> impl IntoElement {
 /// Under the last row while older commits may follow: a quiet line that
 /// the next page is coming (it loads as the list nears its end).
 fn older_commits(store: Store) -> impl IntoElement {
-    let more = computed(move || store.snapshot.with(|s| s.more));
+    let more = computed(move || store.listed_more());
     view()
         .h(px(t::ROW_H))
         .flex_row()
@@ -538,6 +626,7 @@ enum Shows {
     Loading,
     Failed,
     Empty,
+    NoMatch,
     Commits,
 }
 
@@ -554,9 +643,11 @@ pub fn history() -> impl IntoElement {
             );
         }
     });
+    let search = store.search();
     let shows = computed(move || match (store.loaded.get(), store.load_error.with(Option::is_some)) {
         (false, false) => Shows::Loading,
         (false, true) => Shows::Failed,
+        (true, _) if search.shown.with(|r| r.as_ref().is_some_and(|r| r.commits.is_empty())) => Shows::NoMatch,
         (true, _) if store.snapshot.with(|s| s.commits.is_empty()) => Shows::Empty,
         _ => Shows::Commits,
     });
@@ -564,7 +655,8 @@ pub fn history() -> impl IntoElement {
         .flex_1()
         .min_w(px(0.0))
         .bg(move || theme().background)
-        .child(when(move || store.loaded.get() && store.change_count() > 0, move || wip_row(store)))
+        .child(when(move || search.open.get(), move || search_band(store)))
+        .child(when(move || store.loaded.get() && store.wip_shows(), move || wip_row(store)))
         .child(dynamic(move || {
             let shows = shows.get();
             untracked(|| match shows {
@@ -583,11 +675,240 @@ pub fn history() -> impl IntoElement {
                     None,
                 )
                 .into_element(),
+                Shows::NoMatch => no_match(store).into_element(),
                 Shows::Commits => commit_list(store).into_element(),
             })
         }))
         .min_h(px(size::LIST_ROW))
 }
+
+/// The empty state of a search with no match: what limited it, and Clear
+/// filters while a chip is set.
+fn no_match(store: Store) -> impl IntoElement {
+    let search = store.search();
+    let hint = move || SharedString::from(search.query().nothing());
+    let chips = untracked(|| search.query().chip_set());
+    empty_state(
+        "No commits match",
+        Type::Title,
+        hint,
+        chips.then(|| controls::button("Clear filters", Variant::Default, Size::Md, move || store.clear_search_filters()).into_element()),
+    )
+}
+
+/// Opens a chip's native menu under `at`; `open` holds the chip's pressed
+/// fill until the menu closes.
+fn chip_menu(at: ElementRef, open: Signal<bool>, items: Vec<nsh_core::element::desktop::MenuItem>) {
+    spawn(async move {
+        let Some(place) = at.measure().await else { return };
+        open.set(true);
+        nsh_core::element::desktop::popup_menu_at(items, Point::new(place.page.x, place.page.y + place.frame.size.height)).await;
+        open.set(false);
+    });
+}
+
+/// The ten authors with most commits in the loaded history, with their
+/// counts.
+fn frequent_authors(store: Store) -> Vec<(String, usize)> {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    store.snapshot.with_untracked(|s| {
+        for c in &s.commits {
+            *counts.entry(c.author.clone()).or_default() += 1;
+        }
+    });
+    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    list.truncate(10);
+    list
+}
+
+/// The search band at the top of the history (docs/design/finding-things.md,
+/// section 2): row 1 the scope chip, the field and Close; row 2 the branch
+/// and author chips and the count. 12 pt spine, no rule, the list's own
+/// fill; it glides the history down as it opens, its content fading in.
+fn search_band(store: Store) -> impl IntoElement {
+    use nsh_core::element::desktop::MenuItem;
+    let search = store.search();
+    let field = element_ref();
+    super::palette::remember_focus(field);
+    field.on_focus_in(move || {
+        search.field_focused.replace(true);
+    });
+    field.on_focus_out(move || {
+        search.field_focused.replace(false);
+    });
+    // The field takes the keyboard as the band opens, and when asked.
+    effect(move || {
+        search.focus.get();
+        set_timeout(Duration::ZERO, move || field.focus());
+    });
+    // ↓ or ↩ in the field: into the results, the first selected when none is.
+    let into_results = move || {
+        if store.selected_row.get_untracked().is_none() {
+            store.step_selection(1);
+        }
+        store.focus().history.set(true);
+    };
+    let field_has_keys = signal(false);
+    field.on_focus_in(move || field_has_keys.set(true));
+    field.on_focus_out(move || field_has_keys.set(false));
+    effect(move || {
+        if field_has_keys.get() {
+            let keys = KeyOptions { for_focus: true, when: nsh_core::keymap::When::Always, ..KeyOptions::default() };
+            on_key_with("down", keys, move |_| into_results());
+            on_key_with("enter", keys, move |_| into_results());
+            // Escape in the field (the window's Escape is the field's to
+            // leave): the query, then the band.
+            on_key_with("escape", keys, move |_| {
+                if search.query.with_untracked(String::is_empty) {
+                    store.close_search();
+                } else {
+                    store.set_search_text(String::new());
+                }
+            });
+        }
+    });
+    let loaded = move || !store.loaded.get();
+    let (scope_at, branch_at, author_at) = (element_ref(), element_ref(), element_ref());
+    let (scope_open, branch_open, author_open) = (signal(false), signal(false), signal(false));
+    let scope_chip = filter_chip(
+        move || SharedString::from(search.scope.get().name()),
+        move || SharedString::from(format!("Search in: {}", search.scope.get().name())),
+        || false,
+        scope_open,
+        loaded,
+        move || {
+            let now = search.scope.get_untracked();
+            let items = Scope::ALL
+                .iter()
+                .map(|&s| MenuItem::new(s.name()).checked(s == now).on_select(move || store.set_search_scope(s)))
+                .collect();
+            chip_menu(scope_at, scope_open, items);
+        },
+    )
+    .element_ref(&scope_at);
+    let branch_label = move || match search.branches.get() {
+        Branches::Current => SharedString::from(format!("Current branch ({})", store.head_name())),
+        b => SharedString::from(b.name()),
+    };
+    let branch_chip = filter_chip(
+        move || SharedString::from(search.branches.get().name()),
+        move || SharedString::from(format!("Branches: {}", branch_label())),
+        move || search.branches.get() != Branches::All,
+        branch_open,
+        loaded,
+        move || {
+            let now = search.branches.get_untracked();
+            let head = untracked(|| store.head_name());
+            let items = Branches::ALL
+                .iter()
+                .map(|&b| {
+                    let label = if b == Branches::Current { format!("Current branch ({head})") } else { b.name().to_owned() };
+                    MenuItem::new(label).checked(b == now).on_select(move || store.set_search_branches(b))
+                })
+                .collect();
+            chip_menu(branch_at, branch_open, items);
+        },
+    )
+    .element_ref(&branch_at);
+    let author_name = move || search.author.get().unwrap_or_else(|| "Anyone".to_owned());
+    let author_chip = filter_chip(
+        move || SharedString::from(author_name()),
+        move || SharedString::from(format!("Author: {}", author_name())),
+        move || search.author.with(Option::is_some),
+        author_open,
+        loaded,
+        move || {
+            let now = search.author.get_untracked();
+            let mut items = vec![MenuItem::new("Anyone").checked(now.is_none()).on_select(move || store.set_search_author(None)), MenuItem::separator()];
+            for (name, n) in frequent_authors(store) {
+                let chosen = now.as_deref() == Some(name.as_str());
+                let pick = name.clone();
+                items.push(MenuItem::new(format!("{name} · {n}")).checked(chosen).on_select(move || store.set_search_author(Some(pick.clone()))));
+            }
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new("Type a name…").on_select(move || {
+                store.set_search_scope(Scope::Author);
+                search.focus.update(|n| *n += 1);
+            }));
+            chip_menu(author_at, author_open, items);
+        },
+    )
+    .element_ref(&author_at);
+    // `Searching…` only once a run has gone on for 150 ms.
+    let slow = signal(false);
+    effect(move || {
+        let on = search.searching.get();
+        slow.set(false);
+        if on {
+            set_timeout(SEARCH_SLOW, move || {
+                if search.searching.get_untracked() {
+                    slow.set(true);
+                }
+            });
+        }
+    });
+    let count = move || {
+        if search.error.with(Option::is_some) {
+            return SharedString::from("Search failed");
+        }
+        if slow.get() {
+            return SharedString::from("Searching…");
+        }
+        SharedString::from(search.shown.with(|r| match r {
+            Some(r) => match r.count {
+                Some(n) => commits_text(n, false),
+                None => commits_text(r.commits.len(), r.more),
+            },
+            None => String::new(),
+        }))
+    };
+    let invalid = move || {
+        let q = search.query();
+        q.invalid().map(str::to_owned).or_else(|| search.error.get().map(|e| e.to_string()))
+    };
+    let arrive = motion().entering(motion::fade());
+    view()
+        .px_3()
+        .pt_2()
+        .pb_2()
+        .gap_2()
+        .flex_shrink_0()
+        .bg(move || theme().background)
+        .role(AccessibilityRole::Group)
+        .label("Search history")
+        .bind_motion(&arrive)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(scope_chip)
+                .child(search_field(
+                    move || SharedString::from(search.scope.get().placeholder()),
+                    move || SharedString::from(search.scope.get().field_name()),
+                    move || search.query.get(),
+                    move |t| store.set_search_text(t),
+                    field,
+                ))
+                .child(icon_button(Icon::Close, "Close search", move || store.close_search())),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(branch_chip)
+                .child(author_chip)
+                .child(view().flex_1())
+                .child(Type::Meta.apply(text(count)).tabular_nums().flex_shrink_0().number_of_lines(1)),
+        )
+        .child(field_error(invalid))
+}
+
+/// How long a search runs before the count says `Searching…`.
+const SEARCH_SLOW: Duration = Duration::from_millis(motion::REVEAL_DELAY as u64);
 
 #[cfg(test)]
 mod tests {

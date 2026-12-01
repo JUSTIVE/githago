@@ -8,12 +8,21 @@ use nsh_core::prelude::*;
 use crate::ui::controls::glide;
 
 use crate::actions::CommitAction;
+use crate::find;
 use crate::git::{self, BranchOp, Commit, CommitDetail, DiffSource, Discard, FileChange, Op, Remote, Snapshot, StashOp};
 use crate::github::{self, Hub};
 use crate::graph::{self, Row};
 use crate::hunks::{Apply, Pick, Take};
 use crate::operation::{self, Follow, MergePlan, Operation, PushPlan, RemoteUrl};
 use crate::undo::{History, Kind, Position, Refused, Step};
+
+mod inspect;
+mod search;
+
+pub use inspect::{Inspect, Lens};
+pub use search::{Search, commits_text};
+#[cfg(debug_assertions)]
+pub use search::search_hold;
 
 /// What the changes panel lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -368,7 +377,9 @@ pub struct Store {
     /// What to scroll into view or focus ([`Focusing`]), and the open
     /// diff's line selection, focused hunk and a stopped stash
     /// ([`Progress`]): one handle, so `Store` stays small to copy.
-    handles: Stored<(Focusing, Progress)>,
+    /// The history search and the file view (docs/design/finding-things.md)
+    /// share it too.
+    handles: Stored<(Focusing, Progress, Search, Inspect)>,
     /// What Undo and Redo can move HEAD back and forth over.
     pub history: Signal<History>,
     /// The repository loads `refresh` has started and applied, and the
@@ -415,6 +426,18 @@ pub struct Focusing {
     /// Set to focus the history's list (its selected row): the banner
     /// went with the keyboard's focus in it.
     pub history: Signal<bool>,
+    /// The next reveal is a key's step: it scrolls at once, never eased,
+    /// so a held key never trails (docs/design/finding-things.md, C4).
+    pub instant: Stored<bool>,
+    /// Bumped by ↩ in the history: the details' first file row takes the
+    /// keyboard.
+    pub details: Signal<u64>,
+    /// The keyboard is in the details pane: Escape brings it back to the
+    /// history before it clears the selection.
+    pub in_details: Stored<bool>,
+    /// A diff opened by Space in the history: its Back takes the keyboard,
+    /// and closing it gives the keyboard back to the history.
+    pub from_history: Stored<bool>,
 }
 
 /// The selected stash: its commit id (the stash pane, its diff), by id,
@@ -443,23 +466,74 @@ struct Marks {
     glide_next: bool,
     /// Where the focus goes as that read lands ([`RowFocus`]).
     focus_next: Option<RowFocus>,
+    /// A key's step past the last loaded row, applied when the next page
+    /// of the same list lands ([`KeyStep`]).
+    pending: Option<KeyWait>,
+}
+
+/// A key's step waiting for a page: the step, the rows its list had, and
+/// which list it was pressed in (specs/HistoryKeyStep.tla, `pending`).
+#[derive(Clone, Debug, PartialEq)]
+struct KeyWait {
+    step: KeyStep,
+    at: usize,
+    /// `None`: the history; else the query whose results were listed. A
+    /// step whose list is no longer the one listed is let go, never
+    /// applied to another (`StepInOwnList`).
+    list: Option<find::Query>,
+}
+
+/// A step of the history's keys waiting for the next page: `by` rows past
+/// the last, or the new last row (End).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyStep {
+    By(isize),
+    End,
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
         let snapshot = signal(Snapshot::default());
+        let search = Search::new();
+        // The rows the history lists: the search's results while it shows
+        // some (a one-lane column when they are limited: their parentage is
+        // not real), else the snapshot's.
         let rows = computed(move || {
-            snapshot.with(|s| graph::layout(s.commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice()))))
+            let layout = |commits: &[Commit]| graph::layout(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice())));
+            let limited = search.shown.with(|r| r.as_ref().map(|r| r.query.limited()));
+            match limited {
+                Some(true) => search.shown.with(|r| {
+                    r.as_ref().map_or_else(Vec::new, |r| r.commits.iter().map(|c| graph::Row::mark_only(c.parents.len())).collect())
+                }),
+                Some(false) => search.shown.with(|r| r.as_ref().map_or_else(Vec::new, |r| layout(&r.commits))),
+                None => snapshot.with(|s| layout(&s.commits)),
+            }
         });
         let lanes = computed(move || rows.with(|r| graph::width(r)).clamp(1, graph::MAX_LANES));
         let selected: Signal<Option<String>> = signal(None);
+        let listed = move |f: &mut dyn FnMut(&[Commit])| {
+            if search.shown.with(Option::is_some) {
+                search.shown.with(|r| f(r.as_ref().map_or(&[][..], |r| &r.commits)));
+            } else {
+                snapshot.with(|s| f(&s.commits));
+            }
+        };
         let selected_row = computed(move || {
             let id = selected.get()?;
-            snapshot.with(|s| s.commits.iter().position(|c| c.id == id))
+            let mut at = None;
+            listed(&mut |c| at = c.iter().position(|c| c.id == id));
+            at
         });
+        // The selected commit: its row's, or, while the search does not
+        // list it, the history's (the details stay on the right).
         let selected_commit = computed(move || {
-            let at = selected_row.get()?;
-            snapshot.with(|s| s.commits.get(at).cloned())
+            let id = selected.get()?;
+            let mut found = None;
+            match selected_row.get() {
+                Some(at) => listed(&mut |c| found = c.get(at).cloned()),
+                None => found = snapshot.with(|s| s.commits.iter().find(|c| c.id == id).cloned()),
+            }
+            found
         });
         let this = Self {
             dir: stored(dir),
@@ -505,6 +579,10 @@ impl Store {
                     reveal: signal_with(None, SignalEquals::Never),
                     row: signal_with(None, SignalEquals::Never),
                     history: signal_with(false, SignalEquals::Never),
+                    instant: stored(false),
+                    details: signal(0),
+                    in_details: stored(false),
+                    from_history: stored(false),
                 },
                 Progress {
                     lines: signal(None),
@@ -512,6 +590,8 @@ impl Store {
                     stash: signal(None),
                     resolved: signal(Vec::new()),
                 },
+                search,
+                Inspect::new(),
             )),
             history: signal(History::default()),
             loads: stored(Loads::default()),
@@ -521,7 +601,51 @@ impl Store {
         this.follow_selection();
         this.follow_diff();
         this.follow_stash();
+        this.follow_pages();
+        this.follow_file();
         this
+    }
+
+    /// The history search.
+    pub fn search(&self) -> Search {
+        self.handles.with(|h| h.2)
+    }
+
+    /// The file view: a file's history and blame.
+    pub fn inspect(&self) -> Inspect {
+        self.handles.with(|h| h.3)
+    }
+
+    /// `f` of the commits the history lists now (tracked): the search's
+    /// results while it shows some, else the snapshot's.
+    pub fn with_listed<R>(&self, f: impl FnOnce(&[Commit]) -> R) -> R {
+        let search = self.search();
+        if search.shown.with(Option::is_some) {
+            search.shown.with(|r| f(r.as_ref().map_or(&[][..], |r| &r.commits)))
+        } else {
+            self.snapshot.with(|s| f(&s.commits))
+        }
+    }
+
+    /// [`Store::with_listed`], untracked.
+    pub fn with_listed_untracked<R>(&self, f: impl FnOnce(&[Commit]) -> R) -> R {
+        untracked(|| self.with_listed(f))
+    }
+
+    /// Whether older rows may follow the listed ones (tracked).
+    pub fn listed_more(&self) -> bool {
+        let search = self.search();
+        if search.shown.with(Option::is_some) {
+            search.shown.with(|r| r.as_ref().is_some_and(|r| r.more))
+        } else {
+            self.snapshot.with(|s| s.more)
+        }
+    }
+
+    /// The work in progress row shows: changes, and no search limiting
+    /// the list (a branch scope alone keeps it).
+    pub fn wip_shows(&self) -> bool {
+        self.change_count() > 0 && !self.search().shown.with(|r| r.as_ref().is_some_and(|r| r.query.limited()))
     }
 
     /// What to scroll into view or focus.
@@ -659,7 +783,10 @@ impl Store {
                             // The selection stays on its commit; one the
                             // history no longer has is let go.
                             let gone = this.selected.with_untracked(|id| {
-                                id.as_ref().is_some_and(|id| !snapshot.commits.iter().any(|c| &c.id == id))
+                                id.as_ref().is_some_and(|id| {
+                                    !snapshot.commits.iter().any(|c| &c.id == id)
+                                        && !this.search().shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.commits.iter().any(|c| &c.id == id)))
+                                })
                             });
                             if gone {
                                 this.selected.set(None);
@@ -689,7 +816,23 @@ impl Store {
                             if after_stop && snapshot.operation.is_none() && snapshot.conflicted() == 0 && progress.stash.with_untracked(Option::is_none) {
                                 progress.resolved.set(Vec::new());
                             }
+                            // HEAD or the shown file's change moved: the
+                            // file view's history is read again
+                            // (specs/FileViewRefresh.tla, `LoadApply`).
+                            let file_moved = this.inspect().open.with_untracked(|o| {
+                                o.as_ref().is_some_and(|o| {
+                                    this.snapshot.with_untracked(|old| {
+                                        let tip = |s: &Snapshot| s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone());
+                                        tip(old) != tip(&snapshot)
+                                            || find::change_of(&old.staged, &old.unstaged, &o.path).is_some()
+                                                != find::change_of(&snapshot.staged, &snapshot.unstaged, &o.path).is_some()
+                                    })
+                                })
+                            });
                             this.snapshot.set(snapshot);
+                            if file_moved {
+                                this.reread_file_log();
+                            }
                             if let Some(focus) = focus {
                                 this.focus().row.set(Some(focus));
                             }
@@ -698,6 +841,11 @@ impl Store {
                                 this.marks.with(|m| m.wave = true);
                                 this.loaded.set(true);
                             }
+                            // A search shown runs again over the new
+                            // read, its results staying until the rerun's
+                            // land (specs/HistorySearch.tla, `Refresh`).
+                            this.rerun_search();
+                            this.seek_landed();
                         }
                         // A failed read is a baseline too: the watcher reads
                         // again once something changes, not on every check.
@@ -893,6 +1041,12 @@ impl Store {
     /// more. Asked again before that read lands, it does nothing: the
     /// limit is already past the rows (specs/HistoryPage.tla, `More`).
     pub fn load_more(&self) {
+        // The search's results page through the search
+        // (specs/HistorySearch.tla, `Page`).
+        if self.search().shown.with_untracked(Option::is_some) {
+            self.search_page();
+            return;
+        }
         let (more, len) = self.snapshot.with_untracked(|s| (s.more, s.commits.len()));
         if !more || self.loads.with(|l| l.limit) > len {
             return;
@@ -1385,6 +1539,8 @@ impl Store {
 
     /// Selects commit `id` (`None`: the work in progress), closing a diff.
     pub fn select(&self, id: Option<String>) {
+        // Any other selection lets a key's step waiting for a page go.
+        self.marks.with(|m| m.pending = None);
         batch(|| {
             self.selected.set(id);
             self.stash().selected.set(None);
@@ -1525,7 +1681,7 @@ impl Store {
 
     /// Selects the commit at history row `row`.
     pub fn select_row(&self, row: Option<usize>) {
-        let id = row.and_then(|i| self.snapshot.with_untracked(|s| s.commits.get(i).map(|c| c.id.clone())));
+        let id = row.and_then(|i| self.with_listed_untracked(|c| c.get(i).map(|c| c.id.clone())));
         self.select(id);
     }
 
@@ -1543,8 +1699,7 @@ impl Store {
     /// into view: a press from outside the history (a ref, a parent). A
     /// commit the history does not show is not selected.
     pub fn select_and_reveal(&self, id: &str) {
-        let Some(id) = self.snapshot.with_untracked(|s| s.commits.iter().find(|c| c.id.starts_with(id)).map(|c| c.id.clone()))
-        else {
+        let Some(id) = self.with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(id)).map(|c| c.id.clone())) else {
             return;
         };
         batch(|| {
@@ -1555,26 +1710,37 @@ impl Store {
 
     /// The history row of commit `id` (a full or abbreviated sha), now.
     pub fn row_of(&self, id: &str) -> Option<usize> {
-        self.snapshot.with_untracked(|s| s.commits.iter().position(|c| c.id.starts_with(id)))
+        self.with_listed_untracked(|c| c.iter().position(|c| c.id.starts_with(id)))
     }
 
+    /// Selects row `row` from a key: revealed at once, not eased.
     fn reveal_row(&self, row: usize) {
-        if let Some(id) = self.snapshot.with_untracked(|s| s.commits.get(row).map(|c| c.id.clone())) {
+        if let Some(id) = self.with_listed_untracked(|c| c.get(row).map(|c| c.id.clone())) {
+            self.focus().instant.replace(true);
             self.select_and_reveal(&id);
         }
     }
 
-    /// Moves the history's selection by `by` rows (↑ ↓), from the work in
-    /// progress (above the first commit, while it shows) to the last.
+    /// Moves the history's selection by `by` rows (↑ ↓, ⇞ ⇟), from the
+    /// work in progress (above the first commit, while it shows) to the
+    /// last loaded row. A step forward from the last loaded row while
+    /// older ones may follow asks for the next page and waits for it: the
+    /// step is applied as the page lands (specs/HistoryPage.tla). A
+    /// selected commit the search does not list counts as above the first.
     pub fn step_selection(&self, by: isize) {
-        let count = self.snapshot.with_untracked(|s| s.commits.len());
+        let count = self.with_listed_untracked(<[Commit]>::len);
         if count == 0 {
             return;
         }
-        let wip = self.change_count_untracked() > 0;
+        let wip = untracked(|| self.wip_shows());
         let at = self.selected_row.get_untracked().map_or(-1, |i| i as isize);
         let low = if wip { -1 } else { 0 };
-        let next = (at + by).clamp(low, count as isize - 1);
+        let last = count as isize - 1;
+        if by > 0 && at == last && untracked(|| self.listed_more()) {
+            self.wait_for_page(KeyStep::By(by.min(1)), count);
+            return;
+        }
+        let next = (at + by).clamp(low, last);
         if next < 0 {
             self.select(None);
         } else {
@@ -1582,23 +1748,104 @@ impl Store {
         }
     }
 
-    /// Selects the first or last commit (⌘↑ ⌘↓).
+    /// Selects the first or last row (Home, End, ⌘↑ ⌘↓): the first is the
+    /// work in progress while it shows; the last is the last loaded, and
+    /// End there again, with older rows to follow, loads the next page and
+    /// goes to its end.
     pub fn select_end(&self, last: bool) {
-        let count = self.snapshot.with_untracked(|s| s.commits.len());
-        if count > 0 {
-            self.reveal_row(if last { count - 1 } else { 0 });
+        let count = self.with_listed_untracked(<[Commit]>::len);
+        if !last {
+            if untracked(|| self.wip_shows()) {
+                self.select(None);
+            } else if count > 0 {
+                self.reveal_row(0);
+            }
+            return;
         }
+        if count == 0 {
+            return;
+        }
+        let at = self.selected_row.get_untracked();
+        if at == Some(count - 1) && untracked(|| self.listed_more()) {
+            self.wait_for_page(KeyStep::End, count);
+        } else {
+            self.reveal_row(count - 1);
+        }
+    }
+
+    /// Which list the history shows now: `None` the history itself, else
+    /// the query of the results shown (untracked).
+    fn listed_list(&self) -> Option<find::Query> {
+        self.search().shown.with_untracked(|r| r.as_ref().map(|r| r.query.clone()))
+    }
+
+    /// A key's step waits for the next page: asked for once, the step
+    /// kept (at most a page ahead), with the list it was pressed in, until
+    /// that list's page lands.
+    fn wait_for_page(&self, step: KeyStep, count: usize) {
+        let list = self.listed_list();
+        self.marks.with(|m| {
+            let step = match (m.pending.as_ref().filter(|p| p.list == list).map(|p| p.step), step) {
+                (Some(KeyStep::By(a)), KeyStep::By(b)) => KeyStep::By((a + b).min(git::HISTORY_PAGE as isize)),
+                _ => step,
+            };
+            m.pending = Some(KeyWait { step, at: count, list });
+        });
+        self.load_more();
+    }
+
+    /// Applies a key's step waiting for a page once the listed rows grow
+    /// past where it was asked; lets it go once no more can follow, or
+    /// once another list shows (the search's results landing, the band
+    /// closing: specs/HistoryKeyStep.tla, `Settle`). While its list waits
+    /// at the same length with more to come (a rerun replaced it), the
+    /// page is asked for again.
+    fn follow_pages(&self) {
+        let this = *self;
+        effect(move || {
+            let len = this.with_listed(<[Commit]>::len);
+            let more = this.listed_more();
+            untracked(|| {
+                let Some(KeyWait { step, at, list }) = this.marks.with(|m| m.pending.clone()) else { return };
+                if list != this.listed_list() {
+                    this.marks.with(|m| m.pending = None);
+                } else if len > at {
+                    this.marks.with(|m| m.pending = None);
+                    let row = match step {
+                        KeyStep::By(n) => (at as isize - 1 + n).clamp(0, len as isize - 1) as usize,
+                        KeyStep::End => len - 1,
+                    };
+                    this.reveal_row(row);
+                } else if !more {
+                    this.marks.with(|m| m.pending = None);
+                } else {
+                    this.load_more();
+                }
+            });
+        });
+    }
+
+    /// How many files changed, untracked.
+    pub fn change_count_now(&self) -> usize {
+        self.change_count_untracked()
     }
 
     fn change_count_untracked(&self) -> usize {
         self.snapshot.with_untracked(|s| s.staged.len() + s.unstaged.len())
     }
 
-    /// Escape: closes the dialog, else the diff, else the selection.
-    /// `close_prompt` and `close_diff` are how those leave (they play
-    /// their exits).
+    /// Escape: closes the dialog, else lets go of the diff's line
+    /// selection, then its focused hunk, then closes the diff, else the
+    /// file view, else clears the search's query, then closes its band,
+    /// else brings the keyboard back from the details to the history, else
+    /// lets go of the stash, then the selection
+    /// (docs/design/finding-things.md, section 6). `close_prompt` and
+    /// `close_diff` are how those leave (they play their exits).
     pub fn step_back(&self, close_prompt: impl FnOnce(), close_diff: impl FnOnce()) {
         let progress = self.progress();
+        let search = self.search();
+        let focus = self.focus();
+        let file_view = self.inspect().open.with_untracked(Option::is_some);
         if self.prompt.with_untracked(Option::is_some) {
             close_prompt();
         } else if self.diff.with_untracked(Option::is_some) && progress.lines.with_untracked(Option::is_some) {
@@ -1606,8 +1853,18 @@ impl Store {
             progress.lines.set(None);
         } else if self.diff.with_untracked(Option::is_some) && progress.hunk.with_untracked(Option::is_some) {
             progress.hunk.set(None);
-        } else if self.diff.with_untracked(Option::is_some) {
+        } else if self.diff.with_untracked(Option::is_some) && !file_view {
             close_diff();
+        } else if file_view {
+            self.close_file();
+        } else if search.open.get_untracked() && search.query.with_untracked(|q| !q.is_empty()) {
+            self.set_search_text(String::new());
+        } else if search.open.get_untracked() {
+            self.close_search();
+        } else if focus.in_details.with(|d| *d) && self.selected.with_untracked(Option::is_some) {
+            // Into the details with ↩: back to the same row of the history.
+            focus.in_details.replace(false);
+            focus.history.set(true);
         } else if self.stash().selected.with_untracked(Option::is_some) {
             self.leave_stash();
         } else if self.selected.get_untracked().is_some() {
@@ -1896,7 +2153,7 @@ impl Store {
     }
 
     pub fn commit_at(&self, index: usize) -> Option<Commit> {
-        self.snapshot.with(|s| s.commits.get(index).cloned())
+        self.with_listed(|c| c.get(index).cloned())
     }
 
     /// The branch checked out, "detached" without one; nothing before the

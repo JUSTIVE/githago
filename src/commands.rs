@@ -51,6 +51,14 @@ pub enum Command {
     PopStash,
     /// Shows the `n`th tab (from 0).
     ShowTab(usize),
+    /// View ▸ Command Palette… (⌘K): opens or closes the palette
+    /// (docs/design/finding-things.md, G6).
+    Palette,
+    /// View ▸ Search History (⌘F): the history's search band.
+    SearchHistory,
+    /// View ▸ File History (⇧⌘H) and Blame (⇧⌘B) of the file in view (A16).
+    FileHistory,
+    Blame,
     GitDocs,
     GhManual,
 }
@@ -105,6 +113,17 @@ pub struct MenuState {
     pub upstream: bool,
     /// An operation in progress (A11).
     pub operation: Option<OpMenu>,
+    /// The file the window is about (a single file's diff, the file
+    /// view): File History and Blame act on it.
+    pub file: Option<FileSubject>,
+}
+
+/// The file File History and Blame would show.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FileSubject {
+    pub path: String,
+    /// It has been committed: a new or untracked file has no history yet.
+    pub committed: bool,
 }
 
 /// An operation in progress, as the Repository menu offers it.
@@ -204,7 +223,7 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
                 Item::Role(Role::SelectAll),
             ],
         },
-        Menu { title: "View", items: vec![action("Refresh", Some("mod+r"), Command::Refresh, browsing)] },
+        Menu { title: "View", items: view(state, browsing) },
         Menu { title: "Repository", items: repository(state, remote, free) },
         Menu { title: "Window", items: window },
         Menu {
@@ -214,6 +233,25 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
                 action("GitHub CLI Manual", None, Command::GhManual, true),
             ],
         },
+    ]
+}
+
+/// The View menu: the palette (any time no dialog is up; it works over
+/// Settings too), the history's search, a file's history and blame, then
+/// Refresh.
+fn view(state: &MenuState, browsing: bool) -> Vec<Item> {
+    let file = browsing && state.file.as_ref().is_some_and(|f| f.committed);
+    let (history, blame) = match &state.file {
+        Some(f) if !f.committed => ("File History · not committed yet", "Blame · not committed yet"),
+        _ => ("File History", "Blame"),
+    };
+    vec![
+        action("Command Palette…", Some("mod+k"), Command::Palette, !state.dialog),
+        action("Search History", Some("mod+f"), Command::SearchHistory, browsing),
+        action(history, Some("mod+shift+h"), Command::FileHistory, file),
+        action(blame, Some("mod+shift+b"), Command::Blame, file),
+        Item::Separator,
+        action("Refresh", Some("mod+r"), Command::Refresh, browsing),
     ]
 }
 
@@ -319,6 +357,10 @@ mod tests {
             ("mod+alt+shift+s", Command::PopStash),
             ("mod+1", Command::ShowTab(0)),
             ("mod+2", Command::ShowTab(1)),
+            ("mod+k", Command::Palette),
+            ("mod+f", Command::SearchHistory),
+            ("mod+shift+h", Command::FileHistory),
+            ("mod+shift+b", Command::Blame),
         ] {
             assert!(keys.contains(&want), "{want:?} in {keys:?}");
         }
@@ -333,16 +375,44 @@ mod tests {
     }
 
     /// No two items share a shortcut, nor does one take the sidebar
-    /// filter's ⌥⌘F (bound in the window).
+    /// filter's ⌥⌘F (bound in the window); the palette, search, file
+    /// history and blame keys are among them.
     #[test]
     fn no_shortcut_clashes() {
         let op = OpMenu { name: "Rebase".into(), done: false, resolved: true, skip: true, abort: true, rebase: true };
-        let all = MenuState { tabs: vec![(String::new(), false); 9], upstream: true, operation: Some(op), ..shown() };
+        let file = Some(FileSubject { path: "src/store.rs".into(), committed: true });
+        let all = MenuState { tabs: vec![(String::new(), false); 9], upstream: true, operation: Some(op), file, ..shown() };
         let keys: Vec<&str> = shortcuts(&menu_bar(&all)).into_iter().map(|(k, ..)| k).collect();
         for (i, k) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(k), "{k} twice in {keys:?}");
         }
         assert!(!keys.contains(&"mod+alt+f"));
+        for k in ["mod+k", "mod+f", "mod+shift+h", "mod+shift+b"] {
+            assert!(keys.contains(&k), "{k} in {keys:?}");
+        }
+    }
+
+    /// File History and Blame act on the file in view, never on one with
+    /// no commit yet; the palette waits only for a dialog.
+    #[test]
+    fn finding_things_follow_the_window() {
+        let menus = menu_bar(&shown());
+        assert!(enabled(&menus, "View", "Command Palette…"));
+        assert!(enabled(&menus, "View", "Search History"));
+        assert!(!enabled(&menus, "View", "File History"), "no file in view");
+        let file = Some(FileSubject { path: "a.txt".into(), committed: true });
+        let menus = menu_bar(&MenuState { file, ..shown() });
+        assert!(enabled(&menus, "View", "File History"));
+        assert!(enabled(&menus, "View", "Blame"));
+        let new = Some(FileSubject { path: "new.txt".into(), committed: false });
+        let menus = menu_bar(&MenuState { file: new, ..shown() });
+        assert!(!enabled(&menus, "View", "File History · not committed yet"));
+        assert!(!enabled(&menus, "View", "Blame · not committed yet"));
+        let menus = menu_bar(&MenuState { dialog: true, ..shown() });
+        assert!(!enabled(&menus, "View", "Command Palette…"));
+        let menus = menu_bar(&MenuState { settings_shown: true, ..shown() });
+        assert!(enabled(&menus, "View", "Command Palette…"));
+        assert!(!enabled(&menus, "View", "Search History"));
     }
 
     #[test]

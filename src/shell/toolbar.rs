@@ -11,7 +11,7 @@ use nsh_core::{
 use crate::git::Remote;
 use crate::prefs::prefs;
 use crate::store::{Store, store};
-use crate::ui::controls::{IconSize, busy_icon_button, hint_bound, tool_button, tool_button_why, with_hint};
+use crate::ui::controls::{IconSize, busy_icon_button, hint_bound, tool_button, tool_button_why, tool_toggle, with_hint};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, typography::Type};
 
@@ -302,6 +302,17 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
                     .element_ref(&refresh),
                 "Refresh (⌘R)",
             ),
-            later(Icon::Search, "Search"),
+            // The history's search band (⌘F), selected while it shows.
+            with_hint(
+                tool_toggle(Icon::Search, "Search history", move || store.search().open.get(), move || {
+                    if store.search().open.get_untracked() {
+                        store.close_search();
+                    } else {
+                        store.open_search();
+                    }
+                })
+                .disabled(move || !store.loaded.get()),
+                "Search history (⌘F)",
+            ),
         ]))
 }
