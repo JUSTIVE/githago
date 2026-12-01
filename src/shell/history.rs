@@ -18,20 +18,42 @@ use crate::ui::controls::{
     ref_chip, search_field, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
-use crate::ui::theme::{self as t, graph as g, motion, size, typography::Type};
+use crate::ui::theme::row_fit::{AUTHOR_W, DATE_W, GAP, ID_W, MARK_GAP};
+use crate::ui::theme::{self as t, RowFit, graph as g, motion, row_fit, size, typography::Type};
 
 const AVATAR: f32 = 20.0;
-const AUTHOR_W: f32 = 28.0;
-const DATE_W: f32 = 80.0;
-/// The id and, before it, its checks' mark (B3).
-const ID_W: f32 = 64.0 + size::GLYPH_SM + MARK_GAP;
-const MARK_GAP: f32 = 6.0;
-/// Between the message, author, date and id columns.
-const GAP: f32 = 12.0;
 /// Before the chips in the refs column; they run up to the graph.
 const REFS_INSET: f32 = 4.0;
 /// Chips shown before `+N`.
 const MAX_CHIPS: usize = 2;
+
+/// The columns every row of the history takes at its width
+/// (docs/design/history-rows.md).
+type Fit = Memo<RowFit>;
+
+/// The width a commit's chips want: its first [`MAX_CHIPS`] chips whole,
+/// 4 pt apart, then `+N`.
+fn chip_set_width(chips: &[crate::git::Decoration]) -> f32 {
+    const GAP: f32 = 4.0;
+    let shown = chips.iter().take(MAX_CHIPS).map(|d| controls::ref_chip_width(&d.name, d.remote_too)).collect::<Vec<_>>();
+    let mut w = shown.iter().sum::<f32>() + GAP * shown.len().saturating_sub(1) as f32;
+    let more = chips.len().saturating_sub(MAX_CHIPS);
+    if more > 0 {
+        w += GAP + measure_text("400 12px system-ui", &format!("+{more}")).0;
+    }
+    w
+}
+
+/// The refs column the listing wants: its widest chip set and the inset,
+/// up to [`row_fit::REFS_MAX`]; 0 when no listed commit has a ref. Only
+/// decorated commits are measured.
+fn listed_refs_width(store: Store) -> f32 {
+    let remote = store.snapshot.with(|s| s.remote.clone());
+    let widest = store.with_listed(|commits| {
+        commits.iter().filter(|c| !c.refs.is_empty()).map(|c| chip_set_width(&c.decorations(&remote))).fold(0.0, f32::max)
+    });
+    if widest > 0.0 { (widest + REFS_INSET).min(row_fit::REFS_MAX) } else { 0.0 }
+}
 
 /// `YYYY-MM-DD` of a Unix time, in UTC.
 pub fn format_date(secs: i64) -> String {
@@ -192,7 +214,7 @@ fn paint_wip(lanes: usize, head: Option<(usize, usize)>) -> Painter {
 }
 
 /// The first row: the work in progress, with how many files changed how.
-fn wip_row(store: Store) -> impl IntoElement {
+fn wip_row(store: Store, fit: Fit) -> impl IntoElement {
     let counts = computed(move || {
         store.snapshot.with(|s| {
             let mut c = (0usize, 0usize, 0usize);
@@ -243,10 +265,10 @@ fn wip_row(store: Store) -> impl IntoElement {
         .active(|s| s.bg(move || theme().secondary))
         .relative()
         .child(controls::selection_fill(selected, || false))
-        .child(refs_column())
+        .child(refs_column(fit))
         .child(
             canvas(move || paint_wip(store.lanes.get(), head.get()))
-                .w(move || px(g::width(store.lanes.get())))
+                .w(move || px(fit.get().graph))
                 .h(px(t::ROW_H))
                 .flex_shrink_0()
                 .overflow_hidden()
@@ -272,11 +294,20 @@ fn wip_row(store: Store) -> impl IntoElement {
         )
 }
 
-/// The refs column at a row's leading edge, before the graph: the same
+/// The refs column at a row's leading edge, before the graph: the fit's
 /// width on every row (the work in progress, skeletons), chips or not, its
-/// content right-aligned toward the graph.
-fn refs_column() -> View {
-    view().w(px(t::REFS_W)).h(px(t::ROW_H)).flex_shrink_0().flex_row().items_center().justify_end().pl(px(REFS_INSET))
+/// content right-aligned toward the graph; nothing when the listing has no
+/// refs.
+fn refs_column(fit: Fit) -> View {
+    view()
+        .w(move || px(fit.get().refs))
+        .h(px(t::ROW_H))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .pl(px(REFS_INSET))
+        .style_when(move || fit.get().refs <= 0.0, Styled::hidden)
 }
 
 /// The chips of a row: two at most (HEAD's branch first), then `+N`. Each
@@ -310,7 +341,7 @@ fn chips_view(chips: &[crate::git::Decoration], lane: usize, selected: impl Fn()
         .when(more > 0, |v| v.child(Type::Meta.apply(text(format!("+{more}"))).flex_shrink_0()))
 }
 
-fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl IntoElement {
+fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) -> impl IntoElement {
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let chips = computed(move || info.with(|i| i.as_ref().map(|i| (i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
@@ -385,28 +416,41 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
         // The refs column, its chips against the graph; the graph, the
         // column's full width, its line running from the chips to the
         // node; then the summary.
-        .child(refs_column().child(dynamic(move || chips.with(|(c, lane)| chips_view(c, *lane, selected)).into_element())))
+        .child(refs_column(fit).child(dynamic(move || chips.with(|(c, lane)| chips_view(c, *lane, selected)).into_element())))
         .child(
             canvas(move || {
                 let lanes = store.lanes.get();
                 let wip = wip_above.get();
                 info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip && i.head)))
             })
-            .w(move || px(g::width(store.lanes.get())))
+            .w(move || px(fit.get().graph))
             .h(px(t::ROW_H))
             .flex_shrink_0()
             .overflow_hidden()
             .accessibility_elements_hidden(true),
         )
+        // The author, date and id give way to the summary as the history
+        // narrows; the row's label still says them.
         .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().child(summary_view(store, info)))
         .child(
             avatar_bound(field(|i| i.initials.clone()), move || info.with(|i| i.as_ref().map_or(0, |i| i.hue)), AVATAR, Tone::Tint)
                 .ml(px(GAP + (AUTHOR_W - AVATAR) / 2.0))
-                .mr(px((AUTHOR_W - AVATAR) / 2.0)),
+                .mr(px((AUTHOR_W - AVATAR) / 2.0))
+                .style_when(move || !fit.get().author, Styled::hidden),
         )
-        .child(Type::Meta.apply(text(field(|i| i.date.clone()))).tabular_nums().text_right().w(px(DATE_W)).ml(px(GAP)).flex_shrink_0())
+        .child(
+            Type::Meta
+                .apply(text(field(|i| i.date.clone())))
+                .tabular_nums()
+                .text_right()
+                .w(px(DATE_W))
+                .ml(px(GAP))
+                .flex_shrink_0()
+                .style_when(move || !fit.get().date, Styled::hidden),
+        )
         .child(
             view()
+                .style_when(move || !fit.get().id, Styled::hidden)
                 .w(px(ID_W))
                 .ml(px(GAP))
                 .flex_shrink_0()
@@ -470,8 +514,9 @@ fn short_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
 }
 
 /// Twelve rows of bars while the first read runs: a disc and a line on
-/// lane 0, a summary bar of varying length and a date.
-fn skeleton_rows() -> impl IntoElement {
+/// lane 0, a summary bar of varying length and a date, in the columns
+/// `fit` gives one lane and the refs' floor.
+fn skeleton_rows(fit: Fit) -> impl IntoElement {
     skeleton(view().children((0..12).map(|i| {
         let width = [0.55, 0.4, 0.7, 0.5, 0.62, 0.45][i % 6];
         let geo = g::geometry(1, false, false);
@@ -480,7 +525,7 @@ fn skeleton_rows() -> impl IntoElement {
             .flex_row()
             .items_center()
             .pr(px(GAP))
-            .child(refs_column())
+            .child(refs_column(fit))
             .child(
                 canvas(move || {
                     let (x, m) = (geo.x(0), geo.mid());
@@ -497,13 +542,23 @@ fn skeleton_rows() -> impl IntoElement {
                         .arc(x, m, 3.0, 0.0, TAU)
                         .fill()
                 })
-                .w(px(g::width(1)))
+                .w(move || px(fit.get().graph))
                 .h(px(t::ROW_H))
-                .flex_shrink_0(),
+                .flex_shrink_0()
+                .overflow_hidden(),
             )
-            .child(view().flex_1().child(skeleton_bar(percentage(width))))
-            .child(view().w(px(DATE_W)).ml(px(GAP)).items_end().child(skeleton_bar(px(64.0))))
-            .child(view().w(px(ID_W)).ml(px(GAP)))
+            .child(view().flex_1().min_w(px(0.0)).child(skeleton_bar(percentage(width))))
+            .child(view().w(px(AUTHOR_W)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().author, Styled::hidden))
+            .child(
+                view()
+                    .w(px(DATE_W))
+                    .ml(px(GAP))
+                    .flex_shrink_0()
+                    .items_end()
+                    .style_when(move || !fit.get().date, Styled::hidden)
+                    .child(skeleton_bar(px(64.0))),
+            )
+            .child(view().w(px(ID_W)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().id, Styled::hidden))
     })))
 }
 
@@ -513,7 +568,7 @@ fn skeleton_rows() -> impl IntoElement {
 /// files, Space opens and closes the commit's diff
 /// (docs/design/finding-things.md, C4). The selected row shows a ring
 /// while the list has the keyboard.
-fn commit_list(store: Store) -> impl IntoElement {
+fn commit_list(store: Store, fit: Fit) -> impl IntoElement {
     let list = element_ref();
     let focused = signal(false);
     // Asked for when the in-progress banner went with the focus in it, a
@@ -629,7 +684,7 @@ fn commit_list(store: Store) -> impl IntoElement {
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .child(
-            virtual_list(move || store.with_listed(<[crate::git::Commit]>::len), move |at| commit_row(store, at, focused))
+            virtual_list(move || store.with_listed(<[crate::git::Commit]>::len), move |at| commit_row(store, at, focused, fit))
                 .keys(move || store.with_listed(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
                 .estimated_item_size(px(t::ROW_H))
                 .viewability(viewability)
@@ -644,7 +699,7 @@ fn commit_list(store: Store) -> impl IntoElement {
                 .on_load_more(move || store.load_more())
                 // Then room for the floating dock, so the last row can
                 // scroll above it.
-                .footer(view().child(older_commits(store)).child(view().h(px(t::dock::CLEARANCE)).test_id("history-end")))
+                .footer(view().child(older_commits(store, fit)).child(view().h(px(t::dock::CLEARANCE)).test_id("history-end")))
                 .element_ref(&list)
                 .flex_1(),
         )
@@ -652,13 +707,13 @@ fn commit_list(store: Store) -> impl IntoElement {
 
 /// Under the last row while older commits may follow: a quiet line that
 /// the next page is coming (it loads as the list nears its end).
-fn older_commits(store: Store) -> impl IntoElement {
+fn older_commits(store: Store, fit: Fit) -> impl IntoElement {
     let more = computed(move || store.listed_more());
     view()
         .h(px(t::ROW_H))
         .flex_row()
         .items_center()
-        .pl(move || px(t::REFS_W + g::width(store.lanes.get())))
+        .pl(move || px(fit.get().refs + fit.get().graph))
         .style_when(move || !more.get(), Styled::hidden)
         .child(Type::Meta.apply(text("Loading older commits…")))
 }
@@ -684,6 +739,13 @@ pub fn history() -> impl IntoElement {
         }
     });
     let search = store.search();
+    // The history's width, measured, and the columns its rows take there
+    // (docs/design/history-rows.md): stable for a listing, so scrolling
+    // never slides a row.
+    let width = signal(None::<f32>);
+    let refs = computed(move || listed_refs_width(store));
+    let fit = computed(move || t::row_fit(width.get(), refs.get(), g::width(store.lanes.get())));
+    let skeleton_fit = computed(move || t::row_fit(width.get(), row_fit::REFS_MIN, g::width(1)));
     let shows = computed(move || match (store.loaded.get(), store.load_error.with(Option::is_some)) {
         (false, false) => Shows::Loading,
         (false, true) => Shows::Failed,
@@ -696,11 +758,11 @@ pub fn history() -> impl IntoElement {
         .min_w(px(0.0))
         .bg(move || theme().background)
         .child(when(move || search.open.get(), move || search_band(store)))
-        .child(when(move || store.loaded.get() && store.wip_shows(), move || wip_row(store)))
+        .child(when(move || store.loaded.get() && store.wip_shows(), move || wip_row(store, fit)))
         .child(dynamic(move || {
             let shows = shows.get();
             untracked(|| match shows {
-                Shows::Loading => view().flex_1().label("Loading history").child(skeleton_rows()).into_element(),
+                Shows::Loading => view().flex_1().label("Loading history").child(skeleton_rows(skeleton_fit)).into_element(),
                 Shows::Failed => empty_state(
                     "Couldn't read this repository",
                     Type::Title,
@@ -713,10 +775,23 @@ pub fn history() -> impl IntoElement {
                         .into_element()
                 }
                 Shows::NoMatch => no_match(store).into_element(),
-                Shows::Commits => commit_list(store).into_element(),
+                Shows::Commits => commit_list(store, fit).into_element(),
             })
         }))
         .min_h(px(size::LIST_ROW))
+        .on_layout(move |b: &Bounds<Points>| {
+            let w = b.size.width.0;
+            let Some(was) = width.get_untracked() else { return width.set(Some(w)) };
+            if (w - was).abs() < 0.5 {
+                return;
+            }
+            // A jump (the side pane opening or closing, a zoom) glides
+            // the columns; a drag follows the pointer.
+            if (w - was).abs() >= row_fit::JUMP {
+                controls::glide(motion::BASE);
+            }
+            width.set(Some(w));
+        })
 }
 
 /// The empty state of a search with no match: what limited it, and Clear

@@ -148,6 +148,11 @@ spans everything right of the rail; it is also the title bar.
 > avatar drops, then the graph caps at 96 and its outer lanes clip. One
 > pure function of the history's width (`row_fit`) decides it for every
 > row: WIP, skeleton, search results and "Loading older commits…" too.
+> Hidden columns leave layout (`Styled::hidden`); the row's accessible
+> label still names the author, date, id and checks. A jump in width
+> (≥ 24 pt at once: the side pane opening, a zoom) glides the columns in
+> `motion::BASE`; a drag follows the pointer. The rule and its worked
+> widths are in history-rows.md §2.
   2. **Graph**: one canvas, `graph::width(lanes)` wide (section 2.6).
   3. **Message** (flex, `min_w 0`): the summary in Body, truncated,
      starting at the graph column's end.
@@ -156,8 +161,9 @@ spans everything right of the rail; it is also the title bar.
      initials, 12 pt medium. Solid lane colours here would compete with
      the graph. The details pane keeps the solid avatar.
   5. **Date**: Meta, tabular, 80 wide, end-aligned (`YYYY-MM-DD`, as
-     today).
-  6. **Id**: Mono, 64 wide, then 12 pt to the pane's edge.
+     today). The first column to drop when the summary is short.
+  6. **Id**: Mono, 64 wide, then 12 pt to the pane's edge. Drops after
+     the refs have shrunk to 72.
 - The column gaps are 12 pt (message → author → date → id).
 
 ### 2.6 The graph: one canvas per row

@@ -177,10 +177,83 @@ pub mod radius {
 
 /// The height of a history row (the WIP row too).
 pub const ROW_H: f32 = 32.0;
-/// The refs column at a history row's leading edge, before the graph: a
-/// row's branch and tag chips, right-aligned toward the graph. Every row
-/// keeps it, chips or not, so the graph and the summary line up.
+/// The refs column's widest, at a history row's leading edge before the
+/// graph: a row's branch and tag chips, right-aligned toward the graph.
+/// The column is as wide as the listing's widest chip set, up to this, and
+/// gives way to the summary (see [`row_fit()`]).
 pub const REFS_W: f32 = 160.0;
+
+/// How a history row gives its message room (docs/design/history-rows.md).
+pub mod row_fit {
+    /// The summary the rule protects.
+    pub const SUMMARY_MIN: f32 = 240.0;
+    /// The refs column's floor, while the listing has any refs.
+    pub const REFS_MIN: f32 = 72.0;
+    /// The refs column's widest: the old fixed width.
+    pub const REFS_MAX: f32 = super::REFS_W;
+    /// The capped graph's floor; lanes past it clip.
+    pub const GRAPH_MIN: f32 = 96.0;
+    /// A width change at least this big at once glides the columns.
+    pub const JUMP: f32 = 24.0;
+    /// Between the message, author, date and id columns, and after the id.
+    pub const GAP: f32 = 12.0;
+    /// The author's slot (a 20 pt avatar centred in it).
+    pub const AUTHOR_W: f32 = 28.0;
+    /// The date's column.
+    pub const DATE_W: f32 = 80.0;
+    /// Between the checks' mark and the id.
+    pub const MARK_GAP: f32 = 6.0;
+    /// The id and, before it, its checks' mark (B3).
+    pub const ID_W: f32 = 64.0 + super::size::GLYPH_SM + MARK_GAP;
+}
+
+/// What a history row shows at one width: the refs and graph columns'
+/// widths and whether the author, date and id columns show.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RowFit {
+    pub refs: f32,
+    pub graph: f32,
+    pub author: bool,
+    pub date: bool,
+    pub id: bool,
+}
+
+/// The columns of a history `w` wide (`None`: not measured yet, every
+/// column at its natural width) whose listing wants `refs` for its chips
+/// and `graph` for its lanes. Starting from every column natural, while
+/// the summary is under [`row_fit::SUMMARY_MIN`]: the date drops, the refs
+/// shrink toward [`row_fit::REFS_MIN`], the id drops, the author drops, the
+/// graph caps toward [`row_fit::GRAPH_MIN`]; the first step that reaches the
+/// minimum ends it. A shrinking step takes only the deficit.
+pub fn row_fit(w: Option<f32>, refs: f32, graph: f32) -> RowFit {
+    use row_fit::{AUTHOR_W, DATE_W, GAP, GRAPH_MIN, ID_W, REFS_MIN, SUMMARY_MIN};
+    let mut fit = RowFit { refs, graph, author: true, date: true, id: true };
+    let Some(w) = w else { return fit };
+    let summary = |f: &RowFit| {
+        w - GAP
+            - f.refs
+            - f.graph
+            - if f.author { GAP + AUTHOR_W } else { 0.0 }
+            - if f.date { GAP + DATE_W } else { 0.0 }
+            - if f.id { GAP + ID_W } else { 0.0 }
+    };
+    let short = |f: &RowFit| SUMMARY_MIN - summary(f);
+    let steps: [fn(&mut RowFit, f32); 5] = [
+        |f, _| f.date = false,
+        |f, d| f.refs = (f.refs - d).max(REFS_MIN.min(f.refs)),
+        |f, _| f.id = false,
+        |f, _| f.author = false,
+        |f, d| f.graph = (f.graph - d).max(GRAPH_MIN.min(f.graph)),
+    ];
+    for step in steps {
+        let d = short(&fit);
+        if d <= 0.0 {
+            break;
+        }
+        step(&mut fit, d);
+    }
+    fit
+}
 /// The repository tabs' width.
 pub const RAIL_W: f32 = 184.0;
 /// The sidebar's width.
@@ -479,5 +552,48 @@ mod tests {
         assert_eq!(width(24), 208.0);
         assert_eq!(width(1), 16.0 + 2.0 * INSET);
         assert_eq!(width(0), width(1));
+    }
+
+    #[test]
+    fn rows_give_way_in_order_until_the_summary_has_its_room() {
+        use super::{RowFit, row_fit};
+        let fit = |w: f32| row_fit(Some(w), 160.0, 208.0);
+        let summary = |w: f32, f: RowFit| {
+            w - 12.0
+                - f.refs
+                - f.graph
+                - [(f.author, 40.0), (f.date, 92.0), (f.id, 96.0)].iter().map(|&(on, n)| if on { n } else { 0.0 }).sum::<f32>()
+        };
+        // open-webui (docs/design/history-rows.md §2.4).
+        let table = [
+            (1140.0, true, 160.0, true, true, 208.0, 532.0),
+            (820.0, false, 160.0, true, true, 208.0, 304.0),
+            (660.0, false, 72.0, false, true, 208.0, 328.0),
+            (500.0, false, 72.0, false, false, 176.0, 240.0),
+            (400.0, false, 72.0, false, false, 96.0, 220.0),
+        ];
+        for (w, date, refs, id, author, graph, room) in table {
+            let f = fit(w);
+            assert_eq!(f, RowFit { refs, graph, author, date, id }, "at {w}");
+            assert!((summary(w, f) - room).abs() < 0.01, "at {w}: {}", summary(w, f));
+        }
+        // Not measured: every column.
+        assert_eq!(row_fit(None, 160.0, 208.0), RowFit { refs: 160.0, graph: 208.0, author: true, date: true, id: true });
+        // No refs reserve nothing, and a narrow listing keeps its width.
+        assert_eq!(row_fit(Some(400.0), 0.0, 32.0).refs, 0.0);
+        assert_eq!(row_fit(Some(300.0), 50.0, 32.0).refs, 50.0);
+        assert_eq!(row_fit(Some(300.0), 50.0, 32.0).graph, 32.0);
+        // The fixture of tests/history_refs.rs at 1100 × 800.
+        let f = row_fit(Some(400.0), 145.0, 32.0);
+        assert_eq!(f, RowFit { refs: 72.0, graph: 32.0, author: true, date: false, id: false });
+        // Widening replays the steps in reverse: nothing shrinks or hides
+        // as the width grows.
+        let mut last = fit(200.0);
+        for w in (200..1400).map(|w| w as f32) {
+            let f = fit(w);
+            assert!(f.refs >= last.refs && f.graph >= last.graph, "at {w}");
+            assert!((f.date || !last.date) && (f.id || !last.id) && (f.author || !last.author), "at {w}");
+            last = f;
+        }
     }
 }

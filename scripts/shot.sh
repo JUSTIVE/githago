@@ -8,7 +8,8 @@
 # loading, first-load, wip, empty-window, empty-repo, settings,
 # settings-signed-out, settings-fetch-error, settings-empty
 # (src/shell/scene.rs). wip wants a repository with changes, empty-repo a
-# fresh `git init`. The image is scaled to 1600 px wide.
+# fresh `git init`. GITHAGO_SIZE=1100x800 sets the window's size. The
+# image is scaled to 1600 px wide.
 set -eu
 repo=$1 out=$2 scene=${3:-history} appearance=${4:-dark}
 here=$(cd "$(dirname "$0")/.." && pwd)

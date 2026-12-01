@@ -1034,6 +1034,28 @@ pub enum RefKind {
     Tag,
 }
 
+/// A ref chip's geometry: its padding, glyphs, the gap between them and
+/// its name's widest.
+mod chip {
+    use super::measure_text;
+    pub const PAD: f32 = 6.0;
+    pub const GLYPH: f32 = 12.0;
+    pub const GAP: f32 = 4.0;
+    pub const NAME_MAX: f32 = 160.0;
+    /// A chip's width with its name shown up to `name_max` (1 pt spare
+    /// for rounding).
+    pub fn width(name: &str, remote_too: bool, name_max: f32) -> f32 {
+        let named = (measure_text("500 12px system-ui", name).0 + 1.0).min(name_max);
+        2.0 * PAD + GLYPH + GAP + named + if remote_too { GAP + GLYPH } else { 0.0 }
+    }
+}
+
+/// A [`ref_chip`]'s natural width: its name whole, up to the 160 pt a name
+/// truncates at.
+pub fn ref_chip_width(name: &str, remote_too: bool) -> f32 {
+    chip::width(name, remote_too, chip::NAME_MAX)
+}
+
 /// A ref's name on its commit's lane: a 20 pt chip tinted with the lane's
 /// hue, a 12 pt glyph in the hue, the name in `foreground`, 12 pt medium.
 /// HEAD's branch is tinted twice as strong, with a check. `remote_too`
@@ -1042,9 +1064,7 @@ pub enum RefKind {
 /// on the selection's tint. Only the name gives way when space is short,
 /// down to [`size::CHIP_NAME_MIN`] (a shorter name stays whole).
 pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool, selected: impl Fn() -> bool + 'static) -> View {
-    const PAD: f32 = 6.0;
-    const GLYPH: f32 = 12.0;
-    const GAP: f32 = 4.0;
+    use chip::{GAP, GLYPH, NAME_MAX, PAD};
     let glyph = match kind {
         _ if head => Icon::Check,
         RefKind::Local => Icon::Branch,
@@ -1054,8 +1074,7 @@ pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: 
     let tint = if head { t::LANE_TINT * 2.0 } else { t::LANE_TINT };
     // The chip's floor: its padding and glyphs, and as much of the name as
     // `CHIP_NAME_MIN` (all of it when shorter; 1 pt spare for rounding).
-    let named = (measure_text("500 12px system-ui", name).0 + 1.0).min(size::CHIP_NAME_MIN);
-    let floor = 2.0 * PAD + GLYPH + GAP + named + if remote_too { GAP + GLYPH } else { 0.0 };
+    let floor = chip::width(name, remote_too, size::CHIP_NAME_MIN);
     view()
         .flex_row()
         .items_center()
@@ -1076,7 +1095,7 @@ pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: 
                 .truncate()
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .max_w(px(160.0)),
+                .max_w(px(NAME_MAX)),
         )
         .when(remote_too, |v| v.child(icon(Icon::Cloud, GLYPH).flex_shrink_0().text_color(move || theme().muted_foreground)))
 }
