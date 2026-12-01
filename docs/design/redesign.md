@@ -85,6 +85,10 @@ spans everything right of the rail; it is also the title bar.
 
 ### 2.3 Toolbar (`src/shell/toolbar.rs`), 52 tall, `background`, hairline bottom
 
+> Superseded in part by `docs/design/dock.md`: the actions and Refresh
+> moved to a floating dock at the bottom centre (`src/shell/dock.rs`). The
+> top bar keeps the leading block (now flexible) and Search.
+
 - Leading block (width `SIDEBAR_W − 12`, so it ends over the sidebar's
   edge):
   - Title: the repository name, 18/28 light, truncated.
@@ -583,13 +587,13 @@ Each one appears in its control's tooltip.
 
 1. Rail tabs.
 2. Open repository.
-3. Toolbar actions, left to right.
-4. Refresh, Search.
-5. Error bar: Copy, Dismiss.
-6. Sidebar filter, then section headers and rows.
-7. The history list: one stop, arrows within.
-8. The right pane, top to bottom.
-9. The diff header, when open (it replaces the history in the order).
+3. Search.
+4. Error bar: Copy, Dismiss.
+5. Sidebar filter, then section headers and rows.
+6. The history list: one stop, arrows within.
+7. The right pane, top to bottom.
+8. The diff header, when open (it replaces the history in the order).
+9. The dock's actions, left to right, Refresh last (`docs/design/dock.md`).
 
 ### 6.3 Accessible names and roles
 

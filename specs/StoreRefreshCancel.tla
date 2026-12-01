@@ -1,7 +1,7 @@
 ---- MODULE StoreRefreshCancel ----
 \* Store::refresh (src/store.rs) with tasks that end with their owner.
 \* `spawn` (nsh-core element/ambient.rs) "ends with the current owner".
-\* The toolbar's Refresh button (shell/toolbar.rs) calls Store::refresh from
+\* The dock's Refresh button (shell/dock.rs) calls Store::refresh from
 \* a handler inside repository(), which shell/mod.rs makes again when
 \* another tab is shown. Store::refresh spawns its load under Store.owner
 \* (the workspace's root, as Store::run does), so no view rebuild cancels

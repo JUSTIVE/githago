@@ -654,7 +654,9 @@ fn commit_list(store: Store) -> impl IntoElement {
                 // Near the end of a history (or results) cut at its page:
                 // the next page.
                 .on_load_more(move || store.load_more())
-                .footer(older_commits(store))
+                // Then room for the floating dock, so the last row can
+                // scroll above it.
+                .footer(view().child(older_commits(store)).child(view().h(px(t::dock::CLEARANCE)).test_id("history-end")))
                 .element_ref(&list)
                 .flex_1(),
         )

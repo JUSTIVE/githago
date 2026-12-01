@@ -105,7 +105,7 @@ pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
         Command::Fetch => store.into_iter().for_each(|s| s.sync(Remote::Fetch)),
         Command::Pull => store.into_iter().for_each(|s| s.sync(Remote::Pull(prefs.values.with_untracked(|v| v.pull)))),
         Command::Push => store.into_iter().for_each(|s| s.sync(Remote::Push)),
-        Command::ForcePush => store.into_iter().for_each(super::toolbar::confirm_force_push),
+        Command::ForcePush => store.into_iter().for_each(super::dock::confirm_force_push),
         Command::ContinueOp => store.into_iter().for_each(|s| s.continue_op()),
         Command::SkipOp => store.into_iter().for_each(super::confirm_skip),
         Command::AbortOp => store.into_iter().for_each(super::confirm_abort),

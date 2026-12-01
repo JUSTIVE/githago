@@ -150,6 +150,13 @@ pub fn skeleton() -> AdaptiveColor {
     token("skeleton")
 }
 
+/// The one elevation: the soft shadow under the floating dock, the only
+/// surface that floats over content (docs/design/dock.md). Its alpha is
+/// the shadow's.
+pub fn elevation() -> AdaptiveColor {
+    token("elevation")
+}
+
 /// Radius tiers (the theme's `radius-sm`, `radius` and `radius-lg`):
 /// chips, checkboxes and tags; controls; surfaces that hold controls
 /// (the dialog).
@@ -176,6 +183,19 @@ pub const RAIL_W: f32 = 184.0;
 pub const SIDEBAR_W: f32 = 236.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
+/// The floating dock of the repository's actions (docs/design/dock.md):
+/// its padding round the buttons, its distance from the window's bottom
+/// edge (and from the side pane's divider), its height (an MD button, the
+/// padding and the 1 pt hairline above and below), and the room the panes
+/// under it leave at the end of their scroll, so their last rows rise
+/// above it.
+pub mod dock {
+    pub const PAD: f32 = 6.0;
+    pub const MARGIN: f32 = 16.0;
+    pub const H: f32 = super::size::MD + 2.0 * PAD + 2.0;
+    pub const CLEARANCE: f32 = H + MARGIN;
+}
+
 /// The command palette's card: its width (narrower windows take the
 /// window less 48) and its field band's height.
 pub const PALETTE_W: f32 = 560.0;
