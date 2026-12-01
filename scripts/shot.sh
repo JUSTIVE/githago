@@ -20,6 +20,10 @@ pid=$!
 sleep 6
 id=$(swift "$here/scripts/window-id.swift" "$pid")
 if [ -z "$id" ]; then echo "githago's window did not appear" >&2; kill $pid; exit 1; fi
+size=${SHOT_SIZE:-1440x900}
+w=${size%x*} h=${size#*x}
+osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to set {position, size} of window 1 to {{40, 40}, {$w, $h}}" >/dev/null 2>&1 \
+  && sleep 2 || echo "could not size the window (System Events): left as it opened" >&2
 screencapture -x -o -l "$id" "$out"
 sips -Z 1600 "$out" >/dev/null
 kill $pid
