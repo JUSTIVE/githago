@@ -58,6 +58,7 @@ fn a_fetch_that_changed_nothing_reads_nothing() -> Result<(), String> {
     app.wait_for_within("Initial", WAIT)?;
     app.press_key("mod+,")?;
     app.wait_for_within("label:Close settings", WAIT)?;
+    app.press("role:tab[Git]")?;
     app.press("role:radio[5 minutes]")?;
     app.wait_for_within("work · Not fetched yet", WAIT)?;
     // Past the watcher's first status check (every 5 s in front), which
