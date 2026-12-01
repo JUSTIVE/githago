@@ -29,6 +29,17 @@ const REFS_INSET: f32 = 4.0;
 /// fans out into that room; past it, names truncate and a count stands
 /// for the cards left over.
 const MAX_CHIPS: usize = 2;
+/// How long after its last move the list counts as at rest (ms), when a
+/// ref stack's column may open again.
+const SCROLL_REST: u64 = 120;
+
+/// What a row needs of its list: its element (the viewport a ref stack's
+/// column stays in) and whether it is at rest.
+#[derive(Clone, Copy)]
+struct ListView {
+    area: ElementRef,
+    rest: Signal<bool>,
+}
 
 /// The columns every row of the history takes at its width
 /// (docs/design/history-rows.md).
@@ -431,17 +442,20 @@ fn refs_column(fit: Fit) -> View {
 }
 
 /// The refs of a row: one chip alone; two or more as a stack of cards
-/// (HEAD's branch on top) that fans out while the mouse is over it or
-/// the row has the keyboard (`open`), inside the column. Collapsed, names
-/// truncate down to a chip's floor, and what still does not fit clips at
-/// the leading end; fanned, a count stands for the cards that do not fit.
-/// Neither runs into the graph.
+/// (HEAD's branch on top) that spreads into a floating column of whole
+/// chips while the mouse is over it or the row has the keyboard (`open`),
+/// at most `room` wide (the refs and graph columns) and kept inside the
+/// list `area`, folded while the list scrolls (`rest` false). Collapsed, names truncate down to a chip's floor, and what
+/// still does not fit clips at the leading end. Neither covers the
+/// summary.
 fn chips_view(
     chips: &[crate::git::Decoration],
     lane: usize,
     selected: impl Fn() -> bool + Copy + 'static,
     open: impl Fn() -> bool + 'static,
+    rest: impl Fn() -> bool + 'static,
     room: impl Fn() -> f32 + 'static,
+    area: ElementRef,
 ) -> View {
     let kind = |k: RefKind| match k {
         RefKind::Local => ChipKind::Local,
@@ -463,14 +477,14 @@ fn chips_view(
                 .iter()
                 .map(|d| RefLabel { kind: kind(d.kind), name: d.name.clone(), head: d.head, remote_too: d.remote_too })
                 .collect::<Vec<_>>();
-            // The stack takes the column's inset; fanned out, it keeps it
-            // and stays in the column, off the graph and the summary.
-            ref_stack(&labels, lane, selected, open, room).ml(px(-REFS_INSET))
+            // The stack takes the column's inset; its fanned column starts
+            // at the column's leading edge.
+            ref_stack(&labels, lane, selected, open, rest, room, area).ml(px(-REFS_INSET))
         }
     }
 }
 
-fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, entrance: Entrance) -> impl IntoElement {
+fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, entrance: Entrance, list: ListView) -> impl IntoElement {
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let chips = computed(move || info.with(|i| i.as_ref().map(|i| (i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
@@ -543,7 +557,15 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         .child(text_part(refs_column(fit), enter).child(dynamic(move || {
             chips
                 .with(|(c, lane)| {
-                    chips_view(c, *lane, selected, move || selected() && list_focused.get(), move || fit.get().refs - REFS_INSET)
+                    chips_view(
+                        c,
+                        *lane,
+                        selected,
+                        move || selected() && list_focused.get(),
+                        move || list.rest.get(),
+                        move || fit.get().refs + fit.get().graph,
+                        list.area,
+                    )
                 })
                 .into_element()
         })))
@@ -705,6 +727,11 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
 fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
     let list = element_ref();
     let focused = signal(false);
+    // Whether the list is at rest (no scroll for `SCROLL_REST`), and how
+    // many moves it has had, so only the last one's timer acts.
+    let rest = signal(true);
+    let scrolls = stored(0_u64);
+    let view_of = ListView { area: list, rest };
     // Asked for when the in-progress banner went with the focus in it, a
     // row was pressed, a search closed, or Escape came back from the
     // details or a diff.
@@ -818,24 +845,42 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .child(
-            virtual_list(move || store.with_listed(<[crate::git::Commit]>::len), move |at| commit_row(store, at, focused, fit, entrance))
-                .keys(move || store.with_listed(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
-                .estimated_item_size(px(t::ROW_H))
-                .viewability(viewability)
-                .on_viewable_items_change(move |v: &ViewableItems| {
-                    visible.replace(v.viewable);
-                    if in_view.get_untracked() != v.viewable {
-                        in_view.set(v.viewable);
+            virtual_list(
+                move || store.with_listed(<[crate::git::Commit]>::len),
+                move |at| commit_row(store, at, focused, fit, entrance, view_of),
+            )
+            .keys(move || store.with_listed(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
+            .estimated_item_size(px(t::ROW_H))
+            .viewability(viewability)
+            .on_viewable_items_change(move |v: &ViewableItems| {
+                visible.replace(v.viewable);
+                if in_view.get_untracked() != v.viewable {
+                    in_view.set(v.viewable);
+                }
+            })
+            // Near the end of a history (or results) cut at its page:
+            // the next page.
+            .on_load_more(move || store.load_more())
+            // A ref stack's column folds while the list moves, so it
+            // never rides its row out of the list, and opens again
+            // `SCROLL_REST` after the last move.
+            .on_scroll(move |_: &ScrollEvent| {
+                let mine = scrolls.with(|n| *n) + 1;
+                scrolls.replace(mine);
+                if rest.get_untracked() {
+                    rest.set(false);
+                }
+                set_timeout(Duration::from_millis(SCROLL_REST), move || {
+                    if scrolls.try_with(|n| *n == mine).unwrap_or(false) {
+                        rest.set(true);
                     }
-                })
-                // Near the end of a history (or results) cut at its page:
-                // the next page.
-                .on_load_more(move || store.load_more())
-                // Then room for the floating dock, so the last row can
-                // scroll above it.
-                .footer(view().child(older_commits(store, fit)).child(view().h(px(t::dock::CLEARANCE)).test_id("history-end")))
-                .element_ref(&list)
-                .flex_1(),
+                });
+            })
+            // Then room for the floating dock, so the last row can
+            // scroll above it.
+            .footer(view().child(older_commits(store, fit)).child(view().h(px(t::dock::CLEARANCE)).test_id("history-end")))
+            .element_ref(&list)
+            .flex_1(),
         )
 }
 

@@ -214,38 +214,50 @@ nothing in §2 changes: R is still measured as two chips and a count.
 
 The stack takes the column's 4 pt inset (`ml(−REFS_INSET)`). The top
 card's name truncates down to its `CHIP_NAME_MIN` floor; past that the
-stack clips at the leading edge.
+stack clips at the leading edge. The pile (top card and edges) is centred
+on the row: the top card sits half the edges' height above the row's
+middle, so two layers leave 3 pt to each row edge.
 
 **Fanned.** While the pointer is over the stack, or while the row is
-selected **and** the list has the keyboard, the stack fades out and the
-cards fan out from under the top card into a row of chips, 4 pt apart:
-the top card at the trailing end, the others toward the leading side in
-label order. The fan is an overlay inside the stack's own box (absolute),
-never a reflow: the summary does not move, and it stays **inside the refs
-column**, `fit.refs − REFS_INSET` wide at most, keeping the column's
-leading inset. It never covers the graph (the commit's node and lanes
-stay visible on a selected row) or the summary. Fitting it
-(`controls::fan_fit`): every card whole if they fit; else every name
-truncated alike, down to `CHIP_NAME_MIN` (a shorter name stays whole);
-else the fewest trailing cards are dropped for a `+N` (Meta) at the
-fan's leading end so the rest keep that much of their names. With only
-the top card left, its name gives way further, then goes (the glyph
-alone). No card cuts another or is cut. The stack's tooltip names every
-ref. Since the column is sized for two chips and a count (§2), a commit
-with three or more refs usually fans to two cards and `+N`.
-
-Only the fan's top card has a ground (`background`), and only while the
-others slide out from under it: it fades with the stack, so at rest the
-gaps between fanned cards show the row, and on a selected row the chips
-stay separate shapes on the selection's tint.
+selected **and** the list has the keyboard, and the list is at rest, the
+stack fades out
+and the cards spread **vertically** into a column of whole chips that
+floats over the rows around it: an overlay (`overlay()` anchored to the
+stack, its top card laid over the stack with `cover`), above the list's
+rows and below anything opened later (dialogs, the palette, popovers).
+The column starts at the refs column's leading edge; each card is as wide
+as its name needs, at most `fit.refs + fit.graph` less the plate's padding
+(a longer name truncates), so it never reaches the summary. The top card
+stays on the row's middle; the others take slots 2 pt apart
+(`controls::fan_slots`): alternately below and above it (the first
+below), all below when the row is too near the list's top for the ones
+above, all above near its bottom, and in a list too short for either as
+many below as fit and the rest above, so the column stays inside the
+list's viewport (measured when the fan opens). It opens only with the
+stack wholly inside the list's viewport, and folds at once while the list
+scrolls (an overlay follows its anchor out of the list's clipping, over
+the header): it opens again, measured anew, 120 ms (`SCROLL_REST`) after
+the list's last move if it still should. Past `FAN_MAX` = 6 labels,
+a `+N` card (Meta) ends the column. The cards keep their lane tint and
+kind glyph, even on a selected row. Behind them a plate in `background`,
+3 pt round the cards, the chips' radius and a 1 pt `border` hairline,
+hides the graph underneath; no shadow (principle 5). The summary does not
+move. The column takes no pointer (`pointer_events(None)` on the
+overlay): a press, a right-click or a hover there reaches what is under
+it, so pressing the stack selects its row and the rows it floats over
+stay pressable. Leaving the stack folds it back. The stack's tooltip,
+which the pointer still reaches through the column, names every ref.
 
 **Motion.** One progress value p, 0 → 1 in `motion::FAST` (180 ms) ease-out
 when fanning, 1 → 0 ease-in-out when folding. Each card starts under the
-top card and slides out (translate x by (1 − p)(reach − shift)) while it
-fades in; the stack (top card, edges, `+N`) fades out over the same p. The fan
-row is shown from the moment it starts until it has folded back
-(`set_timeout(FAST)`), then made invisible. Under Reduce Motion both
-directions are instant.
+collapsed top card (right-aligned in the column, on the pile's middle) and
+slides to its slot (translate x and y by (1 − p) of the distance) while it
+fades in, each 12 ms after the card before it; the plate fades in with p;
+the stack (top card, edges, `+N`) fades out over the same p. The column is
+shown from the moment it starts until it has folded back
+(`set_timeout(FAST)`), then removed. Under Reduce Motion both directions
+are instant, and a row mounted fanned (a selected row scrolled into view)
+opens at once.
 
 **Accessibility.** The stack is `accessibility_elements_hidden`: the row's
 label already names every ref. No new tab stop; the keyboard reaches the
@@ -293,7 +305,7 @@ Existing tokens it uses: `ROW_H`, `REFS_W`, `graph::{width, INSET, PITCH_MIN}`,
 | Empty repository / load failed / no match | Unchanged `empty_state`. No columns. |
 | Listing with no refs (search results, detached with no branches) | Refs column 0. The graph starts at the row's leading edge. |
 | Long ref names | Truncate inside the fitted column (`CHIP_NAME_MIN` floor), and the second chip clips. The full names are in the row's label. |
-| Many refs on one commit | A ref stack (§3.1): the top card, up to two edges below it, `+N` past three. Hover or keyboard selection fans them out inside the refs column, `+N` for the cards that do not fit. |
+| Many refs on one commit | A ref stack (§3.1): the top card, up to two edges below it, `+N` past three. Hover or keyboard selection spreads them into a floating column of whole chips over the rows around, `+N` past six. |
 | Many lanes (≥ 12) | Pitch 16 → 8 as now. Below the cap threshold, the lanes past `fit.graph` clip at the canvas edge. |
 | Long summary | Truncates with one ellipsis at the summary's end. It is the only truncation a reader sees in a ≥ 1440 window apart from chip names. |
 | Narrowest (W ≤ 400) | Refs 72, graph 96, summary takes the rest. There is no author, date or id. |
@@ -323,7 +335,7 @@ Existing tokens it uses: `ROW_H`, `REFS_W`, `graph::{width, INSET, PITCH_MIN}`,
 | Row hover / press / selection | Unchanged: `transition_colors`, `motion::FAST`. | Unchanged. |
 | First-load wave, landed commit | Unchanged (redesign §7). | Unchanged. |
 | Chip truncation as refs shrink | None. Text reflows with its column. | — |
-| A ref stack fans out / folds (§3.1) | Cards slide out from under the top card and fade in, edges fade out: `motion::FAST`, ease-out (fold: ease-in-out). | Instant. |
+| A ref stack fans out / folds (§3.1) | Cards slide up and down out from under the top card, 12 ms apart, and fade in on a plate that fades in; edges fade out: `motion::FAST`, ease-out (fold: ease-in-out). | Instant. |
 
 The first `on_layout` (W goes from `None` to a value) does not glide. It
 sets the fit before the rows' first frame, or in the same frame as the

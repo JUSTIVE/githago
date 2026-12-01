@@ -1233,61 +1233,37 @@ pub struct RefLabel {
     pub remote_too: bool,
 }
 
-/// Between the cards of a fanned [`ref_stack`].
-const FAN_GAP: f32 = 4.0;
+/// Between the cards of a fanned [`ref_stack`]'s column.
+const FAN_GAP: f32 = 2.0;
+/// Round the cards of a fanned column, inside its plate.
+const FAN_PAD: f32 = 3.0;
+/// The labels a fanned column shows at most; a `+N` card counts the rest.
+const FAN_MAX: usize = 6;
+/// How much later than the card before it each card of a fanned column
+/// sets out (ms).
+const FAN_STAGGER: f32 = 12.0;
 
-/// How a fanned [`ref_stack`] fits its room: the first `shown` labels as
-/// cards, their names at most `name_max` wide (0: the glyph alone), and a
-/// `+N` for the rest.
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct FanFit {
-    shown: usize,
-    name_max: f32,
-}
-
-impl FanFit {
-    /// The card of a label `bare` wide without its name, whose name is
-    /// `name` wide whole.
-    fn card(self, bare: f32, name: f32) -> f32 {
-        if self.name_max <= 0.0 { bare } else { bare + chip::GAP + name.min(self.name_max) }
+/// Where the `cards` past the top one go in a fanned column, each in card
+/// pitches from the top card (negative: above it), when `above` slots fit
+/// above the top card and `below` below it: alternately below and above,
+/// the first below; all below when the ones above would not fit there
+/// (near the list's top), all above when the ones below would not (near
+/// its bottom); with room for them on neither side, as many below as fit
+/// and the rest above.
+fn fan_slots(cards: usize, above: usize, below: usize) -> Vec<i32> {
+    let up = cards / 2;
+    let down = cards - up;
+    let out = |i: usize| i as i32 + 1;
+    if up <= above && down <= below {
+        (0..cards).map(|i| if i % 2 == 0 { out(i / 2) } else { -out(i / 2) }).collect()
+    } else if cards <= below {
+        (0..cards).map(out).collect()
+    } else if cards <= above {
+        (0..cards).map(|i| -out(i)).collect()
+    } else {
+        let down = below.min(cards);
+        (0..cards).map(|i| if i < down { out(i) } else { -out(i - down) }).collect()
     }
-}
-
-/// The fan of cards `bare` wide without their names and `names` wide
-/// whole that fits `room`, `more(m)` being the width of a `+m`: every card
-/// whole if they fit; else their names truncated alike, down to
-/// [`size::CHIP_NAME_MIN`] (a narrower name stays whole); else the fewest
-/// cards counted by `+N` that lets the rest keep that much of their
-/// names. With one card left, its name gives way further, then goes (the
-/// glyph alone). Nothing is ever wider than `room` but the top card's
-/// glyph and a count.
-fn fan_fit(bare: &[f32], names: &[f32], more: impl Fn(usize) -> f32, room: f32) -> FanFit {
-    let n = bare.len();
-    let total = |f: FanFit| {
-        let cards: f32 = (0..f.shown).map(|i| f.card(bare[i], names[i])).sum();
-        let count = if f.shown < n { FAN_GAP + more(n - f.shown) } else { 0.0 };
-        cards + FAN_GAP * f.shown.saturating_sub(1) as f32 + count
-    };
-    // The widest names, between `lo` and `hi`, with which `shown` cards fit.
-    let widest = |shown: usize, lo: f32, hi: f32| {
-        let (mut lo, mut hi) = (lo, hi);
-        for _ in 0..24 {
-            let mid = f32::midpoint(lo, hi);
-            if total(FanFit { shown, name_max: mid }) <= room { lo = mid } else { hi = mid }
-        }
-        lo
-    };
-    for shown in (1..=n).rev() {
-        if total(FanFit { shown, name_max: chip::NAME_MAX }) <= room {
-            return FanFit { shown, name_max: chip::NAME_MAX };
-        }
-        if total(FanFit { shown, name_max: size::CHIP_NAME_MIN }) <= room {
-            return FanFit { shown, name_max: widest(shown, size::CHIP_NAME_MIN, chip::NAME_MAX) };
-        }
-    }
-    // One card, under its floor: a name too short to read goes.
-    let name_max = widest(1, 0.0, size::CHIP_NAME_MIN);
-    FanFit { shown: 1, name_max: if name_max < chip::GLYPH { 0.0 } else { name_max } }
 }
 
 /// A commit's refs when it has two or more (docs/design/history-rows.md
@@ -1295,55 +1271,150 @@ fn fan_fit(bare: &[f32], names: &[f32], more: impl Fn(usize) -> f32, room: f32) 
 /// label on top (HEAD's branch, when it is here), up to
 /// [`size::STACK_LAYERS`] − 1 cards behind it each showing a
 /// [`size::STACK_EDGE`] edge below it in the lane's hue, and `+N` before
-/// the stack for the cards past that. While the mouse is over it, or
-/// `open` holds (the row has the keyboard), the stack fades and the cards
-/// fan out from under the top card into a row of chips toward the leading
-/// side, inside the stack's own box and `room` wide at most from its
-/// trailing end: names truncate, then the cards that still do not fit are
-/// a `+N` (see [`fan_fit`]). Nothing clips or overlaps; the tooltip names
-/// them all. It is decoration: the row's label names every ref.
+/// the stack for the cards past that; the pile centred on the row. While
+/// the mouse is over it, or `open` holds (the row has the keyboard), the
+/// stack fades and the cards spread out from under the top
+/// card into a column of whole chips floating over the rows around (an
+/// overlay on a `background` plate, at most `room` wide), the top card on
+/// the row, the others alternately below and above it, or all to the side
+/// the list `area` has room on (see [`fan_slots`]); past [`FAN_MAX`]
+/// labels a `+N` card ends it. The column takes no pointer: a press or a
+/// hover there reaches the row under it, and the stack keeps its tooltip,
+/// which names them all. It folds while `rest` does not hold (the list
+/// scrolls) and opens only with the stack wholly inside `area`, so it
+/// never leaves the list. It is decoration: the row's label names every
+/// ref.
 pub fn ref_stack(
     labels: &[RefLabel],
     lane: usize,
     selected: impl Fn() -> bool + Copy + 'static,
     open: impl Fn() -> bool + 'static,
+    rest: impl Fn() -> bool + 'static,
     room: impl Fn() -> f32 + 'static,
+    area: ElementRef,
 ) -> View {
     let n = labels.len();
     let behind = n.saturating_sub(1).min(size::STACK_LAYERS - 1);
     let more = n.saturating_sub(size::STACK_LAYERS);
     let edge = size::STACK_EDGE;
+    let me = element_ref();
 
+    // The pointer on the stack (the column takes none: it passes to the
+    // stack and the rows under it).
     let hovered = signal(false);
-    let fanned = computed(move || hovered.get() || open());
-    // The fan's progress, 0 stacked to 1 fanned; the fan row shows from
-    // the moment it starts out until it is back in the stack.
+    let rest = computed(rest);
+    let fanned = computed(move || (hovered.get() || open()) && rest.get());
+
+    // The column's items: the labels it shows, then a count for the rest.
+    let shown_labels = n.min(FAN_MAX);
+    let counted = n - shown_labels;
+    let items = shown_labels + usize::from(counted > 0);
+    // Each label's width without its name, and its name's whole (1 pt
+    // spare for rounding; in the column, longer than a chip's usual 160).
+    let bare: Vec<f32> =
+        labels.iter().map(|l| 2.0 * chip::PAD + chip::GLYPH + if l.remote_too { chip::GAP + chip::GLYPH } else { 0.0 }).collect();
+    let whole: Vec<f32> = labels.iter().map(|l| measure_text("500 12px system-ui", &l.name).0 + 1.0).collect();
+    let count_w = 2.0 * chip::PAD + measure_text("400 12px system-ui", &format!("+{counted}")).0 + 1.0;
+    // A label's name at most this wide in the column, `room` less the
+    // plate's padding (0: its glyph alone), and its card's width.
+    let room = computed(move || room().max(0.0));
+    let name_max = {
+        let bare = bare.clone();
+        move |i: usize| {
+            let max = room.get() - 2.0 * FAN_PAD - bare[i] - chip::GAP;
+            if max < chip::GLYPH { 0.0 } else { max }
+        }
+    };
+    let width = {
+        let (bare, whole, name_max) = (bare.clone(), whole.clone(), name_max.clone());
+        move |i: usize| {
+            if i >= shown_labels {
+                return count_w;
+            }
+            let max = name_max(i);
+            if max <= 0.0 { bare[i] } else { bare[i] + chip::GAP + whole[i].min(max) }
+        }
+    };
+
+    // Where each item is: its slot (the top card's 0), and how far from
+    // the collapsed top card it starts (x, y), set when the fan opens.
+    let pitch = size::CHIP + FAN_GAP;
+    let slots = signal(vec![0_i32; items]);
+    let from_x: Vec<AnimatedValue> = (0..items).map(|_| animated_value(0.0)).collect();
+    let from_y: Vec<AnimatedValue> = (0..items).map(|_| animated_value(0.0)).collect();
+    // The collapsed pile is centred on the row: its top card is up half
+    // the edges below it.
+    let lift = behind as f32 * edge / 2.0;
+
+    // The fan's progress, 0 stacked to 1 fanned; the column shows from the
+    // moment it starts out until it is back in the stack.
     let reduced = reduce_motion();
-    let at_start = untracked(|| fanned.get());
-    let p = animated_value(if at_start { 1.0 } else { 0.0 });
-    let shown = signal(at_start);
-    // Each change bumps the generation: a fold's timer hides the fan row
-    // only if no fan or fold came after it. The first run, at rest, does
-    // nothing (no timer per row mounted while scrolling).
+    let p = animated_value(0.0);
+    let shown = signal(false);
+    // Each change bumps the generation: a measure or a fold's timer acts
+    // only if no fan or fold came after it. Mounted fanned (a selected row
+    // scrolled into view), it opens at once; folded by the list moving, it
+    // goes at once, before it can ride its row out of the list.
     let generation = stored(0_u64);
-    let was = stored(at_start);
+    let was = stored(false);
+    let first = stored(true);
+    let (fx, fy, fw) = (from_x.clone(), from_y.clone(), width.clone());
     effect(move || {
         let on = fanned.get();
+        let instant = reduced || first.replace(false) || !untracked(|| rest.get());
         if was.replace(on) == on {
             return;
         }
         let mine = generation.with(|g| *g) + 1;
         generation.replace(mine);
-        if reduced {
-            p.set(if on { 1.0 } else { 0.0 });
-            shown.set(on);
-        } else if on {
-            shown.set(true);
-            p.timing(1.0, motion::FAST, Easing::EaseOut);
+        let current = move || generation.try_with(|g| *g == mine).unwrap_or(false);
+        if on {
+            let (from_x, from_y, width) = (fx.clone(), fy.clone(), fw.clone());
+            spawn(async move {
+                let stack = me.measure().await;
+                let viewport = area.measure().await;
+                if !current() {
+                    return;
+                }
+                // Only with the stack wholly in the list's viewport: a row
+                // cut at its edge (scrolled off, or under the header) opens
+                // when the list next comes to rest with it inside.
+                let inside = stack.zip(viewport).is_none_or(|(s, l)| {
+                    let (top, bottom) = (l.page.y.0, l.page.y.0 + l.frame.size.height.0);
+                    s.page.y.0 >= top - 0.5 && s.page.y.0 + s.frame.size.height.0 <= bottom + 0.5
+                });
+                if !inside {
+                    return;
+                }
+                // The slots above and below the top card inside the list
+                // (unbounded when either is not laid out).
+                let (above, below) = stack.zip(viewport).map_or((usize::MAX, usize::MAX), |(stack, l)| {
+                    let mid = stack.page.y.0 + stack.frame.size.height.0 / 2.0;
+                    let fit = |d: f32| ((d - size::CHIP / 2.0 - FAN_PAD) / pitch).floor().max(0.0) as usize;
+                    (fit(mid - l.page.y.0), fit(l.page.y.0 + l.frame.size.height.0 - mid))
+                });
+                let mut at = vec![0];
+                at.extend(fan_slots(items - 1, above, below));
+                let stack_w = stack.map_or(0.0, |s| s.frame.size.width.0);
+                for i in 0..items {
+                    from_x[i].set((stack_w - FAN_PAD - untracked(|| width(i))).max(0.0));
+                    from_y[i].set(-(at[i] as f32) * pitch - lift);
+                }
+                slots.set(at);
+                shown.set(true);
+                if instant {
+                    p.set(1.0);
+                } else {
+                    p.timing(1.0, motion::FAST, Easing::EaseOut);
+                }
+            });
+        } else if instant {
+            p.set(0.0);
+            shown.set(false);
         } else {
             p.timing(0.0, motion::FAST, Easing::EaseInOut);
             set_timeout(Duration::from_millis(motion::FAST as u64), move || {
-                if generation.try_with(|g| *g == mine).unwrap_or(false) {
+                if current() {
                     shown.set(false);
                 }
             });
@@ -1355,9 +1426,9 @@ pub fn ref_stack(
     // behind, each `edge` further down (the 1 pt above it the row's own,
     // so each reads as its own card) and narrowed by `inset` a side per
     // card, fainter the deeper. The edges take no width, so a column no
-    // wider than the top card still shows them. The top card's name gives
-    // way down to its floor; past that the stack clips at the leading
-    // edge. It fades out as the fan opens.
+    // wider than the top card still shows them; the pile is centred on
+    // the row. The top card's name gives way down to its floor; past that
+    // the stack clips at the leading edge. It fades out as the fan opens.
     let inset = size::STACK_INSET;
     let edge_strip = |k: usize| {
         let k32 = k as f32;
@@ -1378,13 +1449,14 @@ pub fn ref_stack(
         .items_center()
         .flex_shrink(1.0)
         .min_w(px(top_floor))
+        .mb(px(2.0 * lift))
         .children((1..=behind).map(edge_strip))
         .child(ref_chip(top.kind, &top.name, lane, top.head, top.remote_too, selected));
     let collapsed = view()
         .flex_row()
         .items_center()
         .justify_end()
-        .gap(px(FAN_GAP))
+        .gap(px(4.0))
         .w(percentage(1.0))
         .h(percentage(1.0))
         .overflow_hidden()
@@ -1392,86 +1464,82 @@ pub fn ref_stack(
         .when(more > 0, |v| v.child(Type::Meta.apply(text(format!("+{more}"))).flex_shrink_0()))
         .child(stack);
 
-    // The fan: the cards that fit, the top one at the trailing end, the
-    // rest toward the leading side in order, then `+N` for the others.
-    let bare: Vec<f32> =
-        labels.iter().map(|l| 2.0 * chip::PAD + chip::GLYPH + if l.remote_too { chip::GAP + chip::GLYPH } else { 0.0 }).collect();
-    let names: Vec<f32> = labels.iter().map(|l| (measure_text("500 12px system-ui", &l.name).0 + 1.0).min(chip::NAME_MAX)).collect();
-    let more_w = |m: usize| measure_text("400 12px system-ui", &format!("+{m}")).0;
-    let fit = {
-        let (bare, names) = (bare.clone(), names.clone());
-        computed(move || {
-            let room = room().max(0.0);
-            (fan_fit(&bare, &names, more_w, room), room)
-        })
-    };
-    // Each card (and the count, after the last shown) starts under the
-    // top card, `reach` from its place, and slides out from under it,
-    // fading in as the stack fades out: at progress p it is (1 − p) reach
-    // from its place. Only the top card has a ground, opaque while the
-    // others are under it, gone once they are out.
-    let reach: Vec<AnimatedValue> = (0..=n).map(|_| animated_value(0.0)).collect();
-    {
-        let reach = reach.clone();
-        effect(move || {
-            let (plan, _) = fit.get();
-            let mut sum = 0.0;
-            for i in 0..plan.shown {
-                reach[i].set(sum);
-                sum += plan.card(bare[i], names[i]) + FAN_GAP;
-            }
-            reach[n].set(sum);
-        });
-    }
-    let name_max = move || fit.get().0.name_max;
-    let mut cards = Vec::with_capacity(n + 1);
-    for (i, label) in labels.iter().enumerate() {
-        let card = chip_body(label.kind, &label.name, lane, label.head, label.remote_too, selected, name_max).flex_shrink_0();
-        let card = if i == 0 {
-            view()
-                .relative()
-                .flex_shrink_0()
-                .child(
-                    view()
-                        .absolute()
-                        .top(px(0.0))
-                        .bottom(px(0.0))
-                        .left(px(0.0))
-                        .right(px(0.0))
-                        .rounded(radius::sm())
-                        .bg(move || theme().background)
-                        .bind_opacity(&folded),
-                )
-                .child(card)
-        } else {
-            card.bind_opacity(&p).bind_translate_x(&folded.mul(&reach[i])).style_when(move || i >= fit.get().0.shown, Styled::hidden)
-        };
-        cards.push(card);
-    }
-    cards.push(
-        view()
-            .flex_shrink_0()
-            .child(Type::Meta.apply(text(move || SharedString::from(format!("+{}", n - fit.get().0.shown)))))
-            .bind_opacity(&p)
-            .bind_translate_x(&folded.mul(&reach[n]))
-            .style_when(move || fit.get().0.shown >= n, Styled::hidden),
-    );
-    cards.reverse();
-    let fan = view()
-        .absolute()
-        .top(px(0.0))
-        .bottom(px(0.0))
-        .right(px(0.0))
-        .w(move || px(fit.get().1))
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .gap(px(FAN_GAP))
-        .overflow_hidden()
-        .style_when(move || !shown.get(), Styled::invisible)
-        .children(cards);
-
+    // The column, an overlay over the rows around: a `background` plate
+    // with a hairline, the cards on it at their slots (whole chips, in
+    // their lane's tint even on a selected row: the plate is not the
+    // selection), taking no pointer, each starting under the collapsed top card and sliding
+    // to its slot as it fades in, a little after the one before it. The
+    // top card is laid over the stack and drawn above the others.
     let names = labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
+    let id = format!("refs-{}", labels[0].name);
+    let labels: std::rc::Rc<[RefLabel]> = labels.into();
+    let column = {
+        let (from_x, from_y) = (from_x.clone(), from_y.clone());
+        move || {
+            let lo = move || slots.with(|s| s.iter().copied().min().unwrap_or(0));
+            let hi = move || slots.with(|s| s.iter().copied().max().unwrap_or(0));
+            // The top card is laid over the stack once it is laid out.
+            let top_ref = element_ref();
+            let laid = signal(false);
+            let widest = {
+                let width = width.clone();
+                move || (0..items).map(&width).fold(0.0, f32::max)
+            };
+            let plate = view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .rounded(radius::sm())
+                .border_1()
+                .border_color(move || theme().border)
+                .bg(move || theme().background)
+                .bind_opacity(&p);
+            let mut cards = Vec::with_capacity(items);
+            for i in (0..items).rev() {
+                let width = width.clone();
+                let body = if i < shown_labels {
+                    let l = &labels[i];
+                    let name_max = name_max.clone();
+                    let max = computed(move || name_max(i));
+                    chip_body(l.kind, &l.name, lane, l.head, l.remote_too, || false, move || max.get())
+                } else {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .h(px(size::CHIP))
+                        .px(px(chip::PAD))
+                        .child(Type::Meta.apply(text(format!("+{counted}"))).flex_shrink_0())
+                };
+                let start = if i == 0 { 0.0 } else { (FAN_STAGGER * (i - 1) as f32 / motion::FAST).min(0.5) };
+                let out = p.interpolate(&[start, 1.0], &[1.0, 0.0]);
+                let card = body
+                    .absolute()
+                    .left(px(FAN_PAD))
+                    .top(move || px(FAN_PAD + (slots.with(|s| s[i]) - lo()) as f32 * pitch))
+                    .w(move || px(width(i)))
+                    .bind_translate_x(&out.mul(&from_x[i]))
+                    .bind_translate_y(&out.mul(&from_y[i]));
+                cards.push(if i == 0 {
+                    card.element_ref(&top_ref).on_layout(move |_: &Bounds<Points>| laid.set(true))
+                } else {
+                    card.bind_opacity(&p.interpolate(&[start, 1.0], &[0.0, 1.0]))
+                });
+            }
+            overlay().anchor(&me).cover(&top_ref, move || laid.get()).pointer_events(PointerEvents::None).child(
+                view()
+                    .relative()
+                    .w(move || px(widest() + 2.0 * FAN_PAD))
+                    .h(move || px((hi() - lo()) as f32 * pitch + size::CHIP + 2.0 * FAN_PAD))
+                    .accessibility_elements_hidden(true)
+                    .test_id("ref-fan")
+                    .child(plate)
+                    .children(cards),
+            )
+        }
+    };
+
     view()
         .relative()
         .flex_1()
@@ -1480,13 +1548,14 @@ pub fn ref_stack(
         .flex_row()
         .items_center()
         .justify_end()
+        .element_ref(&me)
         .accessibility_elements_hidden(true)
-        .test_id(&format!("refs-{}", labels[0].name))
+        .test_id(&id)
         .tooltip(hint(names))
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .child(collapsed)
-        .child(fan)
+        .child(when(move || shown.get(), column))
 }
 
 /// A view that shows `content` only once `REVEAL_DELAY` has passed, so a
@@ -2898,50 +2967,30 @@ pub fn pane_divider(label: &'static str, divider: Divider) -> View {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAN_GAP, FanFit, chip, fan_fit, size};
+    use super::fan_slots;
 
-    const BARE: f32 = 2.0 * chip::PAD + chip::GLYPH;
-
-    fn total(f: FanFit, names: &[f32], more: f32) -> f32 {
-        let cards: f32 = names[..f.shown].iter().map(|&w| f.card(BARE, w)).sum();
-        cards + FAN_GAP * (f.shown - 1) as f32 + if f.shown < names.len() { FAN_GAP + more } else { 0.0 }
+    #[test]
+    fn with_room_on_both_sides_the_cards_alternate_below_and_above() {
+        assert_eq!(fan_slots(1, 5, 5), [1]);
+        assert_eq!(fan_slots(2, 5, 5), [1, -1]);
+        assert_eq!(fan_slots(5, 2, 3), [1, -1, 2, -2, 3]);
     }
 
     #[test]
-    fn a_fan_that_fits_shows_every_name_whole() {
-        let names = [30.0, 40.0, 20.0];
-        let f = fan_fit(&[BARE; 3], &names, |_| 14.0, 500.0);
-        assert_eq!(f, FanFit { shown: 3, name_max: chip::NAME_MAX });
+    fn near_the_top_they_all_go_below() {
+        assert_eq!(fan_slots(2, 0, 9), [1, 2]);
+        assert_eq!(fan_slots(5, 1, 9), [1, 2, 3, 4, 5]);
     }
 
     #[test]
-    fn names_truncate_alike_before_a_card_goes() {
-        let names = [80.0, 80.0];
-        // Whole, the two want 2 × (24 + 4 + 80) + 4 = 220.
-        let f = fan_fit(&[BARE; 2], &names, |_| 14.0, 180.0);
-        assert_eq!(f.shown, 2);
-        assert!(f.name_max >= size::CHIP_NAME_MIN && f.name_max < 80.0, "{f:?}");
-        assert!(total(f, &names, 14.0) <= 180.0);
+    fn near_the_bottom_they_all_go_above() {
+        assert_eq!(fan_slots(2, 9, 0), [-1, -2]);
+        assert_eq!(fan_slots(4, 9, 1), [-1, -2, -3, -4]);
     }
 
     #[test]
-    fn cards_that_do_not_fit_are_counted() {
-        // Five refs in a 152 pt fan (a 156 pt column).
-        let names = [29.0, 120.0, 31.0, 40.0, 100.0];
-        let f = fan_fit(&[BARE; 5], &names, |_| 14.0, 152.0);
-        assert!(f.shown < 5 && f.shown >= 1, "{f:?}");
-        assert!(f.name_max >= size::CHIP_NAME_MIN, "{f:?}");
-        assert!(total(f, &names, 14.0) <= 152.0, "{f:?}");
-    }
-
-    #[test]
-    fn at_the_column_floor_the_top_card_keeps_its_glyph() {
-        // A 72 pt column: 68 pt of fan.
-        let names = [90.0, 90.0, 90.0];
-        let f = fan_fit(&[BARE; 3], &names, |_| 14.0, 68.0);
-        assert_eq!(f.shown, 1);
-        assert!(total(f, &names, 14.0) <= 68.0, "{f:?}");
-        let f = fan_fit(&[BARE; 3], &names, |_| 14.0, 40.0);
-        assert_eq!(f, FanFit { shown: 1, name_max: 0.0 });
+    fn in_a_short_list_they_fill_below_then_above() {
+        assert_eq!(fan_slots(5, 2, 2), [1, 2, -1, -2, -3]);
+        assert_eq!(fan_slots(0, 0, 0), Vec::<i32>::new());
     }
 }
