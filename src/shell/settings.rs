@@ -1,6 +1,8 @@
-//! The Settings page (docs/design/settings.md): one centred column of four
-//! sections over the content area, right of the rail. Every change applies
-//! at once and is saved; Escape, ⌘W, Close settings or a tab press leave.
+//! The Settings page (docs/design/settings.md): a list of its pages on
+//! the leading side (Appearance, Repositories, Git, GitHub) and the chosen
+//! page beside it, one at a time, over the content area right of the rail.
+//! Every change applies at once and is saved; Escape, ⌘W, Close settings
+//! or a tab press leave.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -12,18 +14,32 @@ use nsh_core::prelude::*;
 use crate::github::SignIn;
 use crate::git::PullStrategy;
 use crate::prefs::{Prefs, prefs};
-use crate::settings::{AUTO_FETCH_MINUTES, Appearance};
+use crate::settings::{AUTO_FETCH_MINUTES, Appearance, Page};
 use crate::store::Load;
 use crate::ui::controls::{
-    Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, radio, remote_row, repository_row, setting,
-    settings_section, swatch, switch, tool_button, with_hint,
+    Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, page_list, radio, remote_row, repository_row,
+    setting, settings_page as page, swatch, switch, tool_button, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, typography::Type};
 use crate::workspace::{Repo, Workspace, workspace};
 
-/// The page. It takes the keyboard each time it is opened (⌘, again
-/// included) at the Appearance choice.
+/// The list's width, beside the page.
+const PAGES_W: f32 = 200.0;
+
+/// A page's glyph in the list.
+fn glyph(page: Page) -> Icon {
+    match page {
+        Page::Appearance => Icon::Sun,
+        Page::Repositories => Icon::Folder,
+        Page::Git => Icon::Branch,
+        Page::GitHub => Icon::Github,
+    }
+}
+
+/// The page. It opens on the page last shown, and each time it is opened
+/// (⌘, again included) the list's row of that page takes the keyboard:
+/// ↑ and ↓ move between pages, Tab goes into the page.
 pub fn settings_page() -> impl IntoElement {
     let prefs = prefs();
     let ws = workspace();
@@ -51,30 +67,38 @@ pub fn settings_page() -> impl IntoElement {
         .px_3()
         .window_drag(true)
         .child(with_hint(tool_button(Icon::Close, "Close settings", move || prefs.close()), "Close settings (Esc)"));
-    let wave = |i: usize, section: View| {
-        let m = motion();
-        if !reduce_motion() {
-            m.play(motion::rise_after(motion::STAGGER * i as f32));
-        }
-        section.bind_motion(&m)
-    };
-    let column = view()
-        .w_full()
-        .max_w(px(560.0 + 64.0))
-        .px_8()
+    let list = view()
+        .w(px(PAGES_W))
+        .flex_shrink_0()
+        .px_3()
         .pt_2()
-        .pb_12()
-        .child(Type::Hero.apply(text("Settings")).role(AccessibilityRole::Header))
-        .child(note(prefs))
-        .child(
-            view()
-                .mt_8()
-                .gap_10()
-                .child(wave(0, appearance(prefs)))
-                .child(wave(1, repositories(prefs, ws)))
-                .child(wave(2, git(prefs, ws)))
-                .child(wave(3, github(prefs))),
-        );
+        .child(Type::Eyebrow.apply(text("SETTINGS")).px_2().pb_2())
+        .child(page_list(
+            "Settings pages",
+            Page::ALL.into_iter().map(|p| (glyph(p), p.title())).collect(),
+            move || prefs.page.get().index(),
+            move |i| prefs.show_page(Page::ALL[i]),
+            Some(prefs.opens),
+        ));
+    // The chosen page, made again (cross-fading in, at once under reduced
+    // motion) when another is chosen, scrolled to its top.
+    let shown = dynamic(move || {
+        let chosen = prefs.page.get();
+        untracked(|| {
+            let arrive = motion().entering(motion::fade());
+            let body = match chosen {
+                Page::Appearance => appearance(prefs),
+                Page::Repositories => repositories(prefs, ws),
+                Page::Git => git(prefs, ws),
+                Page::GitHub => github(prefs),
+            };
+            scroll()
+                .flex_1()
+                .bind_motion(&arrive)
+                .child(view().w_full().max_w(px(560.0 + 64.0)).px_8().pt_2().pb_12().child(body))
+                .into_element()
+        })
+    });
     view()
         .absolute()
         .top(px(0.0))
@@ -86,7 +110,7 @@ pub fn settings_page() -> impl IntoElement {
         .label("Settings")
         .bind_motion(&arrive)
         .child(band)
-        .child(scroll().flex_1().child(view().w_full().items_center().child(column)))
+        .child(view().flex_1().min_h(px(0.0)).flex_row().child(list).child(view().flex_1().min_w(px(0.0)).child(shown)))
         .child(dynamic(move || match ws.current() {
             Some(repo) => untracked(|| super::prompt::prompt_layer(repo.store, prompt_moves, move || prefs.shown.get())).into_element(),
             None => view().into_element(),
@@ -125,7 +149,7 @@ fn appearance(prefs: Prefs) -> View {
             .collect(),
         selected,
         move |i| prefs.update(|s| s.appearance = Appearance::ALL[i]),
-        Some(prefs.opens),
+        None,
     );
     let accent = move || prefs.get(|s| s.accent);
     let swatches = nsh_base::radio_group()
@@ -141,7 +165,7 @@ fn appearance(prefs: Prefs) -> View {
                 .collect::<Vec<_>>(),
         );
     let name = Type::Meta.apply(text(move || accent().name()));
-    settings_section("Appearance", [view().child(looks), setting("Accent", None, view().gap_2().child(swatches).child(name))])
+    page("Appearance", note(prefs), [view().child(looks), setting("Accent", None, view().gap_2().child(swatches).child(name))])
 }
 
 fn repositories(prefs: Prefs, ws: Workspace) -> View {
@@ -165,8 +189,9 @@ fn repositories(prefs: Prefs, ws: Workspace) -> View {
         move || prefs.get(|s| s.reopen_at_launch),
         move |on| prefs.update(|s| s.reopen_at_launch = on),
     );
-    settings_section(
+    page(
         "Repositories",
+        note(prefs),
         [
             setting(
                 "Open repositories",
@@ -421,8 +446,9 @@ fn git(prefs: Prefs, ws: Workspace) -> View {
         None,
     );
     let status = when(move || every().is_some(), move || fetch_status(ws));
-    settings_section(
+    page(
         "Git",
+        note(prefs),
         [
             setting("Pull", None, radios),
             setting(
@@ -553,8 +579,9 @@ fn github(prefs: Prefs) -> View {
         content.bind_motion(&arrive).into_element()
     });
     // Asking again: the last answer stays, dimmed, until the new one.
-    settings_section(
+    page(
         "GitHub",
+        note(prefs),
         [setting(
             "Account",
             None,

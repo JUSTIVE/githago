@@ -943,13 +943,137 @@ pub fn tracks_editing(field: nsh_base::Input) -> nsh_base::Input {
     field.on_focus(move || editing.set(true)).on_blur(move || editing.set(false))
 }
 
-/// A section of Settings: its title (Title, a header for screen readers),
-/// 16 below it the first setting, and 24 between settings.
-pub fn settings_section(title: &'static str, settings: impl IntoIterator<Item = View>) -> View {
+/// A page of Settings: its title (Hero, a header for screen readers),
+/// `note` under it, 32 below them the first setting, and 24 between
+/// settings. The page is a region named by its title.
+pub fn settings_page(title: &'static str, note: impl IntoElement, settings: impl IntoIterator<Item = View>) -> View {
     view()
-        .gap_4()
-        .child(Type::Title.apply(text(title)).role(AccessibilityRole::Header))
-        .child(view().gap_6().children(settings))
+        .role(AccessibilityRole::Region)
+        .label(title)
+        .child(Type::Hero.apply(text(title)).role(AccessibilityRole::Header))
+        .child(note)
+        .child(view().mt_8().gap_6().children(settings))
+}
+
+/// A row of [`page_list`], and the gap between rows.
+const PAGE_ROW_H: f32 = 32.0;
+const PAGE_ROW_GAP: f32 = 2.0;
+
+/// The list of a paged view's pages (Settings): a tab list of rows, each a
+/// glyph and a name, one Tab stop (the selected row) whose ↑ and ↓ move
+/// and choose, stopping at either end. One `rail_selection` fill slides to
+/// the selected row, as the rail's does (instant under reduced motion).
+/// Each change of `focus` (and its first value) gives the selected row
+/// the keyboard.
+pub fn page_list(
+    label: &'static str,
+    pages: Vec<(Icon, &'static str)>,
+    selected: impl Fn() -> usize + Copy + 'static,
+    on_change: impl Fn(usize) + Copy + 'static,
+    focus: Option<Signal<u64>>,
+) -> View {
+    let count = pages.len();
+    let refs: Vec<ElementRef> = pages.iter().map(|_| element_ref()).collect();
+    // A focus asked for before the rows are laid out waits for them: a
+    // view takes the keyboard once it is on screen.
+    let laid = stored(vec![false; count]);
+    let pending = stored(false);
+    if let Some(focus) = focus {
+        let refs = refs.clone();
+        effect(move || {
+            focus.get();
+            let at = untracked(selected);
+            if laid.with(|l| l.get(at).copied().unwrap_or(false)) {
+                refs[at].focus();
+            } else {
+                pending.replace(true);
+            }
+        });
+    }
+    let focused = signal(false);
+    {
+        let refs = refs.clone();
+        effect(move || {
+            if !focused.get() {
+                return;
+            }
+            for (key, by) in [("down", 1_isize), ("up", -1)] {
+                let refs = refs.clone();
+                on_key_with(key, KeyOptions { for_focus: true, ..KeyOptions::default() }, move |_| {
+                    let next = untracked(selected).saturating_add_signed(by).min(count - 1);
+                    on_change(next);
+                    refs[next].focus();
+                });
+            }
+        });
+    }
+    let row_y = |i: usize| i as f32 * (PAGE_ROW_H + PAGE_ROW_GAP);
+    let y = animated_value(row_y(untracked(selected)));
+    effect(move || {
+        let to = row_y(selected());
+        if reduce_motion() {
+            y.set(to);
+        } else {
+            y.timing(to, motion::BASE, Easing::EaseInOut);
+        }
+    });
+    let fill = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(px(PAGE_ROW_H))
+        .rounded(radius::md())
+        .bg(t::rail_selection)
+        .accessibility_elements_hidden(true)
+        .bind_translate_y(&y);
+    let rows = pages.into_iter().enumerate().map(move |(i, (glyph, name))| {
+        let chosen = move || selected() == i;
+        let me = refs[i];
+        view()
+            .element_ref(&me)
+            .on_press(move || on_change(i))
+            .role(AccessibilityRole::Tab)
+            .label(name)
+            .accessibility_state(move || AccessibilityState { selected: chosen(), ..AccessibilityState::default() })
+            .focusable(chosen)
+            .on_focus(move || focused.set(true))
+            .on_blur(move || focused.set(false))
+            .on_layout(move |b: &Bounds<Points>| {
+                let shown = b.size.height.0 > 0.0;
+                laid.with(|l| {
+                    if let Some(slot) = l.get_mut(i) {
+                        *slot = shown;
+                    }
+                });
+                if shown && untracked(selected) == i && pending.replace(false) {
+                    me.focus();
+                }
+            })
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .h(px(PAGE_ROW_H))
+            .px_2()
+            .rounded(radius::md())
+            .transition_colors()
+            .duration(motion::INSTANT)
+            .text_color(move || if chosen() { theme().foreground } else { theme().muted_foreground })
+            // The selected row's background is the sliding fill: its
+            // hover wash is none, so a pointer left on it keeps the slide
+            // in sight.
+            .hover(move |h| h.text_color(move || theme().foreground).bg(move || if chosen() { theme().secondary.opacity(0.0) } else { theme().secondary }))
+            .focus_visible(focus_ring_inset)
+            .child(icon(glyph, size::GLYPH_SM))
+            .child(Type::Body.apply(text(name)).style_with(move |s| if chosen() { s.font_weight(FontWeight::MEDIUM) } else { s }))
+    });
+    view()
+        .role(AccessibilityRole::Tablist)
+        .label(label)
+        .relative()
+        .gap(px(PAGE_ROW_GAP))
+        .child(fill)
+        .children(rows.collect::<Vec<_>>())
 }
 
 /// One setting: its name (Heading), an optional description (Meta) 4

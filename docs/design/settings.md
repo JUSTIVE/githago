@@ -45,6 +45,20 @@ What the user does:
 
 ## 2. Layout
 
+> **Since then: Settings is in pages.** The one long column became two:
+> a 200 pt list of pages on the leading side (eyebrow SETTINGS, then
+> Appearance, Repositories, Git and GitHub rows, each a glyph and a name,
+> `controls::page_list`) and the chosen page beside it, one at a time
+> (`controls::settings_page`: the page's title in Hero, a region named by
+> it, then its settings). The four sections below are now the four pages;
+> their settings are unchanged. One `rail_selection` fill slides to the
+> chosen row (`motion::BASE`); the page cross-fades in (`motion::fade`,
+> FAST), instant under reduced motion. The page shown is kept in
+> `Prefs::page` for the session, and ⌘, opens it with the keyboard on its
+> row: ↑ and ↓ move between pages (stopping at the ends), Tab goes into
+> the page. ⌘1 … ⌘9 stay the repository tabs'. The list is a `tablist`
+> ("Settings pages") of `tab`s with their selected state.
+
 Points throughout, with the window at 1440 × 900. The rail stays at 184 pt. The
 content area (1256 pt) shows **either** the repository **or** Settings.
 

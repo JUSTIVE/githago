@@ -1,7 +1,7 @@
 //! Settings, headless as macOS (so the menu bar is set and its shortcuts
 //! choose its items): ⌘, (the githago ▸ Settings… item's shortcut, which
-//! nothing else binds) opens it with the keyboard on the Appearance
-//! choice; Dark and Light switch the window live; the pull strategy is
+//! nothing else binds) opens it with the keyboard on its list of pages,
+//! and Tab goes into the Appearance choice; Dark and Light switch the window live; the pull strategy is
 //! saved to a temporary settings file and read back by the next launch;
 //! Escape, ⌘W, Close settings and a tab press leave, and the hidden
 //! repository's Escape does nothing meanwhile.
@@ -80,17 +80,29 @@ fn settings_open_switch_save_and_close() -> Result<(), String> {
     for selector in ["role:radiogroup[Appearance]", "role:radio[Light]", "role:radio[Dark]", "role:radio[System]", "role:radio[Teal]"] {
         assert!(app.screen().matches(selector)?, "{selector}");
     }
-    assert!(app.screen().matches("role:radio[5 minutes]")?, "the fetch radios are spelt out");
+    assert!(checked(&app, "role:radio[System]")?, "System is the default");
+    app.press("role:tab[Repositories]")?;
+    app.wait_for_within("label:Remove alpha", WAIT)?;
     assert!(app.screen().matches("role:switch[Reopen repositories at launch]")?);
-    assert!(app.screen().matches("label:Remove alpha")?);
     assert!(app.screen().matches("label:Reveal alpha in Finder")?);
     assert!(app.screen().matches("text:Open repository…")?);
-    assert!(checked(&app, "role:radio[System]")?, "System is the default");
+    app.press("role:tab[Git]")?;
+    app.wait_for_within("role:radio[5 minutes]", WAIT)?;
     assert!(checked(&app, "role:radio[Fast-forward only]")?, "fast-forward only is the default");
+    app.press("role:tab[Appearance]")?;
+    app.wait_for_within("role:radiogroup[Appearance]", WAIT)?;
+    // Closed and opened again, so the keyboard is on the list's row of the
+    // page shown (Appearance).
+    app.press_key("escape")?;
+    app.wait_for_gone("label:Close settings", WAIT)?;
+    app.press_key("mod+,")?;
+    app.wait_for_within("role:radiogroup[Appearance]", WAIT)?;
 
-    // The keyboard is on the Appearance choice: → moves to the next
-    // option (round the end, from System to Light) and chooses it.
+    // Tab goes into the page, onto the Appearance choice: → moves to the
+    // next option (round the end, from System to Light) and chooses it.
     app.wait(Duration::from_millis(300))?;
+    app.press_key("tab")?;
+    app.wait(Duration::from_millis(100))?;
     app.press_key("right")?;
     app.wait_until("Light chosen", WAIT, |s| {
         matches!(s.accessibility_state("role:radio[Light]").map(|a| a.checked), Ok(Some(nsh_core::Checked::True)))
@@ -119,12 +131,13 @@ fn settings_open_switch_save_and_close() -> Result<(), String> {
     assert!(wash(&app, "System")?.is_some(), "an unchosen segment, hovered, has the muted wash");
     assert_eq!(wash(&app, "Dark")?, None);
 
-    app.press("role:radio[Rebase]")?;
-    wait_for_file(&mut app, &file, r#""pull": "rebase""#)?;
-    assert!(checked(&app, "role:radio[Rebase]")?);
     app.press("role:radio[Teal]")?;
     wait_for_file(&mut app, &file, r#""accent": "teal""#)?;
     app.wait_for_within("Teal", WAIT)?;
+    app.press("role:tab[Git]")?;
+    app.press("role:radio[Rebase]")?;
+    wait_for_file(&mut app, &file, r#""pull": "rebase""#)?;
+    assert!(checked(&app, "role:radio[Rebase]")?);
 
     // A quick run of changes, with no wait between them: the file ends
     // with the last one, and no save says it failed.
@@ -173,10 +186,12 @@ fn settings_open_switch_save_and_close() -> Result<(), String> {
     app.wait_for_within("First of alpha", WAIT)?;
     app.press_key("mod+,")?;
     app.wait_for_within("label:Close settings", WAIT)?;
-    assert!(checked(&app, "role:radio[Rebase]")?, "the pull strategy persisted");
     assert!(checked(&app, "role:radio[Dark]")?);
     assert!(checked(&app, "role:radio[Teal]")?);
     assert_eq!(page_background(&app)?, Some(DARK));
+    app.press("role:tab[Git]")?;
+    app.wait_for_within("role:radio[Rebase]", WAIT)?;
+    assert!(checked(&app, "role:radio[Rebase]")?, "the pull strategy persisted");
     drop(app);
 
     let _ = std::fs::remove_dir_all(&base);

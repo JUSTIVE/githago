@@ -32,6 +32,37 @@ impl Appearance {
     }
 }
 
+/// A page of Settings, in the list on its leading side. More pages go
+/// into `ALL`; the list and the keys follow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Appearance,
+    Repositories,
+    Git,
+    GitHub,
+}
+
+impl Page {
+    /// In the order the list shows them.
+    pub const ALL: [Page; 4] = [Page::Appearance, Page::Repositories, Page::Git, Page::GitHub];
+
+    /// The page's name in the list, and its title.
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Appearance => "Appearance",
+            Page::Repositories => "Repositories",
+            Page::Git => "Git",
+            Page::GitHub => "GitHub",
+        }
+    }
+
+    /// Where in `ALL` it is.
+    pub fn index(self) -> usize {
+        Page::ALL.iter().position(|p| *p == self).unwrap_or(0)
+    }
+}
+
 /// How often the shown repository is fetched in the background, in
 /// minutes: Off, or one of these.
 pub const AUTO_FETCH_MINUTES: [Option<u32>; 4] = [None, Some(5), Some(15), Some(30)];
@@ -194,6 +225,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("githago-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("settings.json")
+    }
+
+    #[test]
+    fn pages_start_at_appearance_and_know_their_place() {
+        assert_eq!(Page::default(), Page::Appearance);
+        for (i, p) in Page::ALL.into_iter().enumerate() {
+            assert_eq!(p.index(), i);
+        }
     }
 
     #[test]

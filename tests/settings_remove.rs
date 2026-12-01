@@ -45,6 +45,8 @@ fn remove_moves_the_keyboard_to_the_next_row() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     app.wait_for_within("First of alpha", WAIT)?;
     app.press_key("mod+,")?;
+    app.wait_for_within("label:Close settings", WAIT)?;
+    app.press("role:tab[Repositories]")?;
     app.wait_for_within("label:Remove delta", WAIT)?;
 
     // Remove alpha: the keyboard goes to beta's Remove, so Space removes beta.

@@ -54,6 +54,7 @@ fn auto_fetch_fetches_the_shown_repository_when_due() -> Result<(), String> {
 
     app.press_key("mod+,")?;
     app.wait_for_within("label:Close settings", WAIT)?;
+    app.press("role:tab[Git]")?;
     app.press("role:radio[5 minutes]")?;
     app.wait_for_within("work · Not fetched yet", WAIT)?;
 

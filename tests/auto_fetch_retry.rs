@@ -56,6 +56,7 @@ fn a_failing_remote_is_tried_once_per_interval() -> Result<(), String> {
     app.wait_for_within("Initial", WAIT)?;
     app.press_key("mod+,")?;
     app.wait_for_within("label:Close settings", WAIT)?;
+    app.press("role:tab[Git]")?;
     app.press("role:radio[5 minutes]")?;
     app.press_key("escape")?;
     app.wait_for_gone("label:Close settings", WAIT)?;
