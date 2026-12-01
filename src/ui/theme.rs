@@ -434,8 +434,9 @@ pub mod size {
     /// narrower than this stays whole.
     pub const CHIP_NAME_MIN: f32 = 32.0;
     /// How far each card behind a ref stack's top card shows below it
-    /// (docs/design/history-rows.md §3.1); two cards take the 6 pt
-    /// between a chip and the row's edge.
+    /// (docs/design/history-rows.md §3.1): a 1 pt gap, then 2 pt of the
+    /// card's edge; two cards take the 6 pt between a chip and the row's
+    /// edge.
     pub const STACK_EDGE: f32 = 3.0;
     /// How much narrower, a side, each card behind is than the one in
     /// front: the pile recedes.

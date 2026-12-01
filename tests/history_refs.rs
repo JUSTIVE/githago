@@ -81,10 +81,13 @@ fn refs_sit_in_a_column_left_of_the_summary() -> Result<(), String> {
     // and the summary has not moved.
     app.hover("id:refs-main")?;
     app.wait(Duration::from_millis(400))?;
+    // The column holds two cards and a count: `v2` is counted.
     let main = at(&app, "main", "Top")?;
     let other = at(&app, "other", "Top")?;
-    let v2 = at(&app, "v2", "Top")?;
-    assert!(v2.origin.x.0 < other.origin.x.0 && other.origin.x.0 < main.origin.x.0, "fanned toward the leading side");
+    let more = at(&app, "+1", "Top")?;
+    assert!(more.origin.x.0 < other.origin.x.0 && other.origin.x.0 < main.origin.x.0, "fanned toward the leading side");
+    assert!(at(&app, "v2", "Top").is_err(), "v2 is counted, not shown");
+    fanned_in_column(&app, "Top", &["+1", "other", "main"])?;
     assert_eq!(at(&app, "Top", "Top")?.origin.x.0, top.origin.x.0, "the fan does not move the summary");
     assert!(at(&app, "v1", "Tagged").is_err(), "only the hovered stack fans");
 
@@ -95,6 +98,119 @@ fn refs_sit_in_a_column_left_of_the_summary() -> Result<(), String> {
     for name in ["other", "v2"] {
         assert!(at(&app, name, "Top").is_err(), "{name} is back behind main");
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// The fanned stack of the row of the summary `row`, its visible items
+/// leading to trailing (`order`, the top card last): one apart from the
+/// next by at least a card's padding and glyph, every one inside the
+/// stack's box (none cut at its leading edge, none over the graph).
+fn fanned_in_column(app: &Headless, row: &str, order: &[&str]) -> Result<(), String> {
+    let nodes = app.screen().layout_nodes();
+    let mid = |b: &nsh_engine::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
+    let row_mid = nodes
+        .iter()
+        .find(|n| !n.hidden && n.text.as_ref().is_some_and(|t| t.text.text == row))
+        .map(|n| mid(&n.bounds))
+        .ok_or_else(|| format!("no summary {row:?}"))?;
+    let on_row = |b: &nsh_engine::Bounds<Points>| (mid(b) - row_mid).abs() < 8.0;
+    let top = order.last().copied().unwrap_or_default();
+    let stack = nodes
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some(&format!("refs-{top}")) && on_row(&n.bounds))
+        .map(|n| n.bounds)
+        .ok_or_else(|| format!("no stack refs-{top} on {row:?}"))?;
+    // The rightmost frame of a text: the fan's top card, over the faded
+    // stack's.
+    let frames = order
+        .iter()
+        .map(|s| {
+            nodes
+                .iter()
+                .filter(|n| !n.hidden && n.text.as_ref().is_some_and(|t| t.text.text == *s) && on_row(&n.bounds))
+                .map(|n| n.bounds)
+                .max_by(|a, b| a.origin.x.0.total_cmp(&b.origin.x.0))
+                .ok_or_else(|| format!("no {s:?} in the fan"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (left, right) = (stack.origin.x.0, stack.origin.x.0 + stack.size.width.0);
+    for (s, f) in order.iter().zip(&frames) {
+        let end = f.origin.x.0 + f.size.width.0;
+        assert!(f.origin.x.0 >= left && end <= right + 0.5, "{s:?} at {}..{end} leaves the stack's {left}..{right}", f.origin.x.0);
+    }
+    // A name's text and the next card's are at least the padding between
+    // them, a 4 pt gap and the next glyph apart: the cards do not overlap.
+    for (w, pair) in frames.windows(2).zip(order.windows(2)) {
+        let gap = w[1].origin.x.0 - (w[0].origin.x.0 + w[0].size.width.0);
+        assert!(gap >= 16.0, "{:?} and {:?} are {gap} apart: the cards overlap", pair[0], pair[1]);
+    }
+    Ok(())
+}
+
+/// Five refs fan out inside the refs column: names truncate, the cards
+/// that still do not fit are counted, nothing overlaps or clips, and the
+/// graph and summary stay clear.
+#[test]
+fn five_refs_fan_out_inside_the_column() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("githago-history-fan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test Person"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "--quiet", "-m", "Commit 4"]);
+    git(&dir, &["branch", "feature/a-rather-long-branch-name"]);
+    git(&dir, &["branch", "other"]);
+    git(&dir, &["tag", "v1.0.0"]);
+    git(&dir, &["tag", "release-candidate"]);
+
+    githago::open_repository(&dir);
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(Points(1440.0), Points(900.0)),
+        environment: Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() },
+        ..EngineConfig::new(Root::of::<githago::App>())
+    })
+    .map_err(|e| e.to_string())?;
+    app.wait_for_within("label:/^Commit 4, /", WAIT)?;
+    app.wait_for_within("id:refs-main", WAIT)?;
+    let summary = |app: &Headless| {
+        app.screen()
+            .layout_nodes()
+            .iter()
+            .find(|n| !n.hidden && n.text.as_ref().is_some_and(|t| t.text.text == "Commit 4"))
+            .map(|n| n.bounds.origin.x.0)
+            .ok_or("no summary")
+    };
+    let before = summary(&app)?;
+
+    app.hover("id:refs-main")?;
+    app.wait(Duration::from_millis(400))?;
+    // What shows: the top card last, then the others in label order, a
+    // count for the rest.
+    let names = ["feature/a-rather-long-branch-name", "other", "release-candidate", "v1.0.0"];
+    // On the row (the sidebar names the refs too).
+    let nodes = app.screen().layout_nodes();
+    let mid = |b: &nsh_engine::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
+    let frames = |s: &str| {
+        nodes.iter().filter(|n| !n.hidden && n.text.as_ref().is_some_and(|t| t.text.text == s)).map(|n| mid(&n.bounds)).collect::<Vec<_>>()
+    };
+    let row = *frames("Commit 4").first().ok_or("no summary")?;
+    let visible = |s: &str| frames(s).iter().any(|m| (m - row).abs() < 8.0);
+    let shown: Vec<&str> = names.iter().copied().filter(|s| visible(s)).collect();
+    let count = format!("+{}", names.len() - shown.len());
+    let mut order: Vec<&str> = Vec::new();
+    if shown.len() < names.len() {
+        assert!(visible(&count), "the {} cards left over are counted as {count}", names.len() - shown.len());
+        order.push(&count);
+    }
+    order.extend(shown.iter().rev());
+    order.push("main");
+    fanned_in_column(&app, "Commit 4", &order)?;
+    assert_eq!(summary(&app)?, before, "the fan does not move the summary");
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

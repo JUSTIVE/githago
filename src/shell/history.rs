@@ -25,7 +25,8 @@ const AVATAR: f32 = 20.0;
 /// Before the chips in the refs column; they run up to the graph.
 const REFS_INSET: f32 = 4.0;
 /// The chips a commit's refs reserve room for in the column: the stack
-/// fans out into that room; past it, cards clip at the leading edge.
+/// fans out into that room; past it, names truncate and a count stands
+/// for the cards left over.
 const MAX_CHIPS: usize = 2;
 
 /// The columns every row of the history takes at its width
@@ -313,9 +314,10 @@ fn refs_column(fit: Fit) -> View {
 
 /// The refs of a row: one chip alone; two or more as a stack of cards
 /// (HEAD's branch on top) that fans out while the mouse is over it or
-/// the row has the keyboard (`open`). Names truncate down to a chip's
-/// floor; what still does not fit clips at the leading end, never runs
-/// into the graph.
+/// the row has the keyboard (`open`), inside the column. Collapsed, names
+/// truncate down to a chip's floor, and what still does not fit clips at
+/// the leading end; fanned, a count stands for the cards that do not fit.
+/// Neither runs into the graph.
 fn chips_view(
     chips: &[crate::git::Decoration],
     lane: usize,
@@ -343,8 +345,8 @@ fn chips_view(
                 .iter()
                 .map(|d| RefLabel { kind: kind(d.kind), name: d.name.clone(), head: d.head, remote_too: d.remote_too })
                 .collect::<Vec<_>>();
-            // The stack takes the column's inset; fanned out, it may cover
-            // the graph, never the summary.
+            // The stack takes the column's inset; fanned out, it keeps it
+            // and stays in the column, off the graph and the summary.
             ref_stack(&labels, lane, selected, open, room).ml(px(-REFS_INSET))
         }
     }
@@ -424,21 +426,11 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) 
         .child(controls::selection_fill(selected, move || list_focused.get()))
         // The refs column, its chips against the graph; the graph, the
         // column's full width, its line running from the chips to the
-        // node; then the summary. The refs draw above the graph, which a
-        // fanned stack may cover.
-        .child(refs_column(fit).z_index(1).child(dynamic(move || {
+        // node; then the summary.
+        .child(refs_column(fit).child(dynamic(move || {
             chips
                 .with(|(c, lane)| {
-                    chips_view(
-                        c,
-                        *lane,
-                        selected,
-                        move || selected() && list_focused.get(),
-                        move || {
-                            let fit = fit.get();
-                            fit.refs + fit.graph
-                        },
-                    )
+                    chips_view(c, *lane, selected, move || selected() && list_focused.get(), move || fit.get().refs - REFS_INSET)
                 })
                 .into_element()
         })))
