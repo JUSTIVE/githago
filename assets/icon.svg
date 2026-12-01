@@ -1,20 +1,31 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- githago's app icon: the history as it reads in the app. Two commits on
-     one lane, and a branch that leaves it on two quarter turns, as the
-     history graph draws them. Flat fills and strokes, no gradients or
-     shadows (docs/design/redesign.md). The tile is the accent blue,
-     theme.json `primary` (#3b6cf6), on the macOS icon grid: an 824 px
-     square with 185 px corners centred in 1024. scripts/bundle.sh renders
+<!-- githago's app icon. Githago is the corn cockle (Agrostemma githago):
+     five broad magenta petals, the long narrow sepals showing between
+     them, and dark guide lines running out from a pale centre. Here the
+     guide lines are the history's lanes: each ends in a commit, the top
+     one forks on two quarter turns as the graph draws a branch, and the
+     centre is HEAD's ring. Flat fills and strokes, no gradients or
+     shadows (docs/design/redesign.md). On the macOS icon grid: an 824 px
+     tile with 185 px corners centred in 1024. scripts/bundle.sh renders
      it to the iconset. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="#3b6cf6"/>
-  <g fill="none" stroke="#ffffff" stroke-width="56" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M400 300 V724"/>
-    <path d="M624 300 V432 Q624 512 544 512 H480 Q400 512 400 592"/>
-  </g>
-  <g fill="#ffffff">
-    <circle cx="400" cy="300" r="64"/>
-    <circle cx="624" cy="300" r="64"/>
-    <circle cx="400" cy="724" r="64"/>
-  </g>
+  <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="#f6efe6"/>
+  <path d="M512 512 L494 330 L512 120 L530 330 Z" fill="#7f9a45" transform="rotate(36 512 512)"/>
+  <path d="M512 512 L494 330 L512 120 L530 330 Z" fill="#7f9a45" transform="rotate(108 512 512)"/>
+  <path d="M512 512 L494 330 L512 120 L530 330 Z" fill="#7f9a45" transform="rotate(180 512 512)"/>
+  <path d="M512 512 L494 330 L512 120 L530 330 Z" fill="#7f9a45" transform="rotate(252 512 512)"/>
+  <path d="M512 512 L494 330 L512 120 L530 330 Z" fill="#7f9a45" transform="rotate(324 512 512)"/>
+  <path d="M512 524 C424 452 366 314 428 232 Q470 200 512 224 Q554 200 596 232 C658 314 600 452 512 524 Z" fill="#c4459c" transform="rotate(0 512 512)"/>
+  <path d="M512 524 C424 452 366 314 428 232 Q470 200 512 224 Q554 200 596 232 C658 314 600 452 512 524 Z" fill="#c4459c" transform="rotate(72 512 512)"/>
+  <path d="M512 524 C424 452 366 314 428 232 Q470 200 512 224 Q554 200 596 232 C658 314 600 452 512 524 Z" fill="#c4459c" transform="rotate(144 512 512)"/>
+  <path d="M512 524 C424 452 366 314 428 232 Q470 200 512 224 Q554 200 596 232 C658 314 600 452 512 524 Z" fill="#c4459c" transform="rotate(216 512 512)"/>
+  <path d="M512 524 C424 452 366 314 428 232 Q470 200 512 224 Q554 200 596 232 C658 314 600 452 512 524 Z" fill="#c4459c" transform="rotate(288 512 512)"/>
+  <g fill="none" stroke="#7a1f5e" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M512 452 V272"/><path d="M512 420 Q512 372 552 372 Q578 372 578 332 V284"/></g>
+  <g fill="#7a1f5e"><circle cx="512" cy="272" r="19"/><circle cx="578" cy="284" r="19"/></g>
+  <g transform="rotate(72 512 512)"><path d="M512 452 V276" stroke="#7a1f5e" stroke-width="16" stroke-linecap="round" fill="none"/><circle cx="512" cy="276" r="17" fill="#7a1f5e"/></g>
+  <g transform="rotate(144 512 512)"><path d="M512 452 V276" stroke="#7a1f5e" stroke-width="16" stroke-linecap="round" fill="none"/><circle cx="512" cy="276" r="17" fill="#7a1f5e"/></g>
+  <g transform="rotate(216 512 512)"><path d="M512 452 V276" stroke="#7a1f5e" stroke-width="16" stroke-linecap="round" fill="none"/><circle cx="512" cy="276" r="17" fill="#7a1f5e"/></g>
+  <g transform="rotate(288 512 512)"><path d="M512 452 V276" stroke="#7a1f5e" stroke-width="16" stroke-linecap="round" fill="none"/><circle cx="512" cy="276" r="17" fill="#7a1f5e"/></g>
+  <circle cx="512" cy="512" r="60" fill="#ffffff" stroke="#7a1f5e" stroke-width="16"/>
+  <circle cx="512" cy="512" r="22" fill="#7a1f5e"/>
 </svg>
