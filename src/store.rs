@@ -174,16 +174,20 @@ pub enum RowFocus {
     LocalAt(usize),
 }
 
-/// How often the watcher looks (A2): `.git`'s metadata each check (and
-/// the changed files' stat data, while there are at most
-/// `WATCH_FILES_EACH` of them), the work tree's status and those files
-/// every `WATCH_STATUS`, a burst of changes read once it has been quiet
+/// How often the watcher looks (A2): `.git`'s metadata each check, every
+/// `WATCH_STAT` in front and `WATCH_STAT_AWAY` otherwise (and the changed
+/// files' stat data, while there are at most `WATCH_FILES_EACH` of them),
+/// the work tree's status and those files every `WATCH_STATUS` in front
+/// and `WATCH_STATUS_AWAY` otherwise, and once at once when the app comes
+/// to the front (where the user looks after editing elsewhere). A burst of changes read once it has been quiet
 /// for `WATCH_QUIET` (or, while it goes on, every `WATCH_CEILING`). A
 /// status slower than `WATCH_SLOW` asks whether the index is stale, and
 /// the index is repaired at most every `WATCH_REPAIR`.
 const WATCH_TICK: std::time::Duration = std::time::Duration::from_millis(100);
-const WATCH_STAT: std::time::Duration = std::time::Duration::from_millis(200);
-const WATCH_STATUS: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_STAT: std::time::Duration = std::time::Duration::from_millis(500);
+const WATCH_STAT_AWAY: std::time::Duration = std::time::Duration::from_secs(3);
+const WATCH_STATUS: std::time::Duration = std::time::Duration::from_secs(5);
+const WATCH_STATUS_AWAY: std::time::Duration = std::time::Duration::from_secs(30);
 const WATCH_QUIET: std::time::Duration = std::time::Duration::from_millis(300);
 const WATCH_CEILING: std::time::Duration = std::time::Duration::from_secs(2);
 const WATCH_FILES_EACH: usize = 500;
@@ -231,6 +235,9 @@ struct Watch {
     last_repair: Option<nsh_core::time::Instant>,
     last_stat: Option<nsh_core::time::Instant>,
     last_status: Option<nsh_core::time::Instant>,
+    /// Whether the app was in front at the last tick: coming to the front
+    /// checks the status at once.
+    away: bool,
     pending: Option<Pending>,
 }
 
@@ -772,13 +779,21 @@ impl Store {
         // A load in flight takes the signature its read starts from: the
         // check after it lands compares with that.
         let due = |at: Option<nsh_core::time::Instant>, every| at.is_none_or(|at| now.saturating_duration_since(at) >= every);
+        let front = untracked(nsh_core::element::lifecycle) == nsh_core::platform::Lifecycle::Active;
+        let (stat_every, status_every) = if front { (WATCH_STAT, WATCH_STATUS) } else { (WATCH_STAT_AWAY, WATCH_STATUS_AWAY) };
         let Some((status, repair)) = self.watch_state(|w| {
-            if w.checking || in_flight || !due(w.last_stat, WATCH_STAT) {
+            if front && std::mem::replace(&mut w.away, false) {
+                // Back in front: the next check reads the status.
+                w.last_stat = None;
+                w.last_status = None;
+            }
+            w.away |= !front;
+            if w.checking || in_flight || !due(w.last_stat, stat_every) {
                 return None;
             }
             w.checking = true;
             w.last_stat = Some(now);
-            let status = due(w.last_status, WATCH_STATUS);
+            let status = due(w.last_status, status_every);
             if status {
                 w.last_status = Some(now);
             }

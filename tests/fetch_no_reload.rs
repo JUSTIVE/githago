@@ -60,7 +60,9 @@ fn a_fetch_that_changed_nothing_reads_nothing() -> Result<(), String> {
     app.wait_for_within("label:Close settings", WAIT)?;
     app.press("role:radio[5 minutes]")?;
     app.wait_for_within("work · Not fetched yet", WAIT)?;
-    app.run_for(Duration::from_secs(1))?;
+    // Past the watcher's first status check (every 5 s in front), which
+    // may repair the index left stale by the clone and read once.
+    app.run_for(Duration::from_secs(6))?;
     let loads = loads_of(&work);
 
     // Nothing new on the remote: the fetch runs, the repository is not read.
