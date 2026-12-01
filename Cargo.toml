@@ -42,6 +42,14 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# objc2 checks every Objective-C message's type encoding at run time while
+# debug assertions are on: a method lookup and an encoding parse per
+# `msg_send!`. nsh sends several per view update, so a dev build spent
+# most of each live-resize frame there (debug: 10.4 ms per frame, 56% over
+# budget; release: 1.4 ms). The checks stay on for githago's own code.
+[profile.dev.package.objc2]
+debug-assertions = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"
