@@ -22,6 +22,7 @@
 //! | `settings-fetch-error` | Settings on its Git page, a failed background fetch recorded (the toolbar's note too, once closed) |
 //! | `settings-empty` | Settings on its Repositories page, no repository open |
 //! | `dock-counts` | HEAD on `main`, 2 ahead of its upstream and 3 behind: the dock's count badges |
+//! | `entrance-30`, `entrance-60` | the first read's entrance held at 30 % or 60 % of its progress: the graph part drawn, nodes popping, text fading |
 //! | `dock-running` | `dock-counts` with a Fetch in flight: Fetch on the accent tint, Pull and Push dimmed |
 
 use std::time::Duration;
@@ -30,6 +31,16 @@ use nsh_core::prelude::*;
 
 use crate::git::DiffSource;
 use crate::store::{Prompt, PromptField, Store};
+
+/// The progress the history's entrance is held at (`entrance-30`,
+/// `entrance-60`), for a shot of it mid-way.
+pub fn entrance_at() -> Option<f32> {
+    match std::env::var("GITHAGO_SCENE").as_deref() {
+        Ok("entrance-30") => Some(0.3),
+        Ok("entrance-60") => Some(0.6),
+        _ => None,
+    }
+}
 
 /// Before the workspace is made: whether to start with no tabs
 /// (`empty-window`). `first-load` holds the first read for good.

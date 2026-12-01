@@ -547,7 +547,7 @@ In `src/ui/theme.rs`:
 - **Sizes:** `size::{SM 24, MD 28, LG 32, CHIP 20, GLYPH_SM 14, GLYPH_MD 15,
   GLYPH_TOOL 16, PANE_HEADER 40, LIST_ROW 28}`.
 - **Motion, added:** `SLOWER 500`, `REVEAL_DELAY 150`, `STAGGER 40`,
-  `STAGGER_ROWS 10`, `RISE 4`, `SLIDE 8`, `TRAVEL 16`, `PRESS 0.97`,
+  `ENTRANCE 420`, `RISE 4`, `SLIDE 8`, `TRAVEL 16`, `PRESS 0.97`,
   `PRESS_ICON 0.95`, `ENTER 0.97`, and `soft()` (cubic-bezier 0.22, 1,
   0.36, 1).
 
@@ -702,13 +702,13 @@ does today.
 | 24 | **Error bar appears** | `animate_layout` (the panes below glide down), and the bar's content fades in | `BASE` ease-out; fade `FAST` | jumps |
 | 25 | Error bar dismissed | `animate_layout`, as today | `BASE` ease-in-out | jumps (as today) |
 | 26 | Refresh busy | `busy_icon_button`'s half turns, as today | `SPIN_HALF_TURN` linear, settling `BASE` ease-out | no turn; glyph in `primary` |
-| 27 | **Skeletons** (history, sidebar, changes, details) | Shown after `REVEAL_DELAY`. Opacity breathes 1 ↔ 0.55, looped alternate. When content arrives, the skeleton fades out while the rows fade in over it | breath `SLOWER × 2` (1 s) ease-in-out; hand-off `FAST` | still at 0.7; content appears at once |
-| 28 | First history load lands (the user just opened the repository) | The first `STAGGER_ROWS` 10 rows come in as a wave: opacity 0 → 1, y `RISE` → 0, `STAGGER` 40 ms apart. Later rows, recycled cells and refreshes play nothing | `BASE` each, ease-out | instant |
+| 27 | **Skeletons** (history, sidebar, changes, details) | Shown after `REVEAL_DELAY`. Opacity breathes 1 ↔ 0.55, looped alternate. When content arrives, the skeleton fades out while the rows fade in under it. The history's skeleton is one overlay from loading to the hand-off (its breath never restarts), over the work in progress and the rows, so nothing jumps; one that never showed goes at once | breath `SLOWER × 2` (1 s) ease-in-out; hand-off `FAST` ease-out | still at 0.7; content appears at once |
+| 28 | First history load lands (the user just opened the repository, or a lazy tab is first shown) | **The entrance**: one progress `t`, an `animated_value` 0 → 1, that every row in view reads natively (`src/entrance.rs`, `Entrance` in `src/shell/history.rs`). The rows are as many as fit the history's height (and no more than there are); the work in progress leads when it shows. The graph draws in as one drawing: each row's canvas clips its lanes to the line's height in that row (`t` mapped through the row's own breakpoints, continuous from row to row, ease-out over the first 60 % of `t`), each node (and its ref line) pops in, scale 0.6 → 1 and opacity 0 → 1 over 20 % of `t`, as the line reaches it. The text columns (refs, summary, avatar, date, id) fade in, opacity only (no offset, so they never leave the graph's line), over 40 % of `t` from when the line reaches the row: a row-ordered stagger. Rows below the fold, recycled cells made after it, a page, a refresh, a tab coming back and the landed commit (#19) play nothing; once it ends (`end_wave`) canvases draw plainly and nothing moves per frame | `ENTRANCE` 420 linear on `t`; parts ease-out | `t` is 1 at once: everything shows |
 | 29 | Diff `Loading…` | Shown after `REVEAL_DELAY`, fades in | `FAST` | appears at once (still after the delay) |
 | 30 | Empty window | The block enters once: opacity 0 → 1, y `SLIDE` 8 → 0 | `SLOW`, ease-out | instant |
 | 31 | Remote status (`· Fetching…`) appears or goes | Fade, rising `RISE` | `FAST` | instant |
 | 32 | Counts (file counts, summary counter, section counts) | **No motion**: values that update as the user types or on every refresh | — | — |
-| 33 | The graph | **No motion**: dense data cells; canvas redraws are instant | — | — |
+| 33 | The graph | **No motion** after the first read's entrance (#28): dense data cells; canvas redraws are instant | — | — |
 | 34 | Drag / throw | None in this design (no resizers). — | — | — |
 
 Leaving is always faster than entering. A new motion interrupts from the

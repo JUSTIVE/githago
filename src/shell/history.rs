@@ -9,6 +9,7 @@ use nsh_base::theme;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::prelude::*;
 
+use crate::entrance;
 use crate::find::{self, Branches, Scope};
 use crate::git::{Change, DiffSource, RefKind};
 use crate::graph::{self, Row, Seg};
@@ -32,6 +33,111 @@ const MAX_CHIPS: usize = 2;
 /// The columns every row of the history takes at its width
 /// (docs/design/history-rows.md).
 type Fit = Memo<RowFit>;
+
+/// The rows the entrance covers before the history is measured.
+const ENTRANCE_ROWS: usize = 32;
+/// Past a canvas's edges, for the entrance's clip.
+const FAR: f32 = 4096.0;
+
+/// The history's entrance on the first read (`crate::entrance`): one
+/// progress `t`, 0 → 1 over `motion::ENTRANCE`, that the rows in view
+/// (the work in progress first, when it shows) read their parts off.
+/// Rows made after it ended, or below the fold, have none.
+#[derive(Clone, Copy)]
+struct Entrance {
+    t: AnimatedValue,
+    /// The rows it covers, the work in progress among them as `lead`;
+    /// settled by whichever row asks first ([`Entrance::begin`]).
+    rows: Stored<Option<(usize, usize)>>,
+    /// The history's height, for the rows in view.
+    height: Signal<Option<f32>>,
+}
+
+/// What one row of the entrance binds: the height of its line shown, its
+/// node's scale and opacity, its text's opacity.
+#[derive(Clone, Copy)]
+struct Parts {
+    line: AnimatedNode,
+    scale: AnimatedNode,
+    alpha: AnimatedNode,
+    text: AnimatedNode,
+}
+
+impl Entrance {
+    fn new() -> Self {
+        Self { t: animated_value(0.0), rows: stored(None), height: signal(None) }
+    }
+
+    /// The rows it covers and the lead: as many as fit the history, at
+    /// most as many as there are; none once the first read's wave is over
+    /// or under reduced motion.
+    fn begin(self, store: Store) -> (usize, usize) {
+        if let Some(r) = self.rows.get() {
+            return r;
+        }
+        let r = untracked(|| {
+            if !store.wave() || reduce_motion() {
+                return (0, 0);
+            }
+            let lead = usize::from(store.wip_shows());
+            let listed = store.with_listed(<[crate::git::Commit]>::len);
+            (entrance::rows_in_view(self.height.get(), t::ROW_H, ENTRANCE_ROWS, listed, lead), lead)
+        });
+        self.rows.replace(Some(r));
+        r
+    }
+
+    /// The parts of the row at `slot` (the work in progress is slot 0
+    /// when it leads), while the entrance covers it.
+    fn parts(self, store: Store, slot: usize) -> Option<Parts> {
+        let (rows, _) = self.begin(store);
+        if slot >= rows || !store.wave() {
+            return None;
+        }
+        let s = entrance::steps(slot, rows);
+        let out = Interpolation { easing: Easing::EaseOut, ..Interpolation::default() };
+        let ramp =
+            |[a, b]: [f32; 2], from: f32| self.t.interpolate_with(&[a, b], nsh_core::animation::Output::Numbers(vec![from, 1.0]), out);
+        Some(Parts {
+            line: self.t.interpolate(&s.line, &[0.0, t::ROW_H]),
+            scale: ramp(s.node, entrance::NODE_FROM),
+            alpha: ramp(s.node, 0.0),
+            text: ramp(s.text, 0.0),
+        })
+    }
+
+    /// A commit row's parts, by its index.
+    fn row(self, store: Store, index: usize) -> Option<Parts> {
+        let (_, lead) = self.begin(store);
+        self.parts(store, index + lead)
+    }
+}
+
+/// `p` with what follows shown only above the entrance's line.
+fn clip_to_line(p: Painter, enter: Option<&Parts>) -> Painter {
+    let Some(e) = enter else { return p };
+    p.save().begin_path().move_to(-FAR, -FAR).line_to(FAR, -FAR).line_to(FAR, &e.line).line_to(-FAR, &e.line).close_path().clip()
+}
+
+/// `p` with what follows popping in around (`x`, `y`): the entrance's
+/// node.
+fn pop_at(p: Painter, enter: Option<&Parts>, x: f32, y: f32) -> Painter {
+    let Some(e) = enter else { return p };
+    p.save().global_alpha(&e.alpha).translate(x, y).scale(&e.scale, &e.scale).translate(-x, -y)
+}
+
+/// Ends [`clip_to_line`] or [`pop_at`].
+fn end_part(p: Painter, enter: Option<&Parts>) -> Painter {
+    if enter.is_some() { p.restore() } else { p }
+}
+
+/// `v` fading in with the entrance's text.
+fn text_part<V: nsh_core::element::Element>(v: V, enter: Option<Parts>) -> V {
+    match enter {
+        Some(e) => v.bind_opacity(&e.text),
+        None => v,
+    }
+}
 
 /// The width a commit's chips want: its first [`MAX_CHIPS`] chips whole,
 /// 4 pt apart, then `+N`.
@@ -147,8 +253,10 @@ fn stroke_path(mut p: Painter, start: graph::P, segs: &[Seg]) -> Painter {
     p.stroke()
 }
 
-/// One row's graph: the ref line, the lanes, the curves, then the node.
-fn paint(info: &RowInfo, lanes: usize, wip_above: bool) -> Painter {
+/// One row's graph: the ref line, the lanes, the curves, then the node;
+/// while the entrance plays (`enter`), the lanes drawn down to its line
+/// and the node and ref line popping in.
+fn paint(info: &RowInfo, lanes: usize, wip_above: bool, enter: Option<&Parts>) -> Painter {
     let merge = info.row.is_merge();
     let geo = g::geometry(lanes, info.head, merge);
     let lane = info.row.lane as usize;
@@ -159,9 +267,18 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: bool) -> Painter {
         // Under everything, so the lanes it passes cross it: from the
         // canvas's leading edge, where the refs column's chips end, to the
         // node, so the names point at their commit.
-        p = p.begin_path().move_to(0.0, m).line_to(x - geo.edge, m).stroke_color(ink(lane)).line_width(g::REF_LINE).stroke();
+        p = end_part(
+            pop_at(p, enter, x, m)
+                .begin_path()
+                .move_to(0.0, m)
+                .line_to(x - geo.edge, m)
+                .stroke_color(ink(lane))
+                .line_width(g::REF_LINE)
+                .stroke(),
+            enter,
+        );
     }
-    p = p.line_width(g::LINE);
+    p = clip_to_line(p, enter).line_width(g::LINE);
     for s in graph::strokes(&info.row, geo) {
         p = stroke_path(p.stroke_color(ink(s.lane)), s.start, &s.segs);
     }
@@ -176,6 +293,7 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: bool) -> Painter {
             .stroke()
             .line_dash(&[]);
     }
+    p = pop_at(end_part(p, enter), enter, x, m);
     let r = g::mark(geo.pitch, merge) / 2.0;
     p = if merge {
         let stroke = g::merge_line(geo.pitch);
@@ -191,32 +309,32 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: bool) -> Painter {
             .stroke_color(color(theme().foreground))
             .stroke();
     }
-    p
+    end_part(p, enter)
 }
 
 /// The work in progress's graph: a hollow muted ring in HEAD's column,
 /// and, when HEAD is the first row, a dashed line down to it.
-fn paint_wip(lanes: usize, head: Option<(usize, usize)>) -> Painter {
+fn paint_wip(lanes: usize, head: Option<(usize, usize)>, enter: Option<&Parts>) -> Painter {
     let geo = g::geometry(lanes, false, false);
     let lane = head.map_or(0, |(_, l)| l);
     let (x, m) = (geo.x(lane), geo.mid());
     let r = g::node(geo.pitch) / 2.0;
     let muted = color(theme().muted_foreground);
-    let mut p = Painter::new()
-        .line_cap(LineCap::Round)
-        .line_width(g::LINE)
-        .stroke_color(muted)
-        .begin_path()
-        .arc(x, m, r - g::LINE / 2.0, 0.0, TAU)
-        .stroke();
+    let mut p = Painter::new().line_cap(LineCap::Round).line_width(g::LINE).stroke_color(muted);
+    p = end_part(pop_at(p, enter, x, m).begin_path().arc(x, m, r - g::LINE / 2.0, 0.0, TAU).stroke(), enter);
     if head.is_some_and(|(at, _)| at == 0) {
-        p = p.line_dash(&[px(g::DASH), px(g::DASH)]).begin_path().move_to(x, m + r).line_to(x, t::ROW_H).stroke();
+        p = end_part(
+            clip_to_line(p, enter).line_dash(&[px(g::DASH), px(g::DASH)]).begin_path().move_to(x, m + r).line_to(x, t::ROW_H).stroke(),
+            enter,
+        );
     }
     p
 }
 
 /// The first row: the work in progress, with how many files changed how.
-fn wip_row(store: Store, fit: Fit) -> impl IntoElement {
+fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
+    // The entrance's first row when it shows as the first read lands.
+    let enter = entrance.parts(store, 0).filter(|_| entrance.begin(store).1 == 1);
     let counts = computed(move || {
         store.snapshot.with(|s| {
             let mut c = (0usize, 0usize, 0usize);
@@ -269,7 +387,7 @@ fn wip_row(store: Store, fit: Fit) -> impl IntoElement {
         .child(controls::selection_fill(selected, || false))
         .child(refs_column(fit))
         .child(
-            canvas(move || paint_wip(store.lanes.get(), head.get()))
+            canvas(move || paint_wip(store.lanes.get(), head.get(), enter.as_ref().filter(|_| untracked(|| store.wave()))))
                 .w(move || px(fit.get().graph))
                 .h(px(t::ROW_H))
                 .flex_shrink_0()
@@ -277,7 +395,7 @@ fn wip_row(store: Store, fit: Fit) -> impl IntoElement {
                 .accessibility_elements_hidden(true),
         )
         .child(
-            view()
+            text_part(view(), enter)
                 .flex_1()
                 .min_w(px(0.0))
                 .flex_row()
@@ -352,7 +470,7 @@ fn chips_view(
     }
 }
 
-fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) -> impl IntoElement {
+fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, entrance: Entrance) -> impl IntoElement {
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let chips = computed(move || info.with(|i| i.as_ref().map(|i| (i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
@@ -362,17 +480,12 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) 
     let is_selected = computed(move || store.selected_row.get() == Some(at.index()));
     let selected = move || is_selected.get();
 
-    // The first read's first rows come in as a wave; a commit the user
-    // just made drops out of the work in progress. Nothing else moves.
-    let index = untracked(|| at.index());
-    let arrive = if store.wave() && index < motion::STAGGER_ROWS {
-        motion().entering(
-            motion::enter(motion::BASE, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, motion::RISE)])
-                .timing(|t| t.delay(motion::STAGGER * index as f32)),
-        )
-    } else {
-        motion()
-    };
+    // The first read's rows in view come in with the entrance (a row
+    // made later, or below the fold, has no part in it); a commit the
+    // user just made drops out of the work in progress. Nothing else
+    // moves.
+    let enter = entrance.row(store, untracked(|| at.index()));
+    let arrive = motion();
     effect(move || {
         let Some(id) = info.with(|i| i.as_ref().map(|i| i.id.clone())) else { return };
         if untracked(|| at.index()) == 0 && untracked(|| store.landed(&id)) {
@@ -427,7 +540,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) 
         // The refs column, its chips against the graph; the graph, the
         // column's full width, its line running from the chips to the
         // node; then the summary.
-        .child(refs_column(fit).child(dynamic(move || {
+        .child(text_part(refs_column(fit), enter).child(dynamic(move || {
             chips
                 .with(|(c, lane)| {
                     chips_view(c, *lane, selected, move || selected() && list_focused.get(), move || fit.get().refs - REFS_INSET)
@@ -438,7 +551,9 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) 
             canvas(move || {
                 let lanes = store.lanes.get();
                 let wip = wip_above.get();
-                info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip && i.head)))
+                // Drawn plainly once the entrance is over.
+                let enter = enter.as_ref().filter(|_| untracked(|| store.wave()));
+                info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip && i.head, enter)))
             })
             .w(move || px(fit.get().graph))
             .h(px(t::ROW_H))
@@ -448,14 +563,15 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) 
         )
         // The author, date and id give way to the summary as the history
         // narrows; the row's label still says them.
-        .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().child(summary_view(store, info)))
-        .child(
+        .child(text_part(view(), enter).flex_1().min_w(px(0.0)).flex_row().items_center().child(summary_view(store, info)))
+        .child(text_part(
             avatar_bound(field(|i| i.initials.clone()), move || info.with(|i| i.as_ref().map_or(0, |i| i.hue)), AVATAR, Tone::Tint)
                 .ml(px(GAP + (AUTHOR_W - AVATAR) / 2.0))
                 .mr(px((AUTHOR_W - AVATAR) / 2.0))
                 .style_when(move || !fit.get().author, Styled::hidden),
-        )
-        .child(
+            enter,
+        ))
+        .child(text_part(
             Type::Meta
                 .apply(text(field(|i| i.date.clone())))
                 .tabular_nums()
@@ -464,9 +580,10 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) 
                 .ml(px(GAP))
                 .flex_shrink_0()
                 .style_when(move || !fit.get().date, Styled::hidden),
-        )
+            enter,
+        ))
         .child(
-            view()
+            text_part(view(), enter)
                 .style_when(move || !fit.get().id, Styled::hidden)
                 .w(px(ID_W))
                 .ml(px(GAP))
@@ -585,7 +702,7 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
 /// files, Space opens and closes the commit's diff
 /// (docs/design/finding-things.md, C4). The selected row shows a ring
 /// while the list has the keyboard.
-fn commit_list(store: Store, fit: Fit) -> impl IntoElement {
+fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
     let list = element_ref();
     let focused = signal(false);
     // Asked for when the in-progress banner went with the focus in it, a
@@ -701,7 +818,7 @@ fn commit_list(store: Store, fit: Fit) -> impl IntoElement {
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .child(
-            virtual_list(move || store.with_listed(<[crate::git::Commit]>::len), move |at| commit_row(store, at, focused, fit))
+            virtual_list(move || store.with_listed(<[crate::git::Commit]>::len), move |at| commit_row(store, at, focused, fit, entrance))
                 .keys(move || store.with_listed(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
                 .estimated_item_size(px(t::ROW_H))
                 .viewability(viewability)
@@ -747,13 +864,42 @@ enum Shows {
 
 pub fn history() -> impl IntoElement {
     let store = store();
-    // The wave belongs to the first read only.
+    let entrance = Entrance::new();
+    // The entrance belongs to the first read only: it starts as the read
+    // lands (with the rows, which settle what it covers if they come
+    // first) and the wave ends with it, so nothing made later plays it.
+    // Under reduced motion it ends at once, everything shown.
     effect(move || {
-        if store.loaded.get() {
-            set_timeout(Duration::from_millis((motion::STAGGER * motion::STAGGER_ROWS as f32 + motion::SLOWER) as u64), move || {
-                store.end_wave();
-            });
+        if !store.loaded.get() || !untracked(|| store.wave()) {
+            return;
         }
+        let (rows, _) = entrance.begin(store);
+        #[cfg(debug_assertions)]
+        let dir = store.dir.with(|d| d.clone());
+        #[cfg(debug_assertions)]
+        entrance::probe::started(&dir, rows);
+        if rows == 0 {
+            entrance.t.set(1.0);
+            store.end_wave();
+            return;
+        }
+        if let Some(at) = super::scene::entrance_at() {
+            entrance.t.set(at);
+            return;
+        }
+        let began = nsh_core::time::now();
+        let end = entrance.t.timing(1.0, motion::ENTRANCE, Easing::Linear);
+        spawn(async move {
+            #[cfg(debug_assertions)]
+            entrance::probe::read_start(&dir, entrance.t.value().await);
+            let _ = end.await;
+            store.end_wave();
+            let ran = nsh_core::time::now() - began;
+            #[cfg(debug_assertions)]
+            entrance::probe::ended(&dir, entrance.t.value().await, ran.as_secs_f64() * 1000.0);
+            #[cfg(not(debug_assertions))]
+            let _ = ran;
+        });
     });
     let search = store.search();
     // The history's width, measured, and the columns its rows take there
@@ -770,31 +916,87 @@ pub fn history() -> impl IntoElement {
         (true, _) if store.snapshot.with(|s| s.commits.is_empty()) => Shows::Empty,
         _ => Shows::Commits,
     });
+    // The skeleton stays over the rows as they come in and fades out
+    // (redesign §7, #27): one instance from loading to the hand-off, so
+    // its breath never restarts; gone at once when it never showed.
+    let veil = motion();
+    let veiled = signal(untracked(|| shows.get() == Shows::Loading));
+    let loading_since = stored(nsh_core::time::now());
+    effect(move || {
+        if shows.get() == Shows::Loading {
+            loading_since.replace(nsh_core::time::now());
+            veil.reset();
+            veiled.set(true);
+            return;
+        }
+        if !untracked(|| veiled.get()) {
+            return;
+        }
+        let revealed = nsh_core::time::now() - loading_since.get() >= Duration::from_millis(motion::REVEAL_DELAY as u64);
+        if !revealed || reduce_motion() {
+            veiled.set(false);
+            return;
+        }
+        let end = veil.play(motion::exit(motion::FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0)]));
+        spawn(async move {
+            let _ = end.await;
+            veiled.set(false);
+        });
+    });
     view()
         .flex_1()
         .min_w(px(0.0))
         .bg(move || theme().background)
         .child(when(move || search.open.get(), move || search_band(store)))
-        .child(when(move || store.loaded.get() && store.wip_shows(), move || wip_row(store, fit)))
-        .child(dynamic(move || {
-            let shows = shows.get();
-            untracked(|| match shows {
-                Shows::Loading => view().flex_1().label("Loading history").child(skeleton_rows(skeleton_fit)).into_element(),
-                Shows::Failed => empty_state(
-                    "Couldn't read this repository",
-                    Type::Title,
-                    "Git's message is in the bar above.",
-                    Some(controls::button("Try again", Variant::Default, Size::Md, move || store.dismiss_error()).into_element()),
-                )
-                .into_element(),
-                Shows::Empty => {
-                    empty_state("No commits yet", Type::Title, "Stage files and write a summary to make the first commit.", None)
-                        .into_element()
-                }
-                Shows::NoMatch => no_match(store).into_element(),
-                Shows::Commits => commit_list(store, fit).into_element(),
-            })
-        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .relative()
+                .on_layout(move |b: &Bounds<Points>| {
+                    let h = b.size.height.0;
+                    if entrance.height.get_untracked().is_none_or(|was| (was - h).abs() >= 0.5) {
+                        entrance.height.set(Some(h));
+                    }
+                })
+                .child(when(move || store.loaded.get() && store.wip_shows(), move || wip_row(store, fit, entrance)))
+                .child(dynamic(move || {
+                    let shows = shows.get();
+                    untracked(|| match shows {
+                        Shows::Loading => view().flex_1().label("Loading history").into_element(),
+                        Shows::Failed => empty_state(
+                            "Couldn't read this repository",
+                            Type::Title,
+                            "Git's message is in the bar above.",
+                            Some(controls::button("Try again", Variant::Default, Size::Md, move || store.dismiss_error()).into_element()),
+                        )
+                        .into_element(),
+                        Shows::Empty => {
+                            empty_state("No commits yet", Type::Title, "Stage files and write a summary to make the first commit.", None)
+                                .into_element()
+                        }
+                        Shows::NoMatch => no_match(store).into_element(),
+                        Shows::Commits => commit_list(store, fit, entrance).into_element(),
+                    })
+                }))
+                // Over the rows while it hands off to them.
+                .child(when(
+                    move || veiled.get(),
+                    move || {
+                        view()
+                            .absolute()
+                            .top(px(0.0))
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .bottom(px(0.0))
+                            .overflow_hidden()
+                            .pointer_events(PointerEvents::None)
+                            .accessibility_elements_hidden(true)
+                            .bind_motion(&veil)
+                            .child(skeleton_rows(skeleton_fit))
+                    },
+                )),
+        )
         .min_h(px(size::LIST_ROW))
         .on_layout(move |b: &Bounds<Points>| {
             let w = b.size.width.0;

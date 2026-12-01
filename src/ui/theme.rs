@@ -483,16 +483,18 @@ pub mod motion {
     pub const BASE: f32 = 240.0;
     /// Reveals: a menu or dialog opening.
     pub const SLOW: f32 = 360.0;
-    /// Unhurried entrances: a list's wave, a skeleton's half breath is 2×.
+    /// Unhurried: a skeleton's half breath is 2×.
     pub const SLOWER: f32 = 500.0;
     /// A busy glyph's half turn (a full turn in 900 ms): calm, not urgent.
     pub const SPIN_HALF_TURN: f32 = 450.0;
     /// How long a load runs before its skeleton or "Loading…" shows, so a
     /// fast read never flashes one.
     pub const REVEAL_DELAY: f32 = 150.0;
-    /// The delay between rows of a wave, and the rows it covers.
+    /// The delay between the steps of a wave (Settings' sections).
     pub const STAGGER: f32 = 40.0;
-    pub const STAGGER_ROWS: usize = 10;
+    /// The history's entrance on the first read: the graph draws down the
+    /// rows in view, nodes popping, text fading in (`crate::entrance`).
+    pub const ENTRANCE: f32 = 420.0;
 
     /// Distances: a label rising, a popup or pane sliding, items entering.
     pub const RISE: f32 = 4.0;
