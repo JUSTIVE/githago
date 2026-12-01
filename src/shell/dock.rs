@@ -325,6 +325,7 @@ fn actions(refresh: ElementRef) -> View {
     );
     let fetch = with_hint(
         dock_action(
+            Icon::CloudDown,
             "Fetch",
             move || sync_name("Fetch", fetching().then(|| Remote::Fetch.label()), 0, ""),
             || None,
@@ -335,6 +336,7 @@ fn actions(refresh: ElementRef) -> View {
         "Fetch (⇧⌘F)",
     );
     let pull = view().tooltip(hint_bound(pull_tip)).child(dock_action(
+        Icon::Pull,
         "Pull",
         move || sync_name("Pull", running().filter(|_| pulling()).map(Remote::label), behind().unwrap_or(0), "behind"),
         behind,
@@ -364,6 +366,7 @@ fn actions(refresh: ElementRef) -> View {
         })
         .child(
             dock_action(
+                Icon::Push,
                 "Push",
                 move || sync_name("Push", pushing().then(|| Remote::Push.label()), ahead().unwrap_or(0), "ahead"),
                 ahead,

@@ -190,6 +190,7 @@ pub fn dock_icon_button(glyph: Icon, label: impl Into<SharedString>, on_press: i
 /// (this action is the one in flight) it takes the accent's tint and its
 /// word breathes; it takes no press then, but is not dimmed.
 pub fn dock_action(
+    glyph: Icon,
     label: &'static str,
     name: impl Fn() -> SharedString + 'static,
     count: impl Fn() -> Option<usize> + Copy + 'static,
@@ -230,7 +231,15 @@ pub fn dock_action(
         .active(|s| s.bg(move || theme().input).scale(press(motion::PRESS)))
         .focus_visible(focus_ring)
         .disabled_style(move |s| s.bg(fill).opacity(move || if running() { 1.0_f32 } else { 0.4 }))
-        .child(view().bind_motion(&breath).child(Type::Body.apply(text(label)).number_of_lines(1)))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(t::dock::GLYPH_GAP))
+                .bind_motion(&breath)
+                .child(icon(glyph, size::GLYPH_SM).accessibility_elements_hidden(true))
+                .child(Type::Body.apply(text(label)).number_of_lines(1)),
+        )
         .child(when(move || count().is_some_and(|n| n > 0), move || count_badge(count)))
 }
 
@@ -1442,7 +1451,16 @@ pub fn ref_stack(
             .bg(move || t::stack_edge(lane, k))
     };
     let top = &labels[0];
-    let top_floor = chip::width(&top.name, top.remote_too, size::CHIP_NAME_MIN);
+    // What the stack does not show is counted inside its top card, at its
+    // trailing end, so the pile is one shape.
+    let count = (more > 0).then(|| format!("+{more}"));
+    let count_w = count.as_ref().map_or(0.0, |c| chip::GAP + 7.0 * c.chars().count() as f32);
+    let top_floor = chip::width(&top.name, top.remote_too, size::CHIP_NAME_MIN) + count_w;
+    let mut top_card = ref_chip(top.kind, &top.name, lane, top.head, top.remote_too, selected).min_w(px(top_floor));
+    if let Some(count) = count {
+        top_card = top_card
+            .child(text(count).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || theme().muted_foreground).flex_shrink_0());
+    }
     let stack = view()
         .relative()
         .flex_row()
@@ -1451,7 +1469,7 @@ pub fn ref_stack(
         .min_w(px(top_floor))
         .mb(px(2.0 * lift))
         .children((1..=behind).map(edge_strip))
-        .child(ref_chip(top.kind, &top.name, lane, top.head, top.remote_too, selected));
+        .child(top_card);
     let collapsed = view()
         .flex_row()
         .items_center()
@@ -1461,7 +1479,6 @@ pub fn ref_stack(
         .h(percentage(1.0))
         .overflow_hidden()
         .bind_opacity(&folded)
-        .when(more > 0, |v| v.child(Type::Meta.apply(text(format!("+{more}"))).flex_shrink_0()))
         .child(stack);
 
     // The column, an overlay over the rows around: a `background` plate

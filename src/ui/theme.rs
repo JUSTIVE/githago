@@ -280,6 +280,8 @@ pub mod dock {
     pub const PAD: f32 = 4.0;
     pub const BUTTON: f32 = super::size::LG;
     pub const GAP: f32 = 2.0;
+    /// Between a text action's glyph and its word.
+    pub const GLYPH_GAP: f32 = 6.0;
     pub const GROUP_GAP: f32 = 22.0;
     pub const ACTION_MIN_W: f32 = 64.0;
     pub const ACTION_PX: f32 = 14.0;
@@ -449,7 +451,7 @@ pub mod size {
     pub const STACK_EDGE: f32 = 3.0;
     /// How much narrower, a side, each card behind is than the one in
     /// front: the pile recedes.
-    pub const STACK_INSET: f32 = 3.0;
+    pub const STACK_INSET: f32 = 6.0;
     /// The cards a ref stack shows at most, its top card included; the
     /// rest are a count beside it.
     pub const STACK_LAYERS: usize = 3;

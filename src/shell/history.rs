@@ -477,9 +477,9 @@ fn chips_view(
                 .iter()
                 .map(|d| RefLabel { kind: kind(d.kind), name: d.name.clone(), head: d.head, remote_too: d.remote_too })
                 .collect::<Vec<_>>();
-            // The stack takes the column's inset; its fanned column starts
-            // at the column's leading edge.
-            ref_stack(&labels, lane, selected, open, rest, room, area).ml(px(-REFS_INSET))
+            // The stack keeps the column's inset, as a single chip does: its
+            // top card sits where that chip would.
+            ref_stack(&labels, lane, selected, open, rest, room, area)
         }
     }
 }

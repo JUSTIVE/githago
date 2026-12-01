@@ -19,6 +19,8 @@ pub enum Icon {
     ChevronDown,
     Laptop,
     Cloud,
+    /// Fetch: a cloud and an arrow down out of it (Refresh keeps the turning arrows).
+    CloudDown,
     Tag,
     Folder,
     Worktree,
@@ -83,6 +85,9 @@ impl Icon {
             Icon::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
             Icon::Laptop => r#"<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>"#,
             Icon::Cloud => r#"<path d="M7 18a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 18z"/>"#,
+            Icon::CloudDown => {
+                r#"<path d="M7.5 15a4 4 0 0 1-.6-8 6 6 0 0 1 11.3 1.7A3.5 3.5 0 0 1 17.5 15"/><path d="M12 11v10"/><path d="m8.5 17.5 3.5 3.5 3.5-3.5"/>"#
+            }
             Icon::Tag => r#"<path d="M3 12V4h8l9.5 9.5-8 8z"/><circle cx="7.5" cy="8.5" r="1.3"/>"#,
             Icon::Folder => r#"<path d="M3 6.5V19h18V8.5h-9l-2-2z"/>"#,
             Icon::Worktree => r#"<path d="M12 21v-9"/><path d="M12 12 7 7"/><path d="m12 14 5-5"/><circle cx="12" cy="5" r="2.2"/>"#,
