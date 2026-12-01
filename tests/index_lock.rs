@@ -73,8 +73,9 @@ fn commit_right_after_stage_never_meets_our_lock() -> Result<(), String> {
     'press: loop {
         app.wait(Duration::from_millis(1))?;
         for label in ["Commit 1 file", "Commit 2 files"] {
-            if app.screen().enabled(label).unwrap_or(false) {
-                app.press(label)?;
+            // The label can turn (1 file -> 2 files) between the look and
+            // the press as Stage's read lands: then look again.
+            if app.screen().enabled(label).unwrap_or(false) && app.press(label).is_ok() {
                 break 'press;
             }
         }
