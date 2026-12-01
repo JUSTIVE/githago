@@ -137,10 +137,17 @@ spans everything right of the rail; it is also the title bar.
 - **No column header.** The list starts under the toolbar's hairline. The
   WIP row, when shown, is the first row.
 - Row: 32 tall, `ROW_H`. Columns, leading to trailing:
-  1. **Refs**: `REFS_W` (160) wide on every row, chips or not: the ref
-     chips (section 2.7), right-aligned toward the graph, 4 pt inset at
-     the leading edge. It keeps its width in a narrow window; the summary
-     truncates first.
+  1. **Refs**: the ref chips (section 2.7), right-aligned toward the
+     graph, 4 pt inset at the leading edge. The column is as wide as the
+     widest chip set in the listing (at most `REFS_W`, 160; 0 when no
+     listed commit has refs), the same on every row.
+
+> **Fitting (docs/design/history-rows.md).** The summary is protected at
+> 240 pt. Below that the columns yield in a fixed order: the date drops,
+> then the refs column shrinks to 72, then the id drops, then the author
+> avatar drops, then the graph caps at 96 and its outer lanes clip. One
+> pure function of the history's width (`row_fit`) decides it for every
+> row: WIP, skeleton, search results and "Loading older commits…" too.
   2. **Graph**: one canvas, `graph::width(lanes)` wide (section 2.6).
   3. **Message** (flex, `min_w 0`): the summary in Body, truncated,
      starting at the graph column's end.
