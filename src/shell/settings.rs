@@ -3,6 +3,7 @@
 //! at once and is saved; Escape, ⌘W, Close settings or a tab press leave.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use nsh_base::theme;
@@ -14,8 +15,8 @@ use crate::prefs::{Prefs, prefs};
 use crate::settings::{AUTO_FETCH_MINUTES, Appearance};
 use crate::store::Load;
 use crate::ui::controls::{
-    Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, radio, repository_row, setting, settings_section,
-    swatch, switch, tool_button, with_hint,
+    Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, radio, remote_row, repository_row, setting,
+    settings_section, swatch, switch, tool_button, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, typography::Type};
@@ -26,9 +27,20 @@ use crate::workspace::{Repo, Workspace, workspace};
 pub fn settings_page() -> impl IntoElement {
     let prefs = prefs();
     let ws = workspace();
+    // Settings' own dialog (Add remote), over the page: the shown
+    // repository's, whose layer under Settings stands down meanwhile.
+    let prompt_moves = super::prompt::PromptMotion::new();
     // Settings owns Escape while shown: the newest binding wins, and the
-    // repository's handlers also stand down (`Prefs::shown`).
-    on_key("escape", move |_| prefs.close());
+    // repository's handlers also stand down (`Prefs::shown`). A dialog
+    // open over it closes first.
+    on_key("escape", move |_| {
+        if let Some(store) = ws.current().map(|r| r.store)
+            && (prompt_moves.leaving(store) || prompt_moves.close(store))
+        {
+            return;
+        }
+        prefs.close();
+    });
     let arrive = motion().entering(motion::fade());
     let band = view()
         .h(px(t::TOOLBAR_H))
@@ -75,6 +87,10 @@ pub fn settings_page() -> impl IntoElement {
         .bind_motion(&arrive)
         .child(band)
         .child(scroll().flex_1().child(view().w_full().items_center().child(column)))
+        .child(dynamic(move || match ws.current() {
+            Some(repo) => untracked(|| super::prompt::prompt_layer(repo.store, prompt_moves, move || prefs.shown.get())).into_element(),
+            None => view().into_element(),
+        }))
 }
 
 /// A broken file or a failed save, under the title.
@@ -157,9 +173,199 @@ fn repositories(prefs: Prefs, ws: Workspace) -> View {
                 Some("Removing one closes its tab. The folder stays where it is."),
                 view().gap_2().child(list).child(open),
             ),
+            setting("Remotes", None, remotes(ws)),
             view().child(reopen),
         ],
     )
+}
+
+/// The shown repository's remotes (A14): each with Remove, then Add
+/// remote…. Read when shown, and again after an Add or Remove.
+fn remotes(ws: Workspace) -> impl IntoElement {
+    let store = move || ws.current().map(|r| r.store);
+    effect(move || {
+        if let Some(s) = store()
+            && s.loaded.get()
+        {
+            untracked(|| s.load_remotes());
+        }
+    });
+    let name = move || store().map(|s| s.snapshot.with(|s| s.name.clone())).unwrap_or_default();
+    let of = Type::Meta.apply(text(move || {
+        SharedString::from(match store() {
+            Some(_) => format!("Of {}, the repository shown.", name()),
+            None => "No repository shown.".to_owned(),
+        })
+    }));
+    // Each row's Remove, by name, and Add remote…: adding one moves the
+    // keyboard to the new row's Remove; removing one, to the next row's
+    // Remove, else Add remote…, once the reread has the row in or out.
+    let add_ref = element_ref();
+    let removes: Stored<HashMap<String, ElementRef>> = stored(HashMap::new());
+    let pending: Stored<Option<RemoteFocus>> = stored(None);
+    // The rows, keyed by repository and name: only an added row rises,
+    // and a removed one leaves as the rest glide (the store's reread
+    // carries the glide).
+    let rows = move || -> Vec<(u64, String, String)> {
+        let Some(repo) = ws.current() else { return Vec::new() };
+        repo.store.remote().urls.with(|u| match u {
+            Load::Ready(list) => list.iter().map(|(n, url)| (repo.id, n.clone(), url.clone())).collect(),
+            _ => Vec::new(),
+        })
+    };
+    effect(move || {
+        let names: Vec<String> = rows().into_iter().map(|(_, n, _)| n).collect();
+        let target = untracked(|| pending.with(|p| p.clone()));
+        let focus = match target {
+            Some(RemoteFocus::Added(name)) if names.contains(&name) => Some(Some(name)),
+            Some(RemoteFocus::Removed { gone, next }) if !names.contains(&gone) => Some(next.filter(|n| names.contains(n))),
+            _ => None,
+        };
+        let Some(focus) = focus else { return };
+        pending.replace(None);
+        // Once the list has the row in (or out).
+        set_timeout(Duration::ZERO, move || match focus.and_then(|n| removes.with(|r| r.get(&n).copied())) {
+            Some(row) => row.focus(),
+            None => add_ref.focus(),
+        });
+    });
+    let list = view().gap_1().child(each(rows, |r: &(u64, String, String)| r.clone(), move |r, _| {
+        let (_, remote, url) = r.get_untracked();
+        let arrive = motion().entering(motion::rise());
+        let me = element_ref();
+        removes.with(|m| m.insert(remote.clone(), me));
+        let gone = remote.clone();
+        let mine = remote.clone();
+        cleanup(move || {
+            removes.with(|m| {
+                if m.get(&mine).is_some_and(|r| *r == me) {
+                    m.remove(&mine);
+                }
+            });
+        });
+        let remove_button = button("Remove", Variant::Ghost, Size::Sm, move || {
+            let Some(store) = store() else { return };
+            let names: Vec<String> = untracked(rows).into_iter().map(|(_, n, _)| n).collect();
+            let at = names.iter().position(|n| *n == gone);
+            let next = at.and_then(|at| names.get(at + 1).or_else(|| at.checked_sub(1).and_then(|i| names.get(i)))).cloned();
+            let gone = gone.clone();
+            confirm_remove_remote(store, gone.clone(), move || {
+                pending.replace(Some(RemoteFocus::Removed { gone: gone.clone(), next: next.clone() }));
+            });
+        })
+        .accessibility_label(format!("Remove {remote}"))
+        .disabled(move || store().is_none_or(|s| s.busy.get()))
+        .element_ref(&me);
+        remote_row(&remote, &url, vec![remove_button]).bind_motion(&arrive)
+    }));
+    let status = computed(move || -> Option<Load<()>> {
+        let s = store()?;
+        s.remote().urls.with(|u| match u {
+            Load::Ready(list) if list.is_empty() => Some(Load::Ready(())),
+            Load::Ready(_) => None,
+            Load::Failed(e) => Some(Load::Failed(e.clone())),
+            Load::Loading => Some(Load::Loading),
+        })
+    });
+    let note = dynamic(move || match status.get() {
+        Some(Load::Ready(())) => Type::Meta.apply(text("No remotes. Add one to fetch, pull and push.")).into_element(),
+        Some(Load::Failed(e)) => Type::Meta.apply(text(e)).into_element(),
+        Some(Load::Loading) => after_delay(Type::Meta.apply(text("Reading…"))).into_element(),
+        None => view().into_element(),
+    });
+    // The repository's error bar is hidden under Settings: its sentence
+    // shows here.
+    let error = move || store().and_then(|s| s.error.get());
+    let add = button("Add remote…", Variant::Default, Size::Md, move || {
+        if let Some(s) = store() {
+            ask_add_remote(s, move |name| {
+                pending.replace(Some(RemoteFocus::Added(name)));
+            });
+        }
+    })
+    .element_ref(&add_ref)
+    .disabled(move || store().is_none_or(|s| s.busy.get() || !s.loaded.get()))
+    .self_start();
+    view()
+        .gap_2()
+        .child(of)
+        .child(list)
+        .child(note)
+        .child(Type::Meta.apply(text(move || error().unwrap_or_default())).text_color(move || theme().destructive).style_when(move || error().is_none(), Styled::hidden))
+        .child(add)
+}
+
+/// Where the keyboard goes once the remotes are read again.
+#[derive(Clone)]
+enum RemoteFocus {
+    /// The new row's Remove.
+    Added(String),
+    /// The next row's Remove (`next`), else Add remote…, once `gone` left.
+    Removed { gone: String, next: Option<String> },
+}
+
+/// Add remote: a name (`origin` when there is none yet) and a URL, each
+/// checked as it is typed, then `git remote add -- name url`. `adding`
+/// hears the name as it is confirmed.
+fn ask_add_remote(store: crate::store::Store, adding: impl Fn(String) + 'static) {
+    let taken: Vec<String> = store.remote().urls.with_untracked(|u| match u {
+        Load::Ready(list) => list.iter().map(|(n, _)| n.clone()).collect(),
+        _ => Vec::new(),
+    });
+    let name = store.snapshot.with_untracked(|s| s.name.clone());
+    let initial = if taken.is_empty() { "origin" } else { "" };
+    let check_name: crate::store::Check = std::rc::Rc::new(move |n: &str| crate::operation::check_remote_name(n, &taken));
+    let check_url: crate::store::FieldCheck = std::rc::Rc::new(|u: &str| crate::operation::check_remote_url(u).map(|n| n.map(str::to_owned)));
+    store.ask(crate::store::Prompt {
+        title: format!("Add a remote to {name}"),
+        confirm: "Add remote",
+        fields: vec![
+            crate::store::PromptField::line("Name", initial),
+            crate::store::PromptField { check: Some(check_url), ..crate::store::PromptField::line("URL", "") },
+        ],
+        on_confirm: std::rc::Rc::new(move |v: Vec<String>| {
+            adding(v[0].trim().to_owned());
+            store.add_remote(v[0].trim().to_owned(), v[1].clone());
+        }),
+        note: None,
+        check: Some(check_name),
+    });
+}
+
+/// Remove remote: a plain alert (nothing on the server or on local
+/// branches is lost) naming what leaves. `removing` runs as it is
+/// confirmed.
+fn confirm_remove_remote(store: crate::store::Store, remote: String, removing: impl Fn() + 'static) {
+    if store.busy.get_untracked() {
+        return;
+    }
+    let prefix = format!("{remote}/");
+    let (branches, tracking) = store.snapshot.with_untracked(|s| {
+        let branches = s.remote.iter().filter(|r| r.name.starts_with(&prefix)).count();
+        let tracking: Vec<String> = s.local.iter().filter(|r| r.upstream.as_deref().is_some_and(|u| u.starts_with(&prefix))).map(|r| r.name.clone()).collect();
+        (branches, tracking)
+    });
+    let mut description = match branches {
+        0 => String::new(),
+        1 => "Its 1 remote branch leaves the sidebar. ".to_owned(),
+        n => format!("Its {n} remote branches leave the sidebar. "),
+    };
+    if !tracking.is_empty() {
+        let names = match tracking.as_slice() {
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => String::new(),
+        };
+        let _ = write!(description, "{names} {} tracking it. ", if tracking.len() == 1 { "stops" } else { "stop" });
+    }
+    description.push_str("Nothing on the server changes.");
+    spawn(async move {
+        let alert = nsh_base::alert_dialog().title(format!("Remove remote {remote}?")).description(description).cancel("cancel", "Cancel").action("ok", "Remove");
+        if matches!(alert.show().await, Ok(r) if r.action.as_deref() == Some("ok")) {
+            removing();
+            store.remove_remote(remote);
+        }
+    });
 }
 
 fn repo_row(

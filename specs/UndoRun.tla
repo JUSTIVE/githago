@@ -17,6 +17,13 @@
 \* Blocked. Store::redo is the mirror image. Something outside githago (a
 \* terminal) can move HEAD at any time.
 \*
+\* An operation that stops on conflicts (A11) records no step: run_recorded
+\* returns none while operation::in_progress, and Store::continue_op records
+\* the step when Continue ends it, through the same gate (from where the
+\* branch was before: HEAD at the stop, or a rebase's orig-head). Store::undo
+\* and redo do nothing while an operation is in progress. The model leaves
+\* stopping out: its `Work` either moves HEAD and records, or fails.
+\*
 \* The promises:
 \* - OwnMove: a step recorded for an operation names exactly the move that
 \*   operation made, unless HEAD was moved from outside during its blocking

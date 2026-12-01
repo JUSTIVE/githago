@@ -127,6 +127,8 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
         move || store.act(id.clone(), action.clone())
     };
     let id = commit.id.clone();
+    // What would fight an operation in progress waits for it to end.
+    let busy_op = store.operation_untracked().is_some();
 
     let mut menu = Vec::new();
     for name in local_here {
@@ -139,6 +141,21 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
         let id = id.clone();
         move || checkout(store, id.clone(), short(&id).to_owned(), CommitAction::Checkout)
     }));
+    // Merge each branch at this commit (local, then remote) into HEAD's
+    // (A8); more than three go into a submenu.
+    let mergeable: Vec<String> = store.snapshot.with_untracked(|s| {
+        let local = s.local.iter().filter(|r| r.target == id && Some(&r.name) != head.as_ref()).map(|r| r.name.clone());
+        let remote = s.remote.iter().filter(|r| r.target == id).map(|r| r.name.clone());
+        local.chain(remote).collect()
+    });
+    if head.is_some() && !mergeable.is_empty() {
+        let items: Vec<MenuItem> = mergeable.iter().map(|b| super::branch_menu::merge_item(store, b)).collect();
+        if items.len() > 3 {
+            menu.push(MenuItem::submenu(format!("Merge into {branch}"), items));
+        } else {
+            menu.extend(items);
+        }
+    }
     menu.push(MenuItem::separator());
     menu.push(MenuItem::new("Create worktree from this commit").on_select(act(CommitAction::CreateWorktree)));
     menu.push(MenuItem::separator());
@@ -152,9 +169,9 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
             });
         }
     }));
-    menu.push(MenuItem::new("Cherry pick commit").disabled(is_head).on_select(act(CommitAction::CherryPick)));
+    menu.push(MenuItem::new("Cherry pick commit").disabled(is_head || busy_op).on_select(act(CommitAction::CherryPick)));
     let after = facts.after;
-    menu.push(MenuItem::new(format!("Rebase {branch} onto this commit")).disabled(head.is_none() || is_head).on_select({
+    menu.push(MenuItem::new(format!("Rebase {branch} onto this commit")).disabled(head.is_none() || is_head || busy_op).on_select({
         let id = id.clone();
         let branch = branch.clone();
         move || {
@@ -163,7 +180,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
                 id.clone(),
                 format!("Rebase {branch} onto {}?", short(&id)),
                 format!(
-                    "{branch}'s commits that {} doesn't have are replayed on top of it and get new ids. Uncommitted changes are set aside and put back; on a conflict the rebase is undone.",
+                    "{branch}'s commits that {} doesn't have are replayed on top of it and get new ids. Uncommitted changes are set aside and put back; on a conflict the rebase stops for you to resolve, or abort.",
                     short(&id)
                 ),
                 "Rebase",
@@ -202,10 +219,10 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
             )),
         ],
     ));
-    menu.push(MenuItem::new("Revert commit").on_select(act(CommitAction::Revert)));
+    menu.push(MenuItem::new("Revert commit").disabled(busy_op).on_select(act(CommitAction::Revert)));
     menu.push(MenuItem::separator());
 
-    menu.push(MenuItem::new("Edit commit message…").disabled(!facts.rewritable).on_select({
+    menu.push(MenuItem::new("Edit commit message…").disabled(!facts.rewritable || busy_op).on_select({
         let id = id.clone();
         let summary = commit.summary.clone();
         move || {
@@ -222,7 +239,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
                 let (subject, body) = crate::git::split_message(&message);
                 let fields = vec![
                     PromptField::line("Commit summary", subject),
-                    PromptField { placeholder: "Description", initial: body, multiline: true, optional: false },
+                    PromptField { placeholder: "Description", initial: body, multiline: true, optional: false, check: None },
                 ];
                 // The dialog is the confirm: it says what Save rewrites.
                 let act_id = id.clone();
@@ -239,7 +256,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
             });
         }
     }));
-    menu.push(MenuItem::new("Drop commit…").disabled(!facts.rewritable).on_select({
+    menu.push(MenuItem::new("Drop commit…").disabled(!facts.rewritable || busy_op).on_select({
         let id = id.clone();
         let branch = branch.clone();
         move || {
@@ -274,12 +291,12 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
     };
     menu.push(
         MenuItem::new("Move commit up")
-            .disabled(!facts.rewritable || is_head)
+            .disabled(!facts.rewritable || is_head || busy_op)
             .on_select(mover(CommitAction::MoveUp, "up", "the commit after it", rewritten(after))),
     );
     menu.push(
         MenuItem::new("Move commit down")
-            .disabled(!facts.rewritable || is_root)
+            .disabled(!facts.rewritable || is_root || busy_op)
             .on_select(mover(
                 CommitAction::MoveDown,
                 "down",
@@ -332,7 +349,7 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
     }));
     menu.push(MenuItem::new("Create annotated tag here…").on_select(move || {
         let id = id.clone();
-        let fields = vec![field("Tag name"), PromptField { placeholder: "Message", initial: String::new(), multiline: true, optional: false }];
+        let fields = vec![field("Tag name"), PromptField { placeholder: "Message", initial: String::new(), multiline: true, optional: false, check: None }];
         ask(store, format!("New annotated tag at {}", short(&id)), "Create tag", fields, RefName::Tag, move |v| {
             store.act(id.clone(), CommitAction::CreateAnnotatedTag { name: v[0].clone(), message: v[1].clone() });
         });

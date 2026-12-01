@@ -439,6 +439,13 @@ fn skeleton_rows() -> impl IntoElement {
 fn commit_list(store: Store) -> impl IntoElement {
     let list = element_ref();
     let focused = signal(false);
+    // Asked for when the in-progress banner went with the focus in it.
+    let me = element_ref();
+    effect(move || {
+        if store.focus().history.get() {
+            me.focus();
+        }
+    });
     // The rows in full view, to scroll only when the selection leaves them.
     let visible = stored(None::<(usize, usize)>);
     effect(move || {
@@ -491,6 +498,7 @@ fn commit_list(store: Store) -> impl IntoElement {
         .flex_1()
         .min_h(px(0.0))
         .focusable(true)
+        .element_ref(&me)
         .role(AccessibilityRole::List)
         .label("History")
         .on_focus(move || focused.set(true))

@@ -304,6 +304,18 @@ pub struct Snapshot {
     pub tags: Vec<Ref>,
     pub stashes: Vec<Stash>,
     pub worktrees: Vec<Worktree>,
+    /// A merge, rebase, cherry-pick, revert or `git am` under way
+    /// (docs/design/everyday-git-2.md, A11): read from its marker files,
+    /// so a repository opened mid-merge shows its banner from the first
+    /// read, at no git process when nothing is under way.
+    pub operation: Option<crate::operation::Operation>,
+}
+
+impl Snapshot {
+    /// The files in conflict (listed in `unstaged` as `Conflicted`).
+    pub fn conflicted(&self) -> usize {
+        self.unstaged.iter().filter(|f| f.change == Change::Conflicted).count()
+    }
 }
 
 /// How many commits the history loads at first, and how many more each
@@ -407,7 +419,8 @@ impl Snapshot {
         let stashes = stashes.unwrap_or_default();
         let worktrees = worktrees.unwrap_or_default();
         let more = commits.len() >= limit;
-        Ok(Self { root, git_dir, common_dir, name, head, commits, more, unstaged, staged, files, local, remote, tags, stashes, worktrees })
+        let operation = crate::operation::Operation::read(&root, &git_dir, head.as_deref(), &local, &remote, &commits);
+        Ok(Self { root, git_dir, common_dir, name, head, commits, more, unstaged, staged, files, local, remote, tags, stashes, worktrees, operation })
     }
 }
 
@@ -497,7 +510,9 @@ pub fn status(root: &Path) -> Result<(Vec<FileChange>, Vec<FileChange>), String>
 /// What the watcher compares (A2): the size and modification time of
 /// `HEAD` and `index` in `git_dir`, and of `packed-refs`, `config` (the
 /// upstreams), every file under `refs/` and `logs/refs/stash` in
-/// `common_dir`, hashed. Metadata only, no
+/// `common_dir`, and the in-progress markers (`MERGE_HEAD`,
+/// `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`,
+/// `sequencer/`, a rebase's step) in `git_dir`, hashed. Metadata only, no
 /// git process. `None` while `index.lock` exists (another git is writing:
 /// wait for it), so lock churn alone never shows as a change.
 pub fn signature(git_dir: &Path, common_dir: &Path) -> Option<u64> {
@@ -519,6 +534,12 @@ pub fn signature(git_dir: &Path, common_dir: &Path) -> Option<u64> {
     stat(&common_dir.join("logs/refs/stash"));
     // A branch's upstream lives in the config.
     stat(&common_dir.join("config"));
+    // An operation under way starts, steps or ends (A11).
+    for mark in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"] {
+        stat(&git_dir.join(mark));
+    }
+    stat(&git_dir.join("rebase-merge/msgnum"));
+    stat(&git_dir.join("rebase-apply/next"));
     let mut dirs = vec![common_dir.join("refs")];
     let mut files = Vec::new();
     while let Some(dir) = dirs.pop() {
@@ -690,27 +711,22 @@ impl StashOp {
     ///
     /// # Errors
     ///
-    /// [`STASH_GONE`]; on a conflict, a sentence saying the stash is kept;
-    /// when git refuses (changes in the way), a sentence saying so. git's
-    /// own output follows.
-    pub fn run(self, root: &Path, id: &str, label: &str) -> Result<(), String> {
+    /// [`STASH_GONE`]; when git refuses (changes in the way), a sentence
+    /// saying so. git's own output follows. `Ok(true)`: it stopped on
+    /// conflicts and the stash is kept, which the banner says, not the
+    /// error bar (A11).
+    pub fn run(self, root: &Path, id: &str, label: &str) -> Result<bool, String> {
         let at = stash_ref(root, id)?;
         let verb = self.verb();
-        let Err(error) = git(root, &["stash", verb, "--quiet", &at]) else { return Ok(()) };
+        let Err(error) = git(root, &["stash", verb, "--quiet", &at]) else { return Ok(false) };
         if self == Self::Drop {
             return Err(format!("Couldn't drop “{label}”.\n\n{error}"));
         }
         let conflicted = status(root).map_or(0, |(_, unstaged)| unstaged.iter().filter(|f| f.change == Change::Conflicted).count());
-        let files = if conflicted == 1 { "1 file".to_owned() } else { format!("{conflicted} files") };
-        Err(match (self, conflicted) {
-            (Self::Pop, 1..) => {
-                format!("Pop stopped on conflicts in {files}, so the stash is kept. Resolve the files, then drop the stash.\n\n{error}")
-            }
-            (_, 1..) => format!("Apply stopped on conflicts in {files}. Resolve them; the stash is kept.\n\n{error}"),
-            _ => format!(
-                "Couldn't {verb} “{label}”: your uncommitted changes to these files are in the way. Commit or stash them first.\n\n{error}"
-            ),
-        })
+        if conflicted > 0 {
+            return Ok(true);
+        }
+        Err(format!("Couldn't {verb} “{label}”: your uncommitted changes to these files are in the way. Commit or stash them first.\n\n{error}"))
     }
 }
 
@@ -1145,12 +1161,16 @@ pub enum DiffSource {
     /// What a stash (its commit) holds, in one file or all: its index and
     /// work-tree changes and the new files it keeps.
     Stash { id: String, path: Option<String> },
+    /// A file in conflict: its conflict regions, ours against theirs
+    /// (`hunks::conflict_patch`).
+    Conflict(String),
 }
 
 impl DiffSource {
     /// The work-tree diff of `file` on its side of the index.
     pub fn of_file(file: &FileChange, staged: bool) -> Self {
         match (staged, file.change) {
+            (false, Change::Conflicted) => Self::Conflict(file.path.clone()),
             (true, _) => Self::Staged(file.path.clone()),
             (false, Change::Untracked) => Self::Untracked(file.path.clone()),
             (false, _) => Self::Unstaged(file.path.clone()),
@@ -1160,19 +1180,60 @@ impl DiffSource {
     /// The path it shows, or `None` for a whole commit.
     pub fn path(&self) -> Option<&str> {
         match self {
-            Self::Unstaged(p) | Self::Staged(p) | Self::Untracked(p) => Some(p),
+            Self::Unstaged(p) | Self::Staged(p) | Self::Untracked(p) | Self::Conflict(p) => Some(p),
             Self::Commit { path, .. } | Self::Stash { path, .. } => path.as_deref(),
             Self::AgainstWorkTree(_) => None,
         }
     }
 
-    /// The unified diff, as `git diff` writes it.
-    pub fn load(&self, root: &Path) -> Result<String, String> {
-        match self {
-            Self::Unstaged(p) => git(root, &[LITERAL, "diff", "-M", "--", p]),
-            Self::Staged(p) => git(root, &[LITERAL, "diff", "--cached", "-M", "--", p]),
+    /// The raw bytes of a work-tree diff (unstaged, staged, untracked),
+    /// what a hunk or line patch is cut from (A4): no colour, no external
+    /// diff or textconv, three lines of context, `a/` and `b/` whatever
+    /// the user's config says. `None` for the other sources.
+    ///
+    /// # Errors
+    ///
+    /// git's reason.
+    pub fn load_raw(&self, root: &Path) -> Option<Result<Vec<u8>, String>> {
+        const FLAGS: [&str; 6] = ["--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/"];
+        let with = |head: &[&str], tail: &[&str]| -> Vec<String> {
+            head.iter().chain(FLAGS.iter()).chain(tail).map(|s| (*s).to_owned()).collect()
+        };
+        let (args, ok) = match self {
+            Self::Unstaged(p) => (with(&[LITERAL, "diff"], &["-M", "--", p]), 0),
+            Self::Staged(p) => (with(&[LITERAL, "diff", "--cached"], &["-M", "--", p]), 0),
             // `--no-index` exits 1 when the files differ, which they do.
-            Self::Untracked(p) => git_allowing(root, &["diff", "--no-index", "--", "/dev/null", p], 1),
+            Self::Untracked(p) => (with(&["diff", "--no-index"], &["--", "/dev/null", p]), 1),
+            _ => return None,
+        };
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Some(git_bytes(root, &args, ok))
+    }
+
+    /// The unified diff, as `git diff` writes it.
+    ///
+    /// # Errors
+    ///
+    /// git's reason, or why the file can't be read.
+    pub fn load(&self, root: &Path) -> Result<String, String> {
+        if let Some(raw) = self.load_raw(root) {
+            return raw.map(|b| String::from_utf8_lossy(&b).into_owned());
+        }
+        match self {
+            Self::Unstaged(_) | Self::Staged(_) | Self::Untracked(_) => unreachable!("read raw above"),
+            // A conflict's regions; nothing when none is left. A binary
+            // file gets git's own "Binary files … differ" line, so the
+            // diff can tell it apart and say to take one side.
+            Self::Conflict(p) => {
+                let bytes = std::fs::read(root.join(p)).map_err(|e| format!("{p}: {e}"))?;
+                if bytes.contains(&0) {
+                    return Ok(format!("diff --git a/{p} b/{p}\nBinary files a/{p} and b/{p} differ\n"));
+                }
+                if crate::hunks::regions(&bytes).is_empty() {
+                    return Ok(String::new());
+                }
+                Ok(crate::hunks::conflict_patch(p, &bytes))
+            }
             Self::AgainstWorkTree(id) => git(root, &["diff", "-M", id]),
             Self::Stash { id, path: None } => git(root, &["stash", "show", "-p", "-M", "--include-untracked", id])
                 .or_else(|_| git(root, &["stash", "show", "-p", "-M", id])),
@@ -1360,9 +1421,9 @@ fn fetched_refs(root: &Path) -> Result<FetchedRefs, String> {
 }
 
 /// `git pull` with `strategy`. A merge or rebase that stops on a conflict
-/// is aborted, so the repository is never left in the middle of one that
-/// githago cannot show or finish; one already under way before the pull
-/// (which git refuses to pull over) is left alone.
+/// is left in progress (A11): the banner says so and offers Continue and
+/// Abort, so this is not an error. One already under way before the pull
+/// (which git refuses to pull over) is git's error.
 fn pull(root: &Path, strategy: PullStrategy) -> Result<(), String> {
     let what = match strategy {
         PullStrategy::FastForward => return git(root, strategy.args()).map(drop),
@@ -1370,15 +1431,11 @@ fn pull(root: &Path, strategy: PullStrategy) -> Result<(), String> {
         PullStrategy::Rebase => "rebase",
     };
     let before = in_progress(root, what);
-    let Err(error) = git(root, strategy.args()) else { return Ok(()) };
+    let Err(error) = git_env(root, strategy.args(), &[("GIT_EDITOR", "true")]) else { return Ok(()) };
     if before || !in_progress(root, what) {
         return Err(error);
     }
-    if git(root, &[what, "--abort"]).is_ok() {
-        Err(format!("{error}\n\nThe pull stopped on a conflict and was undone."))
-    } else {
-        Err(error)
-    }
+    Ok(())
 }
 
 /// A merge (`MERGE_HEAD`) or rebase (`rebase-merge`, `rebase-apply`) is
@@ -1579,8 +1636,84 @@ pub(crate) fn git_allowing(dir: &Path, args: &[&str], ok: i32) -> Result<String,
 }
 
 /// [`git`] in the C locale, for output githago parses that git translates.
-fn git_c(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_c(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_git(dir, args, 0, true)
+}
+
+/// [`git`] with `envs` set (`GIT_EDITOR=true` for a command that would
+/// open an editor), in the C locale.
+pub(crate) fn git_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .envs(envs.iter().copied())
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        Err(if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_owned() } else { err })
+    }
+}
+
+/// [`git_allowing`]'s output as raw bytes, never re-encoded.
+pub(crate) fn git_bytes(dir: &Path, args: &[&str], ok: i32) -> Result<Vec<u8>, String> {
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if out.status.success() || out.status.code() == Some(ok) {
+        Ok(out.stdout)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+/// [`git_with_input`] of raw bytes (a patch for `git apply`).
+pub(crate) fn git_with_bytes(dir: &Path, args: &[&str], input: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git: {e}"))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
+    let _ = writer.join();
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
 }
 
 fn run_git(dir: &Path, args: &[&str], ok: i32, c_locale: bool) -> Result<String, String> {
@@ -1896,14 +2029,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A pull that stops on a conflict is left in progress, not aborted
+    /// (A11): the read after it shows the operation and the conflicted
+    /// file, and Abort takes it back to where it was.
     #[test]
-    fn a_pull_that_stops_on_a_conflict_is_undone() {
-        for strategy in [PullStrategy::Merge, PullStrategy::Rebase] {
+    fn a_pull_that_stops_on_a_conflict_is_left_in_progress() {
+        for (strategy, kind) in [(PullStrategy::Merge, crate::operation::Kind::Merge), (PullStrategy::Rebase, crate::operation::Kind::Rebase)] {
             let (base, mine) = diverged_on(&format!("conflict-{}", strategy.name()), "b.txt");
             let head = git(&mine, &["rev-parse", "HEAD"]).unwrap();
-            let error = Remote::Pull(strategy).run(&mine).unwrap_err();
-            assert!(error.ends_with("The pull stopped on a conflict and was undone."), "{strategy:?}: {error}");
-            assert!(!in_progress(&mine, "merge") && !in_progress(&mine, "rebase"), "{strategy:?}: nothing left under way");
+            Remote::Pull(strategy).run(&mine).unwrap();
+            let what = if kind == crate::operation::Kind::Merge { "merge" } else { "rebase" };
+            assert!(in_progress(&mine, what), "{strategy:?}: left under way");
+            let snapshot = Snapshot::load(&mine).unwrap();
+            assert_eq!(snapshot.operation.as_ref().map(|o| o.kind), Some(kind), "{strategy:?}");
+            assert_eq!(snapshot.conflicted(), 1, "{strategy:?}");
+            crate::operation::abort(&mine, kind).unwrap();
+            assert!(!in_progress(&mine, what), "{strategy:?}: aborted");
             assert_eq!(git(&mine, &["rev-parse", "HEAD"]).unwrap(), head, "{strategy:?}: HEAD back where it was");
             assert_eq!(git(&mine, &["status", "--porcelain"]).unwrap(), "", "{strategy:?}: a clean tree");
             let _ = std::fs::remove_dir_all(&base);
@@ -2342,8 +2483,7 @@ mod tests {
         let id = Snapshot::load(&dir).unwrap().stashes[0].id.clone();
         std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
         git(&dir, &["commit", "--quiet", "-am", "Other"]).unwrap();
-        let error = StashOp::Pop.run(&dir, &id, "mine").unwrap_err();
-        assert!(error.starts_with("Pop stopped on conflicts in 1 file, so the stash is kept."), "{error}");
+        assert_eq!(StashOp::Pop.run(&dir, &id, "mine"), Ok(true), "stopped on conflicts: the banner says so");
         let snapshot = Snapshot::load(&dir).unwrap();
         assert_eq!(snapshot.stashes.len(), 1, "git keeps it");
         assert!(snapshot.unstaged.iter().any(|f| f.path == "a.txt" && f.change == Change::Conflicted));

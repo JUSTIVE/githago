@@ -1,12 +1,15 @@
 //! What the history's context menu does to a commit. Each action is one
 //! `git` command, or a non-interactive `git rebase -i` whose todo list the
-//! app writes, for rewording, dropping and moving commits. An action that
-//! stops on a conflict is aborted, so the repository is left as it was.
+//! app writes, for rewording, dropping and moving commits. A rewrite that
+//! stops on a conflict is aborted, so the repository is left as it was: the
+//! user asked to change one commit, not to run a rebase. A cherry-pick,
+//! revert or rebase onto that stops is left in progress, for the banner's
+//! Continue or Abort (docs/design/everyday-git-2.md, A11).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::git::{RefName, git, git_with_input};
+use crate::git::{RefName, git, git_env, git_with_input};
 use crate::undo::Kind;
 
 /// How `git reset` moves the branch.
@@ -76,13 +79,13 @@ impl CommitAction {
             }
             Self::CherryPick => {
                 let args = if merge { vec!["cherry-pick", "-m", "1", id] } else { vec!["cherry-pick", id] };
-                git(root, &args).map(drop).map_err(|e| abort(root, "cherry-pick", e))
+                stops(root, git_env(root, &args, NO_EDITOR))
             }
-            Self::RebaseOnto => git(root, &["rebase", "--autostash", id]).map(drop).map_err(|e| abort(root, "rebase", e)),
+            Self::RebaseOnto => stops(root, git_env(root, &["rebase", "--autostash", id], NO_EDITOR)),
             Self::Reset(mode) => git(root, &["reset", mode.flag(), id]).map(drop),
             Self::Revert => {
                 let args = if merge { vec!["revert", "--no-edit", "-m", "1", id] } else { vec!["revert", "--no-edit", id] };
-                git(root, &args).map(drop).map_err(|e| abort(root, "revert", e))
+                stops(root, git_env(root, &args, NO_EDITOR))
             }
             Self::Reword(message) => reword(root, id, message),
             Self::Drop => rewrite(root, id, Edit::Drop),
@@ -174,8 +177,21 @@ fn worktree_path(root: &Path, id: &str) -> Result<PathBuf, String> {
     if path.exists() { Err(format!("{} already exists", path.display())) } else { Ok(path) }
 }
 
-/// Aborts a `what` (`rebase`, `cherry-pick`, `revert`) that stopped, and
-/// says so with git's reason.
+/// No editor waits for a message.
+const NO_EDITOR: &[(&str, &str)] = &[("GIT_EDITOR", "true")];
+
+/// An operation the user started that stopped on conflicts is left in
+/// progress: not an error (the banner says so).
+fn stops(root: &Path, result: Result<String, String>) -> Result<(), String> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(_) if crate::operation::in_progress(root) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Aborts a `what` (`rebase`) that stopped, and says so with git's
+/// reason: githago's own rewrites only (Reword, Drop, Move up, Move down).
 fn abort(root: &Path, what: &str, error: String) -> String {
     let stopped = git(root, &[what, "--abort"]).is_ok();
     if stopped { format!("{error}\n\nThe {what} stopped on a conflict and was undone.") } else { error }
@@ -416,15 +432,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A cherry-pick the user started that conflicts is left in progress
+    /// for the banner (A11), and its Abort takes it back.
     #[test]
-    fn a_conflict_is_undone() {
+    fn a_conflicting_cherry_pick_is_left_in_progress() {
         let dir = repo("conflict");
         git(&dir, &["checkout", "--quiet", "-b", "side", &id_of(&dir, "one")]).unwrap();
         std::fs::write(dir.join("two.txt"), "other").unwrap();
         git(&dir, &["add", "."]).unwrap();
         git(&dir, &["commit", "--quiet", "-m", "side two"]).unwrap();
-        let err = CommitAction::CherryPick.run(&dir, &id_of(&dir, "two")).unwrap_err();
+        CommitAction::CherryPick.run(&dir, &id_of(&dir, "two")).unwrap();
+        assert!(crate::operation::in_progress(&dir), "left under way");
+        assert_eq!(crate::operation::unmerged(&dir).unwrap(), ["two.txt"]);
+        crate::operation::abort(&dir, crate::operation::Kind::CherryPick).unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// githago's own rewrites still abort on a conflict: the user asked to
+    /// change one commit, not to run a rebase.
+    #[test]
+    fn a_rewrite_that_conflicts_is_undone() {
+        let dir = repo("rewrite-conflict");
+        // `three` edits two.txt, so dropping `two` (which made it) conflicts.
+        std::fs::write(dir.join("two.txt"), "two, then more").unwrap();
+        git(&dir, &["commit", "--quiet", "-am", "more"]).unwrap();
+        let head = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        let err = CommitAction::Drop.run(&dir, &id_of(&dir, "two")).unwrap_err();
         assert!(err.contains("undone"), "{err}");
+        assert!(!crate::operation::in_progress(&dir));
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]).unwrap(), head);
         assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
         let _ = std::fs::remove_dir_all(&dir);
     }

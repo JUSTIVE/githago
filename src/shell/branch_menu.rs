@@ -3,6 +3,7 @@
 //! docs/design/everyday-git-1.md): checkout, new branch, rename, delete
 //! (a second, red confirm when commits would be lost), upstream.
 
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use nsh_base::alert_dialog;
@@ -168,6 +169,88 @@ pub fn confirm_delete(store: Store, name: String) {
     });
 }
 
+/// Whether Merge can be offered now: on a branch, not busy, nothing in
+/// progress.
+pub fn can_merge(store: Store) -> bool {
+    store.snapshot.with_untracked(|s| s.head.is_some()) && !store.busy.get_untracked() && store.operation_untracked().is_none()
+}
+
+/// Merge `other` (a local or remote branch) into HEAD's branch (A8): the
+/// commits are counted first, then a plain alert says what happens (a
+/// fast-forward of N commits, or a merge commit joining N), then the
+/// merge. Nothing to merge: one OK. A merge commit over uncommitted
+/// changes is refused before git runs, offering `Stash changes…`.
+pub fn confirm_merge(store: Store, other: String) {
+    if !can_merge(store) {
+        return;
+    }
+    let (root, head, changed, remote) = store.snapshot.with_untracked(|s| {
+        (s.root.clone(), s.head.clone().unwrap_or_default(), s.staged.len() + s.unstaged.len(), s.remote.iter().any(|r| r.name == other))
+    });
+    spawn(async move {
+        let at = other.clone();
+        let counted = blocking(move || crate::operation::MergePlan::count(&root, &at)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let plan = match counted {
+            Ok(plan) => plan,
+            Err(e) => {
+                store.error.set(Some(format!("Couldn't merge {other}.\n\n{e}").into()));
+                return;
+            }
+        };
+        let n = commits(plan.commits);
+        if plan.commits == 0 {
+            let _ = alert_dialog()
+                .title(format!("{head} already has {other}"))
+                .description(format!("Every commit of {other} is on {head}. Nothing to merge."))
+                .action("ok", "OK")
+                .show()
+                .await;
+            return;
+        }
+        let files = if changed == 1 { "1 changed file".to_owned() } else { format!("{changed} changed files") };
+        if !plan.fast_forward && changed > 0 {
+            let refused = alert_dialog()
+                .title("Commit or stash your changes first")
+                .description(format!("A merge that stops on conflicts can't be aborted cleanly over {} uncommitted {}.", changed, if changed == 1 { "file" } else { "files" }))
+                .cancel("cancel", "Cancel")
+                .action("ok", "Stash changes…");
+            if confirmed(refused).await {
+                super::stash::ask_stash(store);
+            }
+            return;
+        }
+        let (description, button) = if plan.fast_forward {
+            let mut d = format!("{head} moves forward to {other}: {n}, no merge commit. Undo moves it back.");
+            if changed > 0 {
+                let _ = write!(d, " Your {files} come along. If the merge changes them too, git refuses and nothing changes.");
+            }
+            (d, "Fast-forward")
+        } else {
+            let message = if remote { format!("Merge remote-tracking branch '{other}'") } else { format!("Merge branch '{other}'") };
+            (
+                format!("A merge commit joins {other}'s {n} into {head}, with the message “{message}”. If they conflict, you resolve them here, or abort."),
+                "Merge",
+            )
+        };
+        let alert = alert_dialog().title(format!("Merge {other} into {head}?")).description(description).cancel("cancel", "Cancel").action("ok", button);
+        if confirmed(alert).await {
+            crate::ui::controls::glide(crate::ui::theme::motion::BASE);
+            store.merge(other, plan);
+        }
+    });
+}
+
+/// The menu item that merges `other` into HEAD's branch.
+pub fn merge_item(store: Store, other: &str) -> MenuItem {
+    let head = store.snapshot.with_untracked(|s| s.head.clone());
+    let into = head.clone().unwrap_or_else(|| "HEAD".to_owned());
+    let current = head.as_deref() == Some(other);
+    let other = other.to_owned();
+    MenuItem::new(format!("Merge {other} into {into}…"))
+        .disabled(current || !can_merge(store))
+        .on_select(move || confirm_merge(store, other.clone()))
+}
+
 /// The Upstream submenu: the remote branches of the same name first, then
 /// the rest alphabetically, then Unset.
 fn upstream_items(store: Store, branch: &Ref, busy: bool) -> Vec<MenuItem> {
@@ -220,10 +303,23 @@ fn items(store: Store, branch: &Ref) -> Vec<MenuItem> {
         let name = name.clone();
         move || ask_rename(store, name.clone())
     }));
-    menu.push(MenuItem::new(format!("Delete {name}…")).disabled(busy || current).on_select(move || confirm_delete(store, name.clone())));
+    menu.push(MenuItem::new(format!("Delete {name}…")).disabled(busy || current).on_select({
+        let name = name.clone();
+        move || confirm_delete(store, name.clone())
+    }));
+    menu.push(MenuItem::separator());
+    menu.push(merge_item(store, &name));
     menu.push(MenuItem::separator());
     menu.push(MenuItem::submenu("Upstream", upstream_items(store, branch, busy)));
     menu
+}
+
+/// Opens REMOTE branch `name`'s menu at `at`: Merge it into HEAD's branch.
+pub fn open_remote(store: Store, name: &str, at: Point<Points>) {
+    let menu = popup_menu_at(vec![merge_item(store, name)], at);
+    spawn(async move {
+        menu.await;
+    });
 }
 
 /// Opens branch `name`'s menu at `at` (the window's coordinates).

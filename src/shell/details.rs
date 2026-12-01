@@ -12,10 +12,16 @@ use crate::ui::controls::{Size, Tone, Variant, avatar, button, file_row_bound, i
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, size, typography::Type};
 
+/// The conflict glyph's tone (A11).
+fn destructive() -> AdaptiveColor {
+    theme().destructive
+}
+
 pub(super) fn change_glyph(change: Change) -> (Icon, fn() -> AdaptiveColor) {
     match change {
         Change::Added | Change::Untracked => (Icon::Plus, t::added),
-        Change::Deleted | Change::Conflicted => (Icon::Minus, t::deleted),
+        Change::Deleted => (Icon::Minus, t::deleted),
+        Change::Conflicted => (Icon::Conflict, destructive),
         Change::Modified | Change::Renamed => (Icon::Pencil, t::modified),
     }
 }

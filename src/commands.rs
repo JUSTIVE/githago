@@ -37,6 +37,12 @@ pub enum Command {
     Fetch,
     Pull,
     Push,
+    /// The Push menu's Force push with lease… (A14).
+    ForcePush,
+    /// The banner's Continue (or Done), Skip commit and Abort… (A11).
+    ContinueOp,
+    SkipOp,
+    AbortOp,
     /// The toolbar's Branch: a new branch at HEAD, checked out.
     NewBranch,
     /// The toolbar's Stash: every change on the stash list.
@@ -95,6 +101,26 @@ pub struct MenuState {
     pub changes: usize,
     /// The newest stash's message, as its row shows it.
     pub newest_stash: Option<String>,
+    /// HEAD's branch has an upstream: Force push can go.
+    pub upstream: bool,
+    /// An operation in progress (A11).
+    pub operation: Option<OpMenu>,
+}
+
+/// An operation in progress, as the Repository menu offers it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent facts of the banner
+pub struct OpMenu {
+    /// Its name in title case: "Merge", "Rebase", "Cherry-Pick".
+    pub name: String,
+    /// Done, not Continue (a stash that stopped).
+    pub done: bool,
+    /// Continue can go: no conflict is left.
+    pub resolved: bool,
+    pub skip: bool,
+    pub abort: bool,
+    /// A rebase: HEAD is detached, so Push waits too.
+    pub rebase: bool,
 }
 
 fn action(label: impl Into<String>, shortcut: Option<&'static str>, command: Command, enabled: bool) -> Item {
@@ -110,13 +136,15 @@ pub const GH_MANUAL: &str = "https://cli.github.com/manual";
 pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
     let browsing = state.repository && !state.settings_shown && !state.dialog;
     let remote = browsing && !state.busy;
+    // What would fight an operation in progress waits for it to end.
+    let free = remote && state.operation.is_none();
     let close = if state.settings_shown {
         action("Close Settings", Some("mod+w"), Command::CloseSettings, true)
     } else {
         action("Close Repository", Some("mod+w"), Command::CloseRepository, state.repository && !state.dialog)
     };
     let history = |label: &Option<String>, plain: &str, shortcut, command| {
-        let enabled = browsing && !state.busy && label.is_some();
+        let enabled = browsing && !state.busy && state.operation.is_none() && label.is_some();
         Item::Action {
             label: label.clone().unwrap_or_else(|| plain.to_owned()),
             shortcut: Some(shortcut),
@@ -177,24 +205,7 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
             ],
         },
         Menu { title: "View", items: vec![action("Refresh", Some("mod+r"), Command::Refresh, browsing)] },
-        Menu {
-            title: "Repository",
-            items: vec![
-                action("Fetch", Some("mod+shift+f"), Command::Fetch, remote),
-                action(format!("Pull{}", state.pull.suffix()), Some("mod+shift+p"), Command::Pull, remote),
-                action("Push", Some("mod+p"), Command::Push, remote),
-                Item::Separator,
-                action("New Branch…", Some("mod+shift+n"), Command::NewBranch, remote),
-                Item::Separator,
-                action("Stash Changes…", Some("mod+alt+s"), Command::StashChanges, remote && state.changes > 0),
-                action(
-                    state.newest_stash.as_ref().map_or_else(|| "Pop Stash".to_owned(), |m| format!("Pop “{m}”")),
-                    Some("mod+alt+shift+s"),
-                    Command::PopStash,
-                    remote && state.newest_stash.is_some(),
-                ),
-            ],
-        },
+        Menu { title: "Repository", items: repository(state, remote, free) },
         Menu { title: "Window", items: window },
         Menu {
             title: "Help",
@@ -204,6 +215,44 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
             ],
         },
     ]
+}
+
+/// The Repository menu: remote work, branches, stashes, and while an
+/// operation is in progress its Continue, Skip and Abort.
+fn repository(state: &MenuState, remote: bool, free: bool) -> Vec<Item> {
+    let rebasing = state.operation.as_ref().is_some_and(|o| o.rebase);
+    let mut items = vec![
+        action("Fetch", Some("mod+shift+f"), Command::Fetch, remote),
+        action(format!("Pull{}", state.pull.suffix()), Some("mod+shift+p"), Command::Pull, free),
+        action("Push", Some("mod+p"), Command::Push, remote && !rebasing),
+        action("Force Push with Lease…", Some("mod+alt+p"), Command::ForcePush, free && state.upstream),
+    ];
+    if let Some(op) = &state.operation {
+        items.push(Item::Separator);
+        let name = &op.name;
+        // ⌘↩ continues from the window (it commits otherwise), so the item
+        // names no shortcut of its own.
+        items.push(action(if op.done { "Done".to_owned() } else { format!("Continue {name}") }, None, Command::ContinueOp, remote && op.resolved));
+        if op.skip {
+            items.push(action("Skip Commit", None, Command::SkipOp, remote));
+        }
+        if op.abort {
+            items.push(action(format!("Abort {name}…"), None, Command::AbortOp, remote));
+        }
+    }
+    items.extend([
+        Item::Separator,
+        action("New Branch…", Some("mod+shift+n"), Command::NewBranch, free),
+        Item::Separator,
+        action("Stash Changes…", Some("mod+alt+s"), Command::StashChanges, free && state.changes > 0),
+        action(
+            state.newest_stash.as_ref().map_or_else(|| "Pop Stash".to_owned(), |m| format!("Pop “{m}”")),
+            Some("mod+alt+shift+s"),
+            Command::PopStash,
+            free && state.newest_stash.is_some(),
+        ),
+    ]);
+    items
 }
 
 /// The items with a shortcut, and their state: for the platforms that
@@ -264,6 +313,7 @@ mod tests {
             ("mod+shift+f", Command::Fetch),
             ("mod+shift+p", Command::Pull),
             ("mod+p", Command::Push),
+            ("mod+alt+p", Command::ForcePush),
             ("mod+shift+n", Command::NewBranch),
             ("mod+alt+s", Command::StashChanges),
             ("mod+alt+shift+s", Command::PopStash),
@@ -286,7 +336,8 @@ mod tests {
     /// filter's ⌥⌘F (bound in the window).
     #[test]
     fn no_shortcut_clashes() {
-        let all = MenuState { tabs: vec![(String::new(), false); 9], ..shown() };
+        let op = OpMenu { name: "Rebase".into(), done: false, resolved: true, skip: true, abort: true, rebase: true };
+        let all = MenuState { tabs: vec![(String::new(), false); 9], upstream: true, operation: Some(op), ..shown() };
         let keys: Vec<&str> = shortcuts(&menu_bar(&all)).into_iter().map(|(k, ..)| k).collect();
         for (i, k) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(k), "{k} twice in {keys:?}");
@@ -307,6 +358,43 @@ mod tests {
         let busy = menu_bar(&MenuState { busy: true, ..state });
         for item in ["New Branch…", "Stash Changes…", "Pop “try the cache”"] {
             assert!(!enabled(&busy, "Repository", item), "{item} while busy");
+        }
+    }
+
+    #[test]
+    fn force_push_needs_an_upstream() {
+        let menus = menu_bar(&shown());
+        assert!(!enabled(&menus, "Repository", "Force Push with Lease…"), "no upstream");
+        let menus = menu_bar(&MenuState { upstream: true, ..shown() });
+        assert!(enabled(&menus, "Repository", "Force Push with Lease…"));
+        assert!(matches!(find(&menus, "Repository", "Force Push with Lease…"), Some(Item::Action { shortcut: Some("mod+alt+p"), .. })));
+    }
+
+    /// While an operation is in progress the menu offers its Continue,
+    /// Skip and Abort, with no shortcut clash, and what would fight it
+    /// waits (A11).
+    #[test]
+    fn an_operation_in_progress_has_its_items() {
+        let rebase = OpMenu { name: "Rebase".into(), done: false, resolved: false, skip: true, abort: true, rebase: true };
+        let state = MenuState { upstream: true, changes: 2, newest_stash: Some("s".into()), operation: Some(rebase.clone()), ..shown() };
+        let menus = menu_bar(&state);
+        assert!(!enabled(&menus, "Repository", "Continue Rebase"), "conflicts remain");
+        assert!(enabled(&menus, "Repository", "Skip Commit"));
+        assert!(enabled(&menus, "Repository", "Abort Rebase…"));
+        for item in ["Pull", "Push", "Force Push with Lease…", "New Branch…", "Stash Changes…", "Pop “s”"] {
+            assert!(!enabled(&menus, "Repository", item), "{item} mid-rebase");
+        }
+        assert!(enabled(&menus, "Repository", "Fetch"));
+        assert!(!enabled(&menus, "Edit", "Undo commit “Fix it”"), "no undo mid-rebase");
+        let menus = menu_bar(&MenuState { operation: Some(OpMenu { resolved: true, ..rebase }), ..state.clone() });
+        assert!(enabled(&menus, "Repository", "Continue Rebase"));
+        let merge = OpMenu { name: "Merge".into(), done: false, resolved: true, skip: false, abort: true, rebase: false };
+        let menus = menu_bar(&MenuState { operation: Some(merge), ..state });
+        assert!(find(&menus, "Repository", "Skip Commit").is_none(), "a merge has no Skip");
+        assert!(enabled(&menus, "Repository", "Push"), "a merge leaves HEAD on its branch");
+        let keys: Vec<&str> = shortcuts(&menus).into_iter().map(|(k, ..)| k).collect();
+        for (i, k) in keys.iter().enumerate() {
+            assert!(!keys[i + 1..].contains(k), "{k} twice in {keys:?}");
         }
     }
 

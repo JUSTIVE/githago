@@ -24,11 +24,84 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::prefs::prefs;
-use crate::store::store;
-use crate::ui::controls::{Size, Variant, button, glide, icon_button};
+use crate::store::{Store, store};
+use crate::ui::controls::{Size, Variant, banner, button, glide, hint_bound, icon_button};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{motion, size, typography::Type};
 use crate::workspace::workspace;
+
+/// Elements the focus can be put on after an action, by key (a hunk's
+/// button, a file row): each adds its ref as it is made, or as its key
+/// changes (a recycled list cell), and takes it out as it goes; a key's
+/// newer element is not taken out by an older one going.
+#[derive(Clone)]
+pub(crate) struct KeyRefs<K>(std::rc::Rc<std::cell::RefCell<Keyed<K>>>);
+
+/// [`KeyRefs`]' elements: the count of refs made, and each key's newest
+/// ref with its number.
+type Keyed<K> = (u64, std::collections::HashMap<K, (u64, ElementRef)>);
+
+impl<K> Default for KeyRefs<K> {
+    fn default() -> Self {
+        Self(std::rc::Rc::default())
+    }
+}
+
+impl<K: std::hash::Hash + Eq + Clone + 'static> KeyRefs<K> {
+    fn put(&self, key: K, at: ElementRef) -> u64 {
+        let mut refs = self.0.borrow_mut();
+        refs.0 += 1;
+        let made = refs.0;
+        refs.1.insert(key, (made, at));
+        made
+    }
+
+    fn take(&self, key: &K, made: u64) {
+        let mut refs = self.0.borrow_mut();
+        if refs.1.get(key).is_some_and(|(m, _)| *m == made) {
+            refs.1.remove(key);
+        }
+    }
+
+    /// A ref for the element of `key`, made under the element's owner.
+    pub(crate) fn of(&self, key: K) -> ElementRef {
+        let at = element_ref();
+        let made = self.put(key.clone(), at);
+        let refs = self.clone();
+        cleanup(move || refs.take(&key, made));
+        at
+    }
+
+    /// A ref for the element whose key is `key()` now (a list cell that
+    /// shows another item as the list changes).
+    pub(crate) fn bound(&self, key: impl Fn() -> K + 'static) -> ElementRef {
+        let at = element_ref();
+        let refs = self.clone();
+        let held: std::rc::Rc<std::cell::RefCell<Option<(K, u64)>>> = std::rc::Rc::default();
+        let now = held.clone();
+        effect(move || {
+            let key = key();
+            let mut now = now.borrow_mut();
+            if let Some((old, made)) = now.take() {
+                refs.take(&old, made);
+            }
+            let made = refs.put(key.clone(), at);
+            *now = Some((key, made));
+        });
+        let refs = self.clone();
+        cleanup(move || {
+            if let Some((old, made)) = held.borrow_mut().take() {
+                refs.take(&old, made);
+            }
+        });
+        at
+    }
+
+    /// The element of `key`, if there is one now.
+    pub(crate) fn get(&self, key: &K) -> Option<ElementRef> {
+        self.0.borrow().1.get(key).map(|(_, r)| *r)
+    }
+}
 
 /// Debug builds: whether the `GITHAGO_SCENE` asked for starts with no
 /// repository open (`empty-window`), and holds the first read for
@@ -212,6 +285,129 @@ fn error_bar(refresh: ElementRef) -> impl IntoElement {
         )
 }
 
+/// Abort (the banner, the menu bar): a confirm naming what happens, red
+/// once a file has been resolved in this operation (its resolution is
+/// lost), then `--abort`.
+pub fn confirm_abort(store: Store) {
+    let Some(op) = store.operation_untracked() else { return };
+    if !op.abortable() || store.busy.get_untracked() {
+        return;
+    }
+    let resolved = store.progress().resolved.with_untracked(Vec::len);
+    let noun = op.noun();
+    let mut description = format!("{} goes back to where it was before the {noun}.", op.head);
+    if resolved > 0 {
+        let files = if resolved == 1 { "The file you resolved loses its resolution.".to_owned() } else { format!("The {resolved} files you resolved lose their resolutions.") };
+        description = format!("{description} {files}");
+    }
+    let button = if op.kind == crate::operation::Kind::Stash { "Abort".to_owned() } else { format!("Abort {noun}") };
+    spawn(async move {
+        let alert = nsh_base::alert_dialog().title(format!("Abort the {noun}?")).description(description).cancel("cancel", "Cancel");
+        let alert = if resolved > 0 { alert.destructive("ok", button) } else { alert.action("ok", button) };
+        if matches!(alert.show().await, Ok(r) if r.action.as_deref() == Some("ok")) {
+            glide(motion::BASE);
+            store.abort_op();
+        }
+    });
+}
+
+/// Skip commit (the banner, the menu bar): a plain confirm, as Undo after
+/// the rebase brings the branch back.
+pub fn confirm_skip(store: Store) {
+    let Some(op) = store.operation_untracked() else { return };
+    if !op.skippable() || store.busy.get_untracked() {
+        return;
+    }
+    let what = op.stopped_at.clone().unwrap_or_else(|| "this commit".to_owned());
+    let description = format!(
+        "The rebased {head} won't have this commit. Undo after the {noun} brings {head} back as it was.",
+        head = op.head,
+        noun = op.noun()
+    );
+    spawn(async move {
+        let alert = nsh_base::alert_dialog().title(format!("Skip {what}?")).description(description).cancel("cancel", "Cancel").action("ok", "Skip commit");
+        if matches!(alert.show().await, Ok(r) if r.action.as_deref() == Some("ok")) {
+            store.skip_op();
+        }
+    });
+}
+
+/// The in-progress banner (docs/design/everyday-git-2.md, A11): what is
+/// under way and how many files are conflicted, with Abort, Skip commit
+/// (a rebase, a sequence, `am`) and Continue (or Done, for a stash),
+/// enabled once no conflict is left.
+fn in_progress_banner(store: Store, refocus: Stored<bool>) -> impl IntoElement {
+    let op = computed(move || store.operation());
+    // The keyboard is in the banner: a Continue, Skip or Abort pressed
+    // then gives it to the history (or Refresh) if the banner goes.
+    let me = element_ref();
+    let inside = stored(false);
+    me.on_focus_in(move || {
+        inside.replace(true);
+    });
+    me.on_focus_out(move || {
+        inside.replace(false);
+    });
+    let pressed = move || {
+        refocus.replace(inside.with(|i| *i));
+    };
+    let title = move || SharedString::from(op.with(|o| o.as_ref().map(crate::operation::Operation::title).unwrap_or_default()));
+    let detail = move || SharedString::from(op.with(|o| o.as_ref().map(|o| o.detail(store.conflicted())).unwrap_or_default()));
+    let busy = move || store.busy.get();
+    let left = move || store.conflicted();
+    let noun = move || op.with(|o| o.as_ref().map_or("operation", crate::operation::Operation::noun));
+    let abort = button("Abort", Variant::Ghost, Size::Md, move || {
+        pressed();
+        confirm_abort(store);
+    })
+    .accessibility_label(move || Some(SharedString::from(format!("Abort {}", noun()))))
+    .disabled(busy);
+    let abort = view()
+        .style_when(move || !op.with(|o| o.as_ref().is_some_and(crate::operation::Operation::abortable)), Styled::hidden)
+        .child(abort);
+    let skip = button("Skip commit", Variant::Default, Size::Md, move || {
+        pressed();
+        confirm_skip(store);
+    })
+    .accessibility_label(move || {
+            Some(SharedString::from(format!("Skip commit {}", op.with(|o| o.as_ref().and_then(|o| o.stopped_at.clone()).unwrap_or_default()))))
+        })
+    .disabled(busy);
+    let skip = view()
+        .style_when(move || !op.with(|o| o.as_ref().is_some_and(crate::operation::Operation::skippable)), Styled::hidden)
+        .child(skip);
+    let done = move || op.with(|o| o.as_ref().is_some_and(crate::operation::Operation::done_only));
+    let go = button(move || SharedString::from(if done() { "Done" } else { "Continue" }), Variant::Primary, Size::Md, move || {
+        pressed();
+        glide(motion::BASE);
+        store.continue_op();
+    })
+    .accessibility_label(move || {
+        let name = if done() { "Done".to_owned() } else { format!("Continue {}", noun()) };
+        Some(SharedString::from(match left() {
+            0 => name,
+            1 => format!("{name}, resolve 1 file first"),
+            n => format!("{name}, resolve {n} files first"),
+        }))
+    })
+    .disabled(move || busy() || left() > 0);
+    // Disabled, its tooltip says why: "Resolve 3 files first".
+    let tip = move || {
+        SharedString::from(match left() {
+            0 if done() => "Done (⌘↩)".to_owned(),
+            0 => format!("Continue the {} (⌘↩)", noun()),
+            1 => "Resolve 1 file first".to_owned(),
+            n => format!("Resolve {n} files first"),
+        })
+    };
+    let go = view()
+        .tooltip(hint_bound(tip))
+        .style_when(move || op.with(|o| o.as_ref().is_some_and(|o| o.kind == crate::operation::Kind::Conflicts)), Styled::hidden)
+        .child(go);
+    let arrive = motion().entering(motion::fade());
+    banner(Icon::Conflict, title, detail, vec![abort, skip, go]).element_ref(&me).bind_motion(&arrive)
+}
+
 /// One repository: its toolbar, then the sidebar, history and changes.
 fn repository() -> impl IntoElement {
     let store = store();
@@ -251,10 +447,35 @@ fn repository() -> impl IntoElement {
             glide(motion::BASE);
         }
     });
+    // So does the in-progress banner (it leaves with a glide when the
+    // user's Continue or Abort ended it: their reads glide).
+    let in_progress = computed(move || store.operation().is_some());
+    effect(move || {
+        if in_progress.get() {
+            glide(motion::BASE);
+        }
+    });
+    // The banner went after a press of its own with the keyboard in it:
+    // the focus moves to the history's selected row, else Refresh, never
+    // to nothing.
+    let banner_refocus = stored(false);
+    effect(move || {
+        if !in_progress.get() && banner_refocus.replace(false) {
+            set_timeout(Duration::ZERO, move || {
+                let history = store.diff.with_untracked(Option::is_none) && store.selected.with_untracked(Option::is_some);
+                if history {
+                    store.focus().history.set(true);
+                } else {
+                    refresh.focus();
+                }
+            });
+        }
+    });
     view()
         .relative()
         .flex_1()
         .child(toolbar::toolbar(refresh))
+        .child(when(move || in_progress.get(), move || in_progress_banner(store, banner_refocus)))
         .child(when(move || has_error.get(), move || error_bar(refresh)))
         .child(
             view()
@@ -292,5 +513,5 @@ fn repository() -> impl IntoElement {
                         })),
                 ),
         )
-        .child(prompt::prompt_layer(prompt_moves))
+        .child(prompt::prompt_layer(store, prompt_moves, move || !prefs.shown.get()))
 }

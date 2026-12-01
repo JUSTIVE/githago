@@ -9,9 +9,12 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::store::{Prompt, Store, store};
+use crate::store::{Prompt, Store};
 use crate::ui::controls::{Size, Variant, button, field_error, flat_input};
 use crate::ui::theme::{motion, radius, typography::Type};
+
+/// A field's own check, as it reads now: its error, or a note.
+type Checked = Result<Option<String>, String>;
 
 /// The dialog's motions, made by the window, and the dialog on screen:
 /// the open one, or the one whose exit is playing.
@@ -64,6 +67,14 @@ fn is_open(store: Store, prompt: &Prompt) -> bool {
 
 fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
     let values: Vec<Signal<String>> = prompt.fields.iter().map(|f| signal(f.initial.clone())).collect();
+    let checks_early: std::rc::Rc<Vec<Memo<Checked>>> = std::rc::Rc::new(
+        prompt
+            .fields
+            .iter()
+            .zip(values.iter().copied())
+            .filter_map(|(f, value)| f.check.clone().map(|check| computed(move || value.with(|v| check(v)))))
+            .collect(),
+    );
     let first = values.first().copied();
     // A blank first field disables the confirm, unless it is optional (a
     // stash's message).
@@ -82,6 +93,10 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
         let prompt = prompt.clone();
         computed(move || is_open(store, &prompt))
     };
+    let failing_now = {
+        let checks = checks_early.clone();
+        move || checks.iter().any(|c| c.with_untracked(Result::is_err))
+    };
     let confirm = {
         let values = values.clone();
         let on_confirm = prompt.on_confirm.clone();
@@ -92,7 +107,7 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
                 return;
             }
             let got: Vec<String> = values.iter().map(|v| v.get_untracked()).collect();
-            if blank() || problem().is_some() {
+            if blank() || problem().is_some() || failing_now() {
                 return;
             }
             // Gone before it acts, and acting once: a second Confirm
@@ -106,7 +121,12 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
     let refs: Vec<ElementRef> = prompt.fields.iter().map(|_| element_ref()).collect();
     let fields = prompt.fields.iter().zip(values.iter().copied()).zip(refs.clone()).enumerate().map(|(i, ((field, value), r))| {
         let submit = confirm.clone();
-        flat_input(field.placeholder)
+        // A field's own check (Add remote's URL): its error or note under it.
+        let own = field.check.clone().map(|check| computed(move || value.with(|v| check(v))));
+        // Said once something is typed; an empty field only disables.
+        let error = move || own.and_then(|o| o.with(|r| r.as_ref().err().cloned())).filter(|_| value.with(|v| !v.is_empty()));
+        let note = move || own.and_then(|o| o.with(|r| r.as_ref().ok().cloned().flatten()));
+        let input = flat_input(field.placeholder)
             .element_ref(&r)
             .value(move || value.get())
             .on_change(move |text: &str| value.set(text.to_owned()))
@@ -114,8 +134,19 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
             .auto_focus(i == 0)
             .multiline(field.multiline)
             .when(!field.multiline, |f| f.on_submit(move |_: &str| submit()))
-            .when(field.multiline, |f| f.h(px(96.0)).py_1())
+            .when(field.multiline, |f| f.h(px(96.0)).py_1());
+        view()
+            .gap_1()
+            .child(input)
+            .child(field_error(error))
+            .child(Type::Meta.apply(text(move || SharedString::from(note().unwrap_or_default()))).style_when(move || note().is_none(), Styled::hidden))
     });
+    let checks = checks_early.clone();
+    let failing = {
+        let checks = checks.clone();
+        move || checks.iter().any(|c| c.with(Result::is_err))
+    };
+
     let confirm_press = confirm.clone();
     // Once closed it is leaving: no longer a dialog to the screen reader,
     // to the pointer or to the keyboard while its exit plays.
@@ -169,14 +200,14 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
                 }))
                 .child(
                     button(prompt.confirm, Variant::Primary, Size::Md, move || confirm_press())
-                        .disabled(move || blank() || problem().is_some() || !mine.get()),
+                        .disabled(move || blank() || problem().is_some() || failing() || !mine.get()),
                 ),
         )
 }
 
-/// The dialog, while one is open, over a dimmed window.
-pub fn prompt_layer(moves: PromptMotion) -> impl IntoElement {
-    let store = store();
+/// The dialog, while one is open, over a dimmed window: the repository's
+/// (`visible` while Settings is closed) or Settings' own (Add remote).
+pub fn prompt_layer(store: Store, moves: PromptMotion, visible: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     // A dialog asked for is shown (replacing one still leaving); one that
     // closed stays shown until its exit has played.
     effect(move || {
@@ -185,7 +216,7 @@ pub fn prompt_layer(moves: PromptMotion) -> impl IntoElement {
         }
     });
     when(
-        move || moves.shown.with(Option::is_some),
+        move || visible() && moves.shown.with(Option::is_some),
         move || {
             view()
                 .absolute()

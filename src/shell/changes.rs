@@ -5,11 +5,13 @@ use nsh_base::{alert_dialog, input, theme};
 use nsh_core::prelude::*;
 
 use crate::git::{Change, DiffSource, Discard, FileChange};
+use crate::hunks::Take;
+use crate::shell::KeyRefs;
 use crate::shell::details::{file_list, first_files, glyph_of, pane_header, path_of, show_all};
 use crate::store::{FileView, Store, store};
-use crate::ui::controls::{tracks_editing, 
-    Size, Variant, button, checkbox, empty_state, file_row_bound, glide, icon_button, icon_button_bound, section_header, segment, skeleton,
-    skeleton_bar,
+use crate::ui::controls::{
+    Size, Variant, button, checkbox, empty_state, file_row_bound, glide, hint_bound, icon_button, icon_button_bound, section_header, segment,
+    skeleton, skeleton_bar, tracks_editing,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
@@ -19,6 +21,7 @@ const SUMMARY_MAX: usize = 72;
 /// Which list a file is in, and so what its action does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
+    Conflicted,
     Unstaged,
     Staged,
 }
@@ -30,7 +33,56 @@ impl Side {
         match self {
             Side::Unstaged => store.stage(paths),
             Side::Staged => store.unstage(paths),
+            Side::Conflicted => paths.into_iter().for_each(|p| store.mark_resolved(p)),
         }
+    }
+}
+
+/// Where the keyboard goes when a conflicted row's action moves it out
+/// of its group: the conflicted row now at its place, else the last one,
+/// else the first UNSTAGED row, else the UNSTAGED header.
+#[derive(Clone, Copy)]
+struct RowFocusing {
+    /// The conflicted (`true`) and unstaged rows, by path.
+    rows: Stored<KeyRefs<(bool, String)>>,
+    header: ElementRef,
+    /// A conflicted row acted on: its path and place in the group.
+    pending: Stored<Option<(String, usize)>>,
+}
+
+impl RowFocusing {
+    fn new() -> Self {
+        Self { rows: stored(KeyRefs::default()), header: element_ref(), pending: stored(None) }
+    }
+
+    /// A conflicted row's action, on `path`, at its place in `conflicted`.
+    fn acting(self, path: &str, conflicted: &[FileChange]) {
+        let at = conflicted.iter().position(|f| f.path == path).unwrap_or(0);
+        self.pending.replace(Some((path.to_owned(), at)));
+    }
+
+    /// The group is read again: if the row acted on left it, the focus
+    /// moves on.
+    fn follow(self, conflicted: Memo<Vec<FileChange>>, unstaged: Memo<Vec<FileChange>>) {
+        effect(move || {
+            let paths: Vec<String> = conflicted.with(|c| c.iter().map(|f| f.path.clone()).collect());
+            let Some((gone, at)) = self.pending.with(|p| p.clone()) else { return };
+            if paths.contains(&gone) {
+                return;
+            }
+            self.pending.replace(None);
+            let next = paths.get(at).or_else(|| paths.last()).cloned();
+            let first = untracked(|| unstaged.with(|u| u.first().map(|f| f.path.clone())));
+            set_timeout(std::time::Duration::ZERO, move || {
+                let row = self.rows.try_with(|r| {
+                    next.and_then(|p| r.get(&(true, p))).or_else(|| first.and_then(|p| r.get(&(false, p))))
+                });
+                match row.flatten() {
+                    Some(row) => row.focus(),
+                    None => self.header.focus(),
+                }
+            });
+        });
     }
 }
 
@@ -79,12 +131,188 @@ pub fn confirm_discard(store: Store, discard: Discard) {
     });
 }
 
-fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>) -> nsh_base::ButtonElement {
+/// Mark resolved: at once while no conflict markers are left in the file,
+/// else after a plain confirm that says they will be staged. `committed`
+/// runs once it goes ahead, just before it starts (never when cancelled).
+pub fn confirm_mark_resolved(store: Store, path: String, committed: impl FnOnce(&str) + 'static) {
+    if store.busy.get_untracked() {
+        return;
+    }
+    let root = store.snapshot.with_untracked(|s| s.root.clone());
+    spawn(async move {
+        let at = path.clone();
+        let left = blocking(move || crate::operation::conflicts_in(&root, &at)).await.unwrap_or(0);
+        if left > 0 {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            let conflicts = if left == 1 { "1 conflict".to_owned() } else { format!("{left} conflicts") };
+            let answer = alert_dialog()
+                .title(format!("{name} still has {conflicts}. Mark it resolved?"))
+                .description("It is staged with the conflict markers in it.")
+                .cancel("cancel", "Cancel")
+                .action("ok", "Mark resolved")
+                .show()
+                .await;
+            if !matches!(answer, Ok(r) if r.action.as_deref() == Some("ok")) {
+                return;
+            }
+        }
+        committed(&path);
+        glide(motion::BASE);
+        store.mark_resolved(path);
+    });
+}
+
+/// Takes `side` (its name, `main`) of conflicted `path` whole: at once
+/// while the file is as git wrote it (`operation::edited_since_stop`
+/// compares it with the conflict git writes from the index stages), else
+/// after a red confirm, as the user's edits since are replaced.
+/// `committed` runs once it goes ahead, just before it starts.
+pub fn confirm_take(store: Store, path: String, take: Take, side: String, committed: impl FnOnce(&str) + 'static) {
+    if store.busy.get_untracked() {
+        return;
+    }
+    let root = store.snapshot.with_untracked(|s| s.root.clone());
+    spawn(async move {
+        let at = path.clone();
+        // The file's id as checked: the take refuses if it changes before
+        // it runs (an editor's save), unless the user agreed to replace it.
+        let (edited, id) = blocking(move || {
+            let edited = crate::operation::edited_since_stop(&root, &at);
+            (edited, crate::operation::file_id(&root, &at))
+        })
+        .await
+        .unwrap_or((true, None));
+        let mut expected = id;
+        if edited {
+            expected = None;
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            let answer = alert_dialog()
+                .title(format!("Replace your edits to {name} with {side}'s version?"))
+                .description(format!("The file becomes {side}'s version, and is marked resolved."))
+                .cancel("cancel", "Cancel")
+                .destructive("ok", format!("Take {}", super::diff::cut(&side)))
+                .show()
+                .await;
+            if !matches!(answer, Ok(r) if r.action.as_deref() == Some("ok")) {
+                return;
+            }
+        }
+        committed(&path);
+        glide(motion::BASE);
+        store.take_file(path, take, expected);
+    });
+}
+
+/// A conflicted file's menu (its [⋯], a right-click, ⌃↩): take a side,
+/// open it in an editor, mark it resolved, put its conflict back.
+/// `resolving` runs when a Take or Mark resolved goes ahead: the row is
+/// about to leave the group.
+pub fn resolve_menu(store: Store, path: String, at: Point<Points>, resolving: impl Fn(&str) + Copy + 'static) {
+    let root = store.snapshot.with_untracked(|s| s.root.clone());
+    let (ours, theirs) = store.operation_untracked().map_or_else(|| ("ours".to_owned(), "theirs".to_owned()), |op| op.sides());
+    let resolved = store.progress().resolved.with_untracked(|r| r.contains(&path));
+    let busy = store.busy.get_untracked();
+    spawn(async move {
+        let check = path.clone();
+        let deleted = blocking(move || {
+            (crate::operation::side_deleted(&root, &check, Take::Ours), crate::operation::side_deleted(&root, &check, Take::Theirs))
+        })
+        .await
+        .unwrap_or((false, false));
+        let label = |name: &str, gone: bool| {
+            if gone { format!("Take {name}'s version (deleted)") } else { format!("Take {name}'s version") }
+        };
+        let item = |text: String, f: Box<dyn Fn()>| nsh_core::element::desktop::MenuItem::new(text).disabled(busy).on_select(f);
+        let (p1, p2, p3, p4, p5) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone());
+        let (n1, n2) = (ours.clone(), theirs.clone());
+        let mut items = vec![
+            item(label(&ours, deleted.0), Box::new(move || confirm_take(store, p1.clone(), Take::Ours, n1.clone(), resolving))),
+            item(label(&theirs, deleted.1), Box::new(move || confirm_take(store, p2.clone(), Take::Theirs, n2.clone(), resolving))),
+            nsh_core::element::desktop::MenuItem::separator(),
+            nsh_core::element::desktop::MenuItem::new("Open in editor").on_select(move || store.open_in_editor(&p3)),
+            nsh_core::element::desktop::MenuItem::separator(),
+            item("Mark resolved".to_owned(), Box::new(move || confirm_mark_resolved(store, p4.clone(), resolving))),
+        ];
+        if resolved {
+            items.push(item("Restore conflict".to_owned(), Box::new(move || store.restore_conflict(p5.clone()))));
+        }
+        nsh_core::element::desktop::popup_menu_at(items, at).await;
+    });
+}
+
+/// A conflicted file's row: the conflict glyph in `destructive`, heard as
+/// "store.rs, conflicted"; [⋯] opens its resolve menu, [✓] marks it
+/// resolved. ⌃↩ or a right-click opens the menu too.
+fn conflict_row(store: Store, file: Memo<Option<FileChange>>, focusing: RowFocusing) -> View {
+    let path = path_of(file);
+    // A resolving action of this row's, gone ahead (its confirm answered):
+    // once the row leaves the group, the focus moves on. Opening the menu,
+    // a cancelled confirm or Open in editor records nothing.
+    // It is handed the path, read at the press: it may run after an
+    // await, when this row (and its memos) may be gone.
+    let acting = move |p: &str| {
+        store.snapshot.with_untracked(|s| {
+            let conflicted: Vec<FileChange> = s.unstaged.iter().filter(|f| f.change == Change::Conflicted).cloned().collect();
+            focusing.acting(p, &conflicted);
+        });
+    };
+    let source = computed(move || file.with(|f| f.as_ref().map(|f| DiffSource::Conflict(f.path.clone()))));
+    let name = move || {
+        let p = path();
+        SharedString::from(p.rsplit('/').next().unwrap_or(&p).to_owned())
+    };
+    let more = element_ref();
+    let open_menu = move |at: Option<Point<Points>>| {
+        let p = path().to_string();
+        match at {
+            Some(at) => resolve_menu(store, p, at, acting),
+            None => {
+                spawn(async move {
+                    if let Some(place) = more.measure().await {
+                        resolve_menu(store, p, Point::new(place.page.x, place.page.y + place.frame.size.height), acting);
+                    }
+                });
+            }
+        }
+    };
+    let actions = vec![
+        icon_button_bound(Icon::More, move || SharedString::from(format!("More actions for {}", name())), move || open_menu(None))
+            .element_ref(&more),
+        icon_button_bound(Icon::Check, move || SharedString::from(format!("Mark {} resolved", name())), move || {
+            confirm_mark_resolved(store, path().to_string(), acting);
+        })
+        .disabled(move || store.busy.get()),
+    ];
+    let row = file_row_bound(
+        || Icon::Conflict,
+        || theme().destructive,
+        path,
+        move || source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
+        move || {
+            if let Some(source) = source.get_untracked() {
+                store.open_diff(source);
+            }
+        },
+        actions,
+    )
+    .accessibility_label(move || Some(SharedString::from(format!("{}, conflicted", path()))))
+    .element_ref(&focusing.rows.with(|r| r.bound(move || (true, path().to_string()))))
+    .on_context_menu(move |e: &ContextMenuEvent| open_menu(Some(e.page_position)));
+    view().on_key_down(move |e: &KeyEvent| {
+        let m = e.modifiers;
+        if e.key == "Enter" && m.ctrl && !m.cmd && !m.alt && !m.shift {
+            open_menu(None);
+        }
+    })
+    .child(row)
+}
+
+fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing: RowFocusing) -> nsh_base::ButtonElement {
     let path = path_of(file);
     let source = computed(move || file.with(|f| f.as_ref().map(|f| DiffSource::of_file(f, side == Side::Staged))));
     let (glyph, tone) = glyph_of(file);
     let (action_glyph, verb) = match side {
-        Side::Unstaged => (Icon::Plus, "Stage"),
+        Side::Unstaged | Side::Conflicted => (Icon::Plus, "Stage"),
         Side::Staged => (Icon::Minus, "Unstage"),
     };
     let action = icon_button_bound(action_glyph, move || SharedString::from(format!("{verb} {}", path())), move || {
@@ -92,21 +320,18 @@ fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>) -> nsh_b
     })
     .disabled(move || store.busy.get());
     let mut actions = Vec::new();
-    // A conflicted file is resolved, not discarded.
     if side == Side::Unstaged {
-        let conflicted = move || file.with(|f| f.as_ref().is_some_and(|f| f.change == Change::Conflicted));
         actions.push(
             icon_button_bound(Icon::Trash, move || SharedString::from(format!("Discard changes to {}", path())), move || {
                 if let Some(f) = file.get_untracked() {
                     confirm_discard(store, Discard { files: vec![(f.path, f.change == Change::Untracked)], all: false });
                 }
             })
-            .disabled(move || store.busy.get())
-            .style_when(conflicted, Styled::hidden),
+            .disabled(move || store.busy.get()),
         );
     }
     actions.push(action);
-    file_row_bound(
+    let row = file_row_bound(
         glyph,
         tone,
         path,
@@ -117,7 +342,8 @@ fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>) -> nsh_b
             }
         },
         actions,
-    )
+    );
+    if side == Side::Unstaged { row.element_ref(&focusing.rows.with(|r| r.bound(move || (false, path().to_string())))) } else { row }
 }
 
 /// Two skeleton rows, for a group before the first read.
@@ -135,11 +361,14 @@ fn skeleton_rows() -> impl IntoElement {
 }
 
 /// A collapsible list of files with a title, a count and an action on all.
-fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Signal<bool>) -> impl IntoElement {
+fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Signal<bool>, focusing: RowFocusing) -> impl IntoElement {
     let (title, action) = match side {
+        Side::Conflicted => ("CONFLICTED FILES", ""),
         Side::Unstaged => ("UNSTAGED FILES", "Stage all"),
         Side::Staged => ("STAGED FILES", "Unstage all"),
     };
+    let header = section_header(title, move || files.with(Vec::len), open, true);
+    let header = if side == Side::Unstaged { header.element_ref(&focusing.header) } else { header };
     let all = signal(false);
     view()
         .pb_2()
@@ -148,18 +377,24 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
                 .flex_row()
                 .items_center()
                 .pr_3()
-                .child(section_header(title, move || files.with(Vec::len), open, true).flex_1())
+                .child(header.flex_1())
                 .child(
                     button(action, Variant::Ghost, Size::Sm, move || side.act(store, Vec::new()))
                         .disabled(move || store.busy.get())
-                        .style_when(move || files.with(Vec::is_empty), Styled::hidden),
+                        .style_when(move || side == Side::Conflicted || files.with(Vec::is_empty), Styled::hidden),
                 ),
         )
         .child(
             view()
                 .style_when(move || !open.get(), Styled::hidden)
                 .child(when(move || !store.loaded.get(), skeleton_rows))
-                .child(file_list(first_files(files, all), move |f| change_row(store, side, f)))
+                .child(file_list(first_files(files, all), move |f| {
+                    if side == Side::Conflicted {
+                        conflict_row(store, f, focusing).into_element()
+                    } else {
+                        change_row(store, side, f, focusing).into_element()
+                    }
+                }))
                 .child(show_all(files, all)),
         )
 }
@@ -248,15 +483,35 @@ fn composer(store: Store) -> impl IntoElement {
 pub fn changes() -> impl IntoElement {
     let store = store();
     let prefs = crate::prefs::prefs();
+    // ⌘↩ commits; while an operation is in progress, it continues it.
     on_key("mod+enter", move |_| {
-        if !prefs.shown.get_untracked() {
+        if prefs.shown.get_untracked() {
+            return;
+        }
+        if store.operation_untracked().is_some() {
+            if store.conflicted_now() == 0 && !store.busy.get_untracked() {
+                glide(motion::BASE);
+                store.continue_op();
+            }
+        } else {
             store.commit();
         }
     });
-    let unstaged = computed(move || store.snapshot.with(|s| s.unstaged.clone()));
+    // Conflicted files are listed first, in their own group, and not in
+    // UNSTAGED (A11).
+    let conflicted = computed(move || store.snapshot.with(|s| s.unstaged.iter().filter(|f| f.change == Change::Conflicted).cloned().collect::<Vec<_>>()));
+    let unstaged = computed(move || store.snapshot.with(|s| s.unstaged.iter().filter(|f| f.change != Change::Conflicted).cloned().collect::<Vec<_>>()));
     let staged = computed(move || store.snapshot.with(|s| s.staged.clone()));
+    let focusing = RowFocusing::new();
+    focusing.follow(conflicted, unstaged);
+    let conflicted_open = signal(true);
     let unstaged_open = signal(true);
     let staged_open = signal(true);
+    let in_progress = computed(move || store.operation().is_some());
+    // The group and the composer come and go with the operation's read:
+    // they glide (the user's doing; a watcher read is instant anyway, as
+    // `glide` plays only with the commit it goes out with).
+    let had_conflicts = computed(move || conflicted.with(|c| !c.is_empty()));
     let count = move || store.change_count();
     // Nothing to commit (and not amending): the groups and the composer go.
     let clean = computed(move || store.loaded.get() && count() == 0 && !store.amend.get());
@@ -291,14 +546,23 @@ pub fn changes() -> impl IntoElement {
                     store.file_view.set(FileView::Tree);
                 }))
                 .child(
-                    icon_button(Icon::Trash, "Discard all changes", move || {
-                        let files = store.snapshot.with_untracked(|s| {
-                            s.unstaged.iter().map(|f| (f.path.clone(), f.change == Change::Untracked)).collect::<Vec<_>>()
-                        });
-                        confirm_discard(store, Discard { files, all: true });
-                    })
-                    .disabled(move || store.busy.get() || count() == 0)
-                    .ml_1(),
+                    view()
+                        .tooltip(hint_bound(move || {
+                            SharedString::from(match store.operation() {
+                                Some(op) if had_conflicts.get() => format!("Finish or abort the {} first", op.noun()),
+                                _ => "Discard all changes".to_owned(),
+                            })
+                        }))
+                        .child(
+                            icon_button(Icon::Trash, "Discard all changes", move || {
+                                let files = store.snapshot.with_untracked(|s| {
+                                    s.unstaged.iter().map(|f| (f.path.clone(), f.change == Change::Untracked)).collect::<Vec<_>>()
+                                });
+                                confirm_discard(store, Discard { files, all: true });
+                            })
+                            .disabled(move || store.busy.get() || count() == 0 || had_conflicts.get())
+                            .ml_1(),
+                        ),
                 ),
         )
         .child(when(
@@ -323,10 +587,19 @@ pub fn changes() -> impl IntoElement {
                     scroll().flex_1().child(
                         view()
                             .pb_2()
-                            .child(file_group(store, Side::Unstaged, unstaged, unstaged_open))
-                            .child(file_group(store, Side::Staged, staged, staged_open)),
+                            .child(view().style_when(move || !had_conflicts.get(), Styled::hidden).child(file_group(
+                                store,
+                                Side::Conflicted,
+                                conflicted,
+                                conflicted_open,
+                                focusing,
+                            )))
+                            .child(file_group(store, Side::Unstaged, unstaged, unstaged_open, focusing))
+                            .child(file_group(store, Side::Staged, staged, staged_open, focusing)),
                     ),
                 )
-                .child(view().style_when(move || !store.loaded.get(), Styled::hidden).child(composer(store))),
+                // Committing mid-operation is what Continue does: the
+                // composer is hidden, what was typed kept.
+                .child(view().style_when(move || !store.loaded.get() || in_progress.get(), Styled::hidden).child(composer(store))),
         )
 }

@@ -1,6 +1,7 @@
 //! Stashes (A12), headless: Stash with a message from the toolbar, the
 //! stash's pane and diff, a Pop that conflicts (the stash is kept, and the
-//! error bar says so), then Drop after a red confirm (a cancel keeps it).
+//! in-progress banner says so), then Drop after a red confirm (a cancel
+//! keeps it).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -75,9 +76,9 @@ fn stash_pop_with_a_conflict_and_drop() -> Result<(), String> {
     git(&dir, &["commit", "--quiet", "-am", "Other"]);
     // (Pop runs on the disk as it is, read by the watcher or not.)
     app.press("label:Pop “try the cache” >> nth=1")?;
-    app.wait_until("the conflict", WAIT, |screen| {
-        screen.texts().iter().any(|t| t.starts_with("Pop stopped on conflicts in 1 file, so the stash is kept."))
-    })?;
+    // Stopped on the conflict: the banner says so (A11), not the error bar.
+    app.wait_for_within("label:Applying stash “try the cache”, 1 file conflicted · the stash is kept", WAIT)?;
+    assert!(!app.screen().matches("label:/^Error:/")?, "no error bar");
     assert!(git(&dir, &["status", "--porcelain"]).contains("UU a.txt"), "a.txt is in conflict");
     assert_eq!(stashes(&dir).len(), 1, "git keeps the stash");
     app.wait_for_within("label:Stashes (1)", WAIT)?;

@@ -3,7 +3,10 @@
 \* close (src/store.rs `Store::watch` / `tick` / `checked`, `refresh_as`,
 \* `Loads::start` / `finish`, `Store::start` (the busy gate's own read);
 \* src/shell/mod.rs `repository()` (the watcher lives with the shown tab's
-\* view); src/workspace.rs `show` / `close`; src/git.rs `signature`).
+\* view); src/workspace.rs `show` / `close`; src/git.rs `signature`, which
+\* also hashes the in-progress markers (MERGE_HEAD, CHERRY_PICK_HEAD,
+\* REVERT_HEAD, rebase-merge/, rebase-apply/, sequencer/: A11), one more
+\* part of `disk` here; InProgress.tla checks that they are needed).
 \*
 \* Each tab has a repository on disk (`disk`, a version that writes bump)
 \* and the version its window shows (`view`). A load reads `disk` as it

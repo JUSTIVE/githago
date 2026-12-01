@@ -136,17 +136,27 @@ pub fn with_hint(control: impl IntoElement, tip: impl Into<SharedString>) -> Vie
 /// A toolbar action whose label follows `label` (what it would do now),
 /// read by screen readers and shown as its tooltip with `shortcut`;
 /// disabled while `disabled` holds.
-pub fn tool_button_bound(
+/// Its tooltip also says why it is disabled now (`Undo commit “Fix it”
+/// (⌘Z) · finish or abort the merge first`) while `why` gives a reason.
+pub fn tool_button_why(
     glyph: Icon,
     label: impl Fn() -> SharedString + Copy + 'static,
     shortcut: &'static str,
+    why: impl Fn() -> Option<String> + 'static,
     disabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
     let button = icon_button_sized(glyph, label(), IconSize::Md, on_press)
         .accessibility_label(move || Some(label()))
         .disabled(disabled);
-    view().tooltip(hint_bound(move || SharedString::from(format!("{} ({shortcut})", label())))).child(button)
+    view()
+        .tooltip(hint_bound(move || {
+            SharedString::from(match why() {
+                Some(why) => format!("{} ({shortcut}) · {why}", label()),
+                None => format!("{} ({shortcut})", label()),
+            })
+        }))
+        .child(button)
 }
 
 /// [`icon_button`] that says it is working: while `busy` holds, its glyph
@@ -208,10 +218,12 @@ pub enum Variant {
     Ghost,
 }
 
-/// A text button's size: SM 24 (in rows and headers), MD 28, LG 32 (the
-/// commit button, the empty window).
+/// A text button's size: XS 18 (on a diff's hunk header, Meta text),
+/// SM 24 (in rows and headers), MD 28, LG 32 (the commit button, the
+/// empty window).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Size {
+    Xs,
     Sm,
     Md,
     Lg,
@@ -220,6 +232,7 @@ pub enum Size {
 impl Size {
     fn height(self) -> f32 {
         match self {
+            Size::Xs => size::XS,
             Size::Sm => size::SM,
             Size::Md => size::MD,
             Size::Lg => size::LG,
@@ -228,7 +241,9 @@ impl Size {
 }
 
 /// A text button. Disabled, every variant is a quiet grey fill with muted
-/// text: no heavier than a field.
+/// text: no heavier than a field. XS lives on the `muted` band of a hunk
+/// header, so its Ghost hover is `input` (the `secondary` wash would not
+/// show there) and its corners are `radius-sm`.
 pub fn button(label: impl IntoReactive<SharedString>, variant: Variant, sz: Size, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
     glyph_button(None, label, variant, sz, on_press)
 }
@@ -242,6 +257,7 @@ pub fn glyph_button(
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     let primary = variant == Variant::Primary;
+    let xs = sz == Size::Xs;
     base_button()
         .on_press(on_press)
         .flex_row()
@@ -250,11 +266,19 @@ pub fn glyph_button(
         .gap_1p5()
         .h(px(sz.height()))
         .flex_shrink_0()
-        .px(px(if sz == Size::Sm { 8.0 } else { 12.0 }))
-        .rounded(radius::md())
+        .px(px(match sz {
+            Size::Xs => 6.0,
+            Size::Sm => 8.0,
+            Size::Md | Size::Lg => 12.0,
+        }))
+        .rounded(if xs { radius::sm() } else { radius::md() })
         .transition_colors()
         .duration(motion::INSTANT)
         .map(|b| match variant {
+            Variant::Ghost if xs => b
+                .text_color(move || theme().muted_foreground)
+                .hover(|s| s.bg(move || theme().input).text_color(move || theme().foreground))
+                .active(|s| s.bg(move || theme().input).scale(motion::PRESS)),
             Variant::Primary => b
                 .bg(move || theme().primary)
                 .text_color(move || theme().primary_foreground)
@@ -275,13 +299,120 @@ pub fn glyph_button(
             let s = s.text_color(move || theme().muted_foreground);
             if variant == Variant::Ghost { s.opacity(0.35) } else { s.bg(move || theme().secondary) }
         })
-        .child(glyph.map(|g| icon(g, size::GLYPH_SM)))
+        .child(glyph.map(|g| icon(g, if xs { 12.0 } else { size::GLYPH_SM })))
         .child(
             text(label)
-                .text_sm()
+                .map(|t| if xs { t.text_xs() } else { t.text_sm() })
                 .font_weight(if primary { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                 .number_of_lines(1),
         )
+}
+
+/// A hunk's header in the diff: the row nsh's `DiffView` draws for a
+/// patch's `@@` line (`render_separator`), one diff line (20 pt) tall
+/// (docs/design/everyday-git-2.md, A4). On the `muted` band: where the
+/// hunk is (`lines`, Meta, tabular: "Lines 12–18"), the function git
+/// names after the `@@` (`context`, Mono, truncating first), then
+/// `actions` (XS buttons) at the trailing edge. The hunk the keys act on
+/// (`focused`) takes the `selection` fill and its text `foreground`,
+/// washing in (at once under reduced motion) and exposed as `selected`.
+/// Screen readers hear `label` ("Hunk 2 of 5, lines 12 to
+/// 18, in fn load") as a group holding the actions.
+pub fn hunk_header(
+    lines: impl IntoReactive<SharedString>,
+    context: impl IntoReactive<SharedString>,
+    label: impl IntoReactive<SharedString>,
+    focused: impl Fn() -> bool + Copy + 'static,
+    actions: Vec<nsh_base::ButtonElement>,
+) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(size::DIFF_LINE))
+        .pl(px(8.0))
+        .pr(px(1.0))
+        .role(AccessibilityRole::Group)
+        .label(label)
+        .accessibility_state(move || AccessibilityState { selected: focused(), ..AccessibilityState::default() })
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::FAST })
+        .ease_out()
+        .bg(move || if focused() { t::selection() } else { theme().muted })
+        .child(
+            Type::Meta
+                .apply(text(lines))
+                .tabular_nums()
+                .flex_shrink_0()
+                .accessibility_elements_hidden(true)
+                .style_with(move |s| if focused() { s.text_color(move || theme().foreground) } else { s }),
+        )
+        .child(Type::Mono.apply(text(context)).truncate().flex_1().min_w(px(0.0)).accessibility_elements_hidden(true))
+        .child(view().flex_row().items_center().gap(px(2.0)).flex_shrink_0().children(actions))
+}
+
+/// The tints of a conflict's diff (docs/design/everyday-git-2.md, A11):
+/// both sides in the `modified` hue (10 % lines, 25 % words, bars and
+/// numbers in it), as neither side is "deleted" or "added". Every other
+/// diff keeps nsh's green and red.
+pub fn conflict_diff_styles() -> nsh_base::DiffViewStyles {
+    use nsh_base::text_view::PartStyle;
+    let fill = |a: f32| Some(PartStyle(StyleRefinement::default().bg(t::modified().opacity(a)).into()));
+    let ink = || Some(PartStyle(StyleRefinement::default().text_color(t::modified()).into()));
+    let bar = || Some(PartStyle(StyleRefinement::default().bg(t::modified()).into()));
+    let mut styles = nsh_base::DiffViewStyles::default();
+    styles.line_added = fill(0.1);
+    styles.line_deleted = fill(0.1);
+    styles.word_added = fill(0.25);
+    styles.word_deleted = fill(0.25);
+    styles.indicator_added = bar();
+    styles.indicator_deleted = bar();
+    styles.line_number_added = ink();
+    styles.line_number_deleted = ink();
+    styles
+}
+
+/// A banner under the toolbar for a state the repository is in until the
+/// user ends it (a merge, a rebase stopped on conflicts;
+/// docs/design/everyday-git-2.md, A11): a glyph, `title` (Heading), 8 pt,
+/// `detail` (Meta, the count that changes), then `actions` at the
+/// trailing edge. 44 pt, on the quiet accent tint (`accent`): not the
+/// error bar's red, because nothing failed. Screen readers hear it as it
+/// arrives (an alert, as the error bar): "Merging feature/x into main, 3
+/// files conflicted". The title truncates before the detail does.
+pub fn banner(
+    glyph: Icon,
+    title: impl Fn() -> SharedString + Copy + 'static,
+    detail: impl Fn() -> SharedString + Copy + 'static,
+    actions: Vec<View>,
+) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .min_h(px(size::BANNER))
+        .flex_shrink_0()
+        .bg(move || theme().accent)
+        .role(AccessibilityRole::Alert)
+        .label(move || {
+            let d = detail();
+            SharedString::from(if d.is_empty() { title().to_string() } else { format!("{}, {d}", title()) })
+        })
+        .child(icon(glyph, size::GLYPH_SM).text_color(move || theme().foreground).accessibility_elements_hidden(true))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_baseline()
+                .gap_2()
+                .accessibility_elements_hidden(true)
+                .child(Type::Heading.apply(text(title)).truncate().min_w(px(0.0)).flex_shrink(1.0))
+                .child(Type::Meta.apply(text(detail)).tabular_nums().number_of_lines(1).flex_shrink_0()),
+        )
+        .child(view().flex_row().items_center().gap_2().flex_shrink_0().children(actions))
 }
 
 /// One of a few choices (Path / Tree, Unified / Split): SM, the chosen one
@@ -1218,6 +1349,41 @@ pub fn tilde(path: &std::path::Path) -> String {
         Ok(home) if !home.is_empty() && full.starts_with(&home) => format!("~{}", &full[home.len()..]),
         _ => full,
     }
+}
+
+/// A remote of the shown repository in Settings ▸ Repositories
+/// (docs/design/everyday-git-2.md, A14): its name (Body) and URL (Mono,
+/// selectable, truncating at its end, the whole URL as a hint), then
+/// `actions` at the end, always shown. Not pressable itself; as tall as
+/// [`repository_row`] so the two lists keep one rhythm.
+pub fn remote_row(name: &str, url: &str, actions: Vec<nsh_base::ButtonElement>) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_h(px(44.0))
+        .label(format!("{name}, {url}"))
+        .child(
+            view()
+                .size(px(size::SM))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(radius::md())
+                .bg(move || theme().secondary)
+                .text_color(move || theme().muted_foreground)
+                .accessibility_elements_hidden(true)
+                .child(icon(Icon::Cloud, size::GLYPH_SM)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(Type::Body.apply(text(name.to_owned())).truncate())
+                .child(view().tooltip(hint(url.to_owned())).child(Type::Mono.apply(text(url.to_owned())).truncate().selectable(true))),
+        )
+        .child(view().flex_row().items_center().gap_1().flex_shrink_0().children(actions))
 }
 
 /// An open repository in Settings: its monogram, name (Body) and path

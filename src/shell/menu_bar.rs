@@ -7,7 +7,7 @@ use nsh_core::desktop::MenuRole;
 use nsh_core::element::desktop::{MenuItem, set_application_menu};
 use nsh_core::prelude::*;
 
-use crate::commands::{self, Command, Item, MenuState, Role};
+use crate::commands::{self, Command, Item, MenuState, OpMenu, Role};
 use crate::git::Remote;
 use crate::prefs::{Prefs, prefs};
 use crate::ui::controls::editing;
@@ -34,6 +34,29 @@ fn state(ws: Workspace, prefs: Prefs) -> MenuState {
         pull: prefs.get(|s| s.pull),
         changes: store.map_or(0, |s| s.change_count()),
         newest_stash: store.and_then(|s| s.newest_stash()).map(|s| s.label()),
+        upstream: store.is_some_and(|s| {
+            s.snapshot.with(|s| s.local.iter().any(|r| r.is_head && r.upstream.is_some() && !r.track.gone))
+        }),
+        operation: store.and_then(|s| {
+            let op = s.operation()?;
+            let name = match op.kind {
+                crate::operation::Kind::Merge => "Merge",
+                crate::operation::Kind::Rebase => "Rebase",
+                crate::operation::Kind::CherryPick => "Cherry-Pick",
+                crate::operation::Kind::Revert => "Revert",
+                crate::operation::Kind::Am => "Patch Series",
+                crate::operation::Kind::Stash => "Stash Apply",
+                crate::operation::Kind::Conflicts => return None,
+            };
+            Some(OpMenu {
+                name: name.to_owned(),
+                done: op.done_only(),
+                resolved: s.conflicted() == 0,
+                skip: op.skippable(),
+                abort: op.abortable(),
+                rebase: op.kind == crate::operation::Kind::Rebase,
+            })
+        }),
     }
 }
 
@@ -60,6 +83,10 @@ pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
         Command::Fetch => store.into_iter().for_each(|s| s.sync(Remote::Fetch)),
         Command::Pull => store.into_iter().for_each(|s| s.sync(Remote::Pull(prefs.values.with_untracked(|v| v.pull)))),
         Command::Push => store.into_iter().for_each(|s| s.sync(Remote::Push)),
+        Command::ForcePush => store.into_iter().for_each(super::toolbar::confirm_force_push),
+        Command::ContinueOp => store.into_iter().for_each(|s| s.continue_op()),
+        Command::SkipOp => store.into_iter().for_each(super::confirm_skip),
+        Command::AbortOp => store.into_iter().for_each(super::confirm_abort),
         Command::NewBranch => store.into_iter().for_each(super::branch_menu::ask_new_branch),
         Command::StashChanges => store.into_iter().for_each(super::stash::ask_stash),
         Command::PopStash => store.into_iter().for_each(super::stash::pop_newest),

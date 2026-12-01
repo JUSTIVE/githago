@@ -92,8 +92,15 @@ fn loaded(store: Store, list: impl IntoElement + 'static) -> impl IntoElement {
 }
 
 /// The refs of one kind that pass the filter. A press selects the commit
-/// a ref points at and scrolls the history to it.
-fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git::Snapshot) -> &Vec<Ref>) -> impl IntoElement {
+/// a ref points at and scrolls the history to it. REMOTE rows have a menu
+/// (`menu`): Merge into HEAD's branch (A8).
+fn ref_list(
+    store: Store,
+    glyph: Icon,
+    none: &'static str,
+    pick: fn(&crate::git::Snapshot) -> &Vec<Ref>,
+    menu: bool,
+) -> impl IntoElement {
     let items = computed(move || {
         let filter = store.filter.get();
         store.snapshot.with(|s| pick(s).iter().filter(|r| matches(&filter, &r.name)).cloned().collect::<Vec<_>>())
@@ -108,13 +115,19 @@ fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git:
                     let r = r.get_untracked();
                     let target = r.target.clone();
                     let mine = target.clone();
-                    sidebar_row(
+                    let row = sidebar_row(
                         glyph,
                         r.name.clone(),
                         r.is_head,
                         move || store.selected.with(|s| s.as_deref() == Some(mine.as_str())),
                         move || store.select_and_reveal(&target),
-                    )
+                    );
+                    if menu {
+                        let name = r.name.clone();
+                        with_menu(row, move |at| super::branch_menu::open_remote(store, &name, at), || {})
+                    } else {
+                        view().child(row)
+                    }
                 },
             ))
             .child(when(move || items.with(Vec::is_empty), move || empty_row(none))),
@@ -327,9 +340,9 @@ pub fn sidebar() -> impl IntoElement {
                         "REMOTE",
                         count(|s| s.remote.len()),
                         remote_open,
-                        ref_list(store, Icon::Cloud, "No remote branches", |s| &s.remote),
+                        ref_list(store, Icon::Cloud, "No remote branches", |s| &s.remote, true),
                     ))
-                    .child(section("TAGS", count(|s| s.tags.len()), tags_open, ref_list(store, Icon::Tag, "No tags", |s| &s.tags)))
+                    .child(section("TAGS", count(|s| s.tags.len()), tags_open, ref_list(store, Icon::Tag, "No tags", |s| &s.tags, false)))
                     .child(section(
                         "WORKTREES",
                         count(|s| s.worktrees.len()),

@@ -315,6 +315,8 @@ pub mod typography {
 /// Control sizes: one size sets height, padding, text and glyph together.
 #[allow(dead_code)] // the whole scale, some steps not used yet
 pub mod size {
+    /// Actions on a diff's hunk header, which is one 20 pt diff line tall.
+    pub const XS: f32 = 18.0;
     /// Row actions, pane-header actions, segments, chips' height is 20.
     pub const SM: f32 = 24.0;
     /// The default: fields, buttons, dialog actions, toolbar icon buttons.
@@ -331,6 +333,11 @@ pub mod size {
     pub const PANE_HEADER: f32 = 40.0;
     /// A list row in the sidebar, changes and details.
     pub const LIST_ROW: f32 = 28.0;
+    /// The in-progress banner under the toolbar (a merge, a rebase).
+    pub const BANNER: f32 = 44.0;
+    /// A row of the diff (nsh's `DiffView` default line height): a hunk
+    /// header is one.
+    pub const DIFF_LINE: f32 = 20.0;
 }
 
 /// Motion tokens, in milliseconds (the design guides' "Define motion

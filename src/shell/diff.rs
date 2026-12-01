@@ -1,20 +1,43 @@
 //! The diff viewer: in the middle pane, over the history, while a file or
 //! commit is open. Escape or the back button returns to the history. It
 //! travels in from the trailing edge and leaves faster.
+//!
+//! A work-tree file's hunks stage, unstage or discard one at a time from
+//! their headers, and the lines selected on the line numbers from the
+//! header's action (docs/design/everyday-git-2.md, A4). A conflicted
+//! file's diff shows each conflict, ours against theirs, with a Take for
+//! each side (A11).
 
-use nsh_base::{DiffLayout, diff_view, theme};
+use nsh_base::{DiffLayout, DiffLineRange, DiffSeparator, DiffSide, DiffView, DiffViewApi, alert_dialog, diff_view, theme};
 use nsh_core::prelude::*;
 
 use crate::git::{Change, DiffSource, Discard};
+use crate::hunks::{self, Apply, FileDiff, Pick, Side, Take};
+use crate::operation::Operation;
+use crate::shell::KeyRefs;
 use crate::shell::details::pane_header;
 use crate::store::{Load, Store, store};
-use crate::ui::controls::{Size, Variant, after_delay, button, icon_button, segment};
+use crate::ui::controls::{Size, Variant, after_delay, button, conflict_diff_styles, hunk_header, icon_button, icon_button_bound, segment};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{motion, typography::Type};
 
+/// A branch name as a button says it: cut to 24 characters with `…`.
+pub fn cut(name: &str) -> String {
+    if name.chars().count() <= 24 { name.to_owned() } else { format!("{}…", name.chars().take(23).collect::<String>()) }
+}
+
+/// The names of a conflict's sides now: (ours, theirs).
+fn sides(store: Store) -> (String, String) {
+    store.operation().map_or_else(|| ("ours".to_owned(), "theirs".to_owned()), |op| op.sides())
+}
+
 /// Where the open diff comes from, in a few words; a stash by its place
-/// on the list (`Stash stash@{0}`).
-fn origin(source: &DiffSource, stashes: &[crate::git::Stash]) -> String {
+/// on the list (`Stash stash@{0}`); a conflict by which side is where; a
+/// file whose hunks can't be staged one by one, why.
+fn origin(source: &DiffSource, stashes: &[crate::git::Stash], op: Option<&Operation>, layout: DiffLayout, refusal: Option<hunks::Refusal>) -> String {
+    if let (DiffSource::Unstaged(_) | DiffSource::Staged(_) | DiffSource::Untracked(_), Some(why)) = (source, refusal) {
+        return why.message().to_owned();
+    }
     match source {
         DiffSource::Unstaged(_) => "Unstaged changes".to_owned(),
         DiffSource::Staged(_) => "Staged changes".to_owned(),
@@ -25,6 +48,13 @@ fn origin(source: &DiffSource, stashes: &[crate::git::Stash]) -> String {
             Some(s) => format!("Stash {}", s.name),
             None => "Stash".to_owned(),
         },
+        DiffSource::Conflict(_) => {
+            let (ours, theirs) = op.map_or_else(|| ("ours".to_owned(), "theirs".to_owned()), Operation::sides);
+            match layout {
+                DiffLayout::Split => format!("Conflict · {ours} left, {theirs} right"),
+                DiffLayout::Unified => format!("Conflict · {ours} above, {theirs} below"),
+            }
+        }
     }
 }
 
@@ -94,9 +124,296 @@ impl DiffMotion {
     }
 }
 
-/// Discard the open file's unstaged changes (a confirm first), when it
-/// has some and is not in conflict.
-fn discard_action(store: Store) -> impl IntoElement {
+/// The open diff, its files read once per patch.
+#[derive(Clone, Copy)]
+struct Shown {
+    /// The store, behind a handle: `Shown` is copied into every closure.
+    handle: Stored<Store>,
+    /// Every file of the patch (a commit, a stash or All changes has
+    /// several): nsh numbers its hunk headers across all of them.
+    files: Memo<Vec<FileDiff>>,
+    /// The first file: the one a work-tree or conflict diff shows.
+    file: Memo<Option<FileDiff>>,
+    /// Each hunk header's Stage, Unstage, Discard and Takes, by (hunk,
+    /// action), and the header's Back: where the focus goes after a hunk
+    /// action.
+    buttons: Stored<KeyRefs<(usize, Act)>>,
+    back: ElementRef,
+    /// A hunk button whose action was committed (its confirm answered,
+    /// the operation started): its hunk and action, the patch it acted on
+    /// and the file's path. The focus goes back to that button once the
+    /// patch is read again; a diff of another file lets it go.
+    pressed: Stored<Option<Pressed>>,
+}
+
+/// A hunk header's button: an action on a work-tree hunk, or a side taken
+/// for a conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Act {
+    Apply(Apply),
+    Take(Take),
+}
+
+/// [`Shown::pressed`]: (hunk, action, the patch acted on, its file).
+type Pressed = (usize, Act, SharedString, Option<String>);
+
+impl Shown {
+    fn new(store: Store) -> Self {
+        let files = computed(move || match store.patch.get() {
+            Load::Ready(p) if !p.trim().is_empty() => hunks::parse(p.as_bytes()),
+            _ => Vec::new(),
+        });
+        let file = computed(move || files.with(|f| f.first().cloned()));
+        Self { handle: stored(store), files, file, buttons: stored(KeyRefs::default()), back: element_ref(), pressed: stored(None) }
+    }
+
+    /// nsh's hunk header `gap` (counted across every file of the patch)
+    /// as (its file, the hunk's place in that file, that file's hunks).
+    fn locate(self, gap: usize) -> Option<(usize, usize, usize)> {
+        self.files.with(|files| hunks::locate(files, gap))
+    }
+
+    /// The hunk nsh's header `gap` stands for, through `read`.
+    fn hunk_at<T>(self, gap: usize, read: impl FnOnce(&hunks::Hunk) -> T) -> Option<T> {
+        let (file, at, _) = self.locate(gap)?;
+        self.files.with(|files| files.get(file).and_then(|f| f.hunks.get(at)).map(read))
+    }
+
+    fn store(self) -> Store {
+        self.handle.with(|s| *s)
+    }
+
+    /// Hunk `n`'s button `act` is acting on the patch shown now: once it
+    /// is read again, the focus goes back to that button (or Back). Called
+    /// only when the action is committed, so a cancelled confirm or a
+    /// refused action leaves no refocus behind.
+    fn press(self, n: usize, act: Act) {
+        let store = self.store();
+        if let Load::Ready(p) = store.patch.get_untracked() {
+            let path = store.diff.with_untracked(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
+            self.pressed.replace(Some((n, act, p, path)));
+        }
+    }
+
+    /// Why the open file's hunks can't be staged one by one: its diff's
+    /// own reason, or a staged rename (the diff of one path shows a
+    /// renamed file as added; the status knows).
+    fn refusal(self) -> Option<hunks::Refusal> {
+        if let Some(why) = self.file.with(|f| f.as_ref().and_then(FileDiff::refusal)) {
+            return Some(why);
+        }
+        let Some(DiffSource::Staged(path)) = self.store().diff.get() else { return None };
+        let renamed = self.store().snapshot.with(|s| s.staged.iter().any(|f| f.path == path && f.change == Change::Renamed));
+        renamed.then_some(hunks::Refusal::Renamed)
+    }
+
+    /// The work-tree source whose hunks and lines can be staged,
+    /// unstaged or discarded, and with which verb: `None` for a commit, a
+    /// stash, a conflict or a refused file.
+    fn partial(self) -> Option<(DiffSource, bool)> {
+        let source = self.store().diff.get()?;
+        let stage = match source {
+            DiffSource::Unstaged(_) | DiffSource::Untracked(_) => true,
+            DiffSource::Staged(_) => false,
+            _ => return None,
+        };
+        let refused = self.file.with(Option::is_none) || self.refusal().is_some();
+        (!refused).then_some((source, stage))
+    }
+
+    /// The changed lines the line selection takes, and on which side.
+    fn selected(self) -> Option<(usize, Side)> {
+        let pick = self.store().progress().lines.get()?;
+        let Pick::Lines { side, .. } = pick else { return None };
+        let n = self.file.with(|f| f.as_ref().map_or(0, |f| f.chosen(&pick).len()));
+        (n > 0).then_some((n, side))
+    }
+
+    /// The number of hunks.
+    fn hunks(self) -> usize {
+        self.file.with(|f| f.as_ref().map_or(0, |f| f.hunks.len()))
+    }
+
+    /// Header `n`'s range (`n` counted across the patch's files):
+    /// (`Lines 12–18` or `Conflict 1 of 3 · lines 40–52`, spoken `lines 12
+    /// to 18`, the words a discard uses).
+    fn range(self, n: usize) -> Option<(String, String, String)> {
+        let conflict = self.store().diff.with(|d| matches!(d, Some(DiffSource::Conflict(_))));
+        let (_, at, count) = self.locate(n)?;
+        self.hunk_at(n, |hunk| {
+            if conflict {
+                let (a, b) = hunks::conflict_range(hunk).unwrap_or_else(|| hunk.range());
+                (hunks::conflict_text(at, count, a, b), hunks::range_spoken(a, b), String::new())
+            } else {
+                let (a, b) = hunk.range();
+                let shown = hunks::range_text(a, b);
+                let what = shown.replacen('L', "l", 1);
+                (shown, hunks::range_spoken(a, b), what)
+            }
+        })
+    }
+}
+
+/// "3 lines", "1 line".
+fn lines_word(n: usize) -> String {
+    if n == 1 { "1 line".to_owned() } else { format!("{n} lines") }
+}
+
+/// The open file's name.
+fn file_name(source: &DiffSource) -> String {
+    source.path().map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()).unwrap_or_default()
+}
+
+/// Discard of hunk or lines `what` (`lines 12–18`, `3 lines`) after a red
+/// confirm: a copy of the file goes on the stash list first. `committed`
+/// runs once the confirm says Discard, just before the discard starts.
+fn confirm_discard_part(store: Store, source: DiffSource, pick: Pick, what: String, committed: impl FnOnce() + 'static) {
+    let Some(path) = source.path().map(str::to_owned) else { return };
+    let name = file_name(&source);
+    let title = format!("Discard {what} of {name}?");
+    let description = format!(
+        "They go back to how they are in the index. A copy of the file's changes goes on the stash list as “githago discard: {path} ({what})”: apply it there to get them back."
+    );
+    spawn(async move {
+        let answer = alert_dialog().title(title).description(description).cancel("cancel", "Cancel").destructive("ok", "Discard").show().await;
+        if matches!(answer, Ok(r) if r.action.as_deref() == Some("ok")) {
+            committed();
+            store.apply_part(source, pick, Apply::Discard, what);
+        }
+    });
+}
+
+/// A hunk's button: [`act_on_hunk`], then, once the patch is read again,
+/// the focus on the same button of the hunk now at that index, else on
+/// Back.
+fn press_hunk(shown: Shown, n: usize, apply: Apply) {
+    act_on_hunk(shown, n, apply, true);
+}
+
+/// Stage, Unstage or Discard of hunk `n` (S, U, ⌘⌫ and the hunk's
+/// buttons); with `refocus` (a button), the focus follows the button once
+/// the action is committed ([`Shown::press`]).
+fn act_on_hunk(shown: Shown, n: usize, apply: Apply, refocus: bool) {
+    let store = shown.store();
+    let Some((source, stage)) = untracked(|| shown.partial()) else { return };
+    if stage == (apply == Apply::Unstage) {
+        return;
+    }
+    let Some((_, _, what)) = untracked(|| shown.range(n)) else { return };
+    store.progress().hunk.set(Some(n));
+    let committed = move || {
+        if refocus {
+            shown.press(n, Act::Apply(apply));
+        }
+    };
+    if apply == Apply::Discard {
+        confirm_discard_part(store, source, Pick::Hunk(n), what, committed);
+    } else {
+        committed();
+        store.apply_part(source, Pick::Hunk(n), apply, what);
+    }
+}
+
+/// The selected lines, staged, unstaged or discarded.
+fn act_on_lines(shown: Shown, apply: Apply) -> bool {
+    let store = shown.store();
+    let Some((source, _)) = untracked(|| shown.partial()) else { return false };
+    let Some(pick) = store.progress().lines.get_untracked() else { return false };
+    let Some((n, _)) = untracked(|| shown.selected()) else { return false };
+    if apply == Apply::Discard {
+        confirm_discard_part(store, source, pick, lines_word(n), || {});
+    } else {
+        store.apply_part(source, pick, apply, lines_word(n));
+    }
+    true
+}
+
+/// A hunk's header (`render_separator`): where it is, the function git
+/// names, and its actions by the diff's source.
+fn separator(shown: Shown, gap: u32, header: Option<SharedString>) -> impl IntoElement {
+    let store = shown.store();
+    // nsh counts the headers across every file of the patch; each file's
+    // hunks keep their own header and their own count.
+    let n = gap as usize;
+    let nsh_header = stored(header.map(|h| h.to_string()).unwrap_or_default());
+    let range = move || shown.range(n);
+    let lines = move || SharedString::from(range().map(|r| r.0).unwrap_or_default());
+    let context = move || {
+        let ctx = shown.hunk_at(n, |h| if hunks::conflict_range(h).is_some() { String::new() } else { h.context.clone() });
+        SharedString::from(ctx.unwrap_or_else(|| nsh_header.with(|h| h.clone())))
+    };
+    let label = move || {
+        let (at, count) = shown.locate(n).map_or((n, 0), |(_, at, count)| (at, count));
+        let spoken = range().map(|r| r.1).unwrap_or_default();
+        let conflict = store.diff.with(|d| matches!(d, Some(DiffSource::Conflict(_))));
+        let ctx = context();
+        SharedString::from(match (conflict, ctx.is_empty()) {
+            (true, _) => format!("Conflict {} of {count}, {spoken}", at + 1),
+            (false, true) => format!("Hunk {} of {count}, {spoken}", at + 1),
+            (false, false) => format!("Hunk {} of {count}, {spoken}, in {ctx}", at + 1),
+        })
+    };
+    let focused = move || store.progress().hunk.get() == Some(n);
+    let busy = move || store.busy.get();
+    let source = untracked(|| store.diff.get());
+    let partial = untracked(|| shown.partial());
+    let mut actions = Vec::new();
+    let spoken = move || range().map(|r| r.1).unwrap_or_default();
+    match (&source, partial) {
+        (Some(DiffSource::Conflict(path)), _) => {
+            let (ours, theirs) = untracked(|| sides(store));
+            for (word, take) in [(cut(&ours), Take::Ours), (cut(&theirs), Take::Theirs), ("both".to_owned(), Take::Both)] {
+                let path = path.clone();
+                let full = match take {
+                    Take::Ours => ours.clone(),
+                    Take::Theirs => theirs.clone(),
+                    Take::Both => "both".to_owned(),
+                };
+                actions.push(
+                    button(format!("Take {word}"), Variant::Ghost, Size::Xs, move || {
+                        if store.busy.get_untracked() {
+                            return;
+                        }
+                        shown.press(n, Act::Take(take));
+                        store.take_region(path.clone(), n, take);
+                    })
+                    .accessibility_label(format!("Take {full} for conflict {}", n + 1))
+                    .disabled(busy)
+                    .element_ref(&shown.buttons.with(|b| b.of((n, Act::Take(take))))),
+                );
+            }
+        }
+        (_, Some((_, true))) => {
+            actions.push(
+                button("Discard", Variant::Ghost, Size::Xs, move || press_hunk(shown, n, Apply::Discard))
+                    .accessibility_label(move || Some(SharedString::from(format!("Discard {}", spoken()))))
+                    .disabled(busy)
+                    .element_ref(&shown.buttons.with(|b| b.of((n, Act::Apply(Apply::Discard))))),
+            );
+            actions.push(
+                button("Stage", Variant::Ghost, Size::Xs, move || press_hunk(shown, n, Apply::Stage))
+                    .accessibility_label(move || Some(SharedString::from(format!("Stage {}", spoken()))))
+                    .disabled(busy)
+                    .element_ref(&shown.buttons.with(|b| b.of((n, Act::Apply(Apply::Stage))))),
+            );
+        }
+        (_, Some((_, false))) => {
+            actions.push(
+                button("Unstage", Variant::Ghost, Size::Xs, move || press_hunk(shown, n, Apply::Unstage))
+                    .accessibility_label(move || Some(SharedString::from(format!("Unstage {}", spoken()))))
+                    .disabled(busy)
+                    .element_ref(&shown.buttons.with(|b| b.of((n, Act::Apply(Apply::Unstage))))),
+            );
+        }
+        _ => {}
+    }
+    hunk_header(lines, context, label, focused, actions)
+}
+
+/// Discard the open file's unstaged changes, or the selected lines (a
+/// confirm first), when it has some and is not in conflict.
+fn discard_action(shown: Shown) -> impl IntoElement {
+    let store = shown.store();
     let target = move || {
         let (path, untracked) = match store.diff.get() {
             Some(DiffSource::Unstaged(p)) => (p, false),
@@ -106,7 +423,16 @@ fn discard_action(store: Store) -> impl IntoElement {
         let conflicted = store.snapshot.with(|s| s.unstaged.iter().any(|f| f.path == path && f.change == Change::Conflicted));
         (!conflicted).then_some((path, untracked))
     };
-    icon_button(Icon::Trash, "Discard changes to this file", move || {
+    let label = move || {
+        SharedString::from(match shown.selected() {
+            Some((n, _)) => format!("Discard {}", lines_word(n)),
+            None => "Discard changes to this file".to_owned(),
+        })
+    };
+    icon_button_bound(Icon::Trash, label, move || {
+        if act_on_lines(shown, Apply::Discard) {
+            return;
+        }
         if let Some(file) = target() {
             super::changes::confirm_discard(store, Discard { files: vec![file], all: false });
         }
@@ -115,18 +441,32 @@ fn discard_action(store: Store) -> impl IntoElement {
     .style_when(move || target().is_none(), Styled::hidden)
 }
 
-/// Stage or unstage the open file, when it is in the work in progress.
-fn file_action(store: Store) -> impl IntoElement {
+/// Stage or unstage the open file, or the selected lines, when it is in
+/// the work in progress: `Stage file`, `Stage 3 lines` (heard as `Stage 3
+/// added lines`).
+fn file_action(shown: Shown) -> impl IntoElement {
+    let store = shown.store();
     let action = move || match store.diff.get() {
         Some(DiffSource::Unstaged(p) | DiffSource::Untracked(p)) => Some((true, p)),
         Some(DiffSource::Staged(p)) => Some((false, p)),
         _ => None,
     };
+    let verb = move || if action().is_some_and(|(stage, _)| stage) { "Stage" } else { "Unstage" };
+    let selected = move || shown.selected().filter(|_| shown.partial().is_some());
     button(
-        move || SharedString::from(if action().is_some_and(|(stage, _)| stage) { "Stage file" } else { "Unstage file" }),
+        move || {
+            SharedString::from(match selected() {
+                Some((n, _)) => format!("{} {}", verb(), lines_word(n)),
+                None => format!("{} file", verb()),
+            })
+        },
         Variant::Primary,
         Size::Sm,
         move || {
+            if selected().is_some() {
+                act_on_lines(shown, if verb() == "Stage" { Apply::Stage } else { Apply::Unstage });
+                return;
+            }
             // The file moves to the other side: follow it there.
             match action() {
                 Some((true, p)) => {
@@ -141,17 +481,93 @@ fn file_action(store: Store) -> impl IntoElement {
             }
         },
     )
+    .accessibility_label(move || {
+        Some(SharedString::from(match selected() {
+            Some((n, side)) => {
+                let kind = if side == Side::New { "added" } else { "deleted" };
+                format!("{} {n} {kind} {}", verb(), if n == 1 { "line" } else { "lines" })
+            }
+            None => format!("{} file", verb()),
+        }))
+    })
     .disabled(move || store.busy.get())
     .style_when(move || action().is_none(), Styled::hidden)
 }
 
-fn header(store: Store, close: impl Fn() + 'static) -> impl IntoElement {
+/// A conflicted file's actions: Open in editor, Take each side whole
+/// (a red confirm once the file was edited), Mark resolved. A binary file
+/// is not opened in an editor: one side is taken whole.
+fn conflict_actions(shown: Shown) -> impl IntoElement {
+    let store = shown.store();
+    let binary = move || shown.file.with(|f| f.as_ref().is_some_and(|f| f.binary));
+    let path = move || match store.diff.get() {
+        Some(DiffSource::Conflict(p)) => Some(p),
+        _ => None,
+    };
+    let name = move || path().map(|p| p.rsplit('/').next().unwrap_or(&p).to_owned()).unwrap_or_default();
+    let busy = move || store.busy.get();
+    let take = move |take: Take| {
+        let words = move || {
+            let (ours, theirs) = sides(store);
+            match take {
+                Take::Ours => ours,
+                _ => theirs,
+            }
+        };
+        button(move || SharedString::from(format!("Take {}", cut(&words()))), Variant::Ghost, Size::Sm, move || {
+            if let Some(p) = path() {
+                super::changes::confirm_take(store, p, take, words(), |_| {});
+            }
+        })
+        .accessibility_label(move || Some(SharedString::from(format!("Take {}'s version of {}", words(), name()))))
+        .disabled(busy)
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .style_when(move || path().is_none(), Styled::hidden)
+        .child(
+            icon_button_bound(Icon::External, move || SharedString::from(format!("Open {} in editor", name())), move || {
+                if let Some(p) = path() {
+                    store.open_in_editor(&p);
+                }
+            })
+            .style_when(binary, Styled::hidden),
+        )
+        .child(take(Take::Ours))
+        .child(take(Take::Theirs))
+        .child(
+            button("Mark resolved", Variant::Primary, Size::Sm, move || {
+                if let Some(p) = path() {
+                    super::changes::confirm_mark_resolved(store, p, |_| {});
+                }
+            })
+            .accessibility_label(move || Some(SharedString::from(format!("Mark {} resolved", name()))))
+            .disabled(busy),
+        )
+}
+
+fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
+    let store = shown.store();
     let path = move || store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
     let dir = move || path().and_then(|p| p.rfind('/').map(|i| p[..=i].to_owned())).unwrap_or_default();
     let name = move || path().map_or_else(|| "All changes".to_owned(), |p| p.rsplit('/').next().unwrap_or_default().to_owned());
+    let origin_text = move || {
+        let op = store.operation();
+        let layout = store.diff_layout.get();
+        store.diff.with(|d| {
+            d.as_ref()
+                .map(|d| {
+                    let refusal = shown.refusal();
+                    store.snapshot.with(|s| origin(d, &s.stashes, op.as_ref(), layout, refusal))
+                })
+                .unwrap_or_default()
+        })
+    };
     pane_header(true)
         .gap_2()
-        .child(icon_button(Icon::Back, "Back to history", close))
+        .child(icon_button(Icon::Back, "Back to history", close).element_ref(&shown.back))
         .child(
             view()
                 .flex_row()
@@ -161,7 +577,7 @@ fn header(store: Store, close: impl Fn() + 'static) -> impl IntoElement {
                 .child(Type::Body.apply(text(dir)).truncate().min_w(px(0.0)).flex_shrink(1.0).text_color(move || theme().muted_foreground))
                 .child(Type::Heading.apply(text(name)).truncate().flex_shrink_0()),
         )
-        .child(Type::Meta.apply(text(move || store.diff.with(|d| d.as_ref().map(|d| store.snapshot.with(|s| origin(d, &s.stashes))).unwrap_or_default()))).flex_shrink_0())
+        .child(Type::Meta.apply(text(origin_text)).truncate().min_w(px(0.0)).flex_shrink(1.0))
         .child(view().flex_1())
         .child(
             view()
@@ -174,16 +590,27 @@ fn header(store: Store, close: impl Fn() + 'static) -> impl IntoElement {
                     store.diff_layout.set(DiffLayout::Split);
                 })),
         )
-        .child(discard_action(store))
-        .child(file_action(store))
+        .child(discard_action(shown))
+        .child(file_action(shown))
+        .child(conflict_actions(shown))
 }
 
 /// A line in the middle of the pane, for a diff that has nothing to draw.
-fn notice(store: Store) -> impl IntoElement {
-    let message = move || match store.patch.get() {
-        Load::Failed(e) => Some(e),
-        Load::Ready(p) if p.trim().is_empty() => Some("No changes in this file".into()),
-        Load::Loading | Load::Ready(_) => None,
+fn notice(shown: Shown) -> impl IntoElement {
+    let store = shown.store();
+    let message = move || {
+        let conflict = store.diff.with(|d| matches!(d, Some(DiffSource::Conflict(_))));
+        let binary = shown.file.with(|f| f.as_ref().is_some_and(|f| f.binary));
+        match store.patch.get() {
+            Load::Failed(e) => Some(e),
+            Load::Ready(_) if conflict && binary => Some("Binary file in conflict: take one side.".into()),
+            Load::Ready(p) if p.trim().is_empty() && conflict => Some("No conflicts left in this file. Mark it resolved to stage it.".into()),
+            Load::Ready(p) if p.trim().is_empty() => Some("No changes in this file".into()),
+            Load::Ready(_) => shown.file.with(|f| {
+                f.as_ref().filter(|f| f.hunks.is_empty()).and_then(FileDiff::refusal).map(|r| SharedString::from(r.message()))
+            }),
+            Load::Loading => None,
+        }
     };
     let loading = move || matches!(store.patch.get(), Load::Loading);
     view()
@@ -206,12 +633,88 @@ fn notice(store: Store) -> impl IntoElement {
         }))
 }
 
+/// nsh's line selection as a pick.
+fn pick_of(range: DiffLineRange) -> Pick {
+    let side = if range.side == DiffSide::Old { Side::Old } else { Side::New };
+    Pick::Lines { side, start: range.start as usize, end: range.end as usize }
+}
+
+/// The keys of the diff (A4): ⌥↓ / ⌥↑ move the focused hunk, S stages, U
+/// unstages and ⌘⌫ discards (the selected lines, else the focused hunk,
+/// else the hunk at the top of the view). Heard only while no dialog is
+/// open, Settings is closed and no text field is being edited, once per
+/// press.
+fn keys(shown: Shown, dv: ComponentRef<DiffView>) {
+    let store = shown.store();
+    let prefs = crate::prefs::prefs();
+    let quiet = move || prefs.shown.get_untracked() || store.prompt.with_untracked(Option::is_some);
+    let options = || KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
+    // The hunk the view shows at its top, by nsh's change there.
+    let at_top = move || -> Option<usize> {
+        let api = dv.api::<DiffViewApi>()?;
+        let change = api.current_hunk()?;
+        let h = api.hunks().into_iter().find(|h| h.index == change)?;
+        shown.file.with_untracked(|f| hunks::hunk_of_change(f.as_ref()?, h.old_start as usize, h.old_lines as usize, h.new_start as usize))
+    };
+    let target = move || store.progress().hunk.get_untracked().or_else(at_top);
+    let go = move |by: isize| {
+        if quiet() {
+            return;
+        }
+        let count = untracked(|| shown.hunks());
+        if count == 0 {
+            return;
+        }
+        let next = match store.progress().hunk.get_untracked().or_else(at_top) {
+            Some(at) if store.progress().hunk.get_untracked().is_some() => (at as isize + by).clamp(0, count as isize - 1) as usize,
+            Some(at) => at,
+            None => 0,
+        };
+        store.progress().hunk.set(Some(next));
+        // Scroll it to the top: nsh's first change in that hunk.
+        if let Some(api) = dv.api::<DiffViewApi>() {
+            let first = api.hunks().into_iter().find(|h| {
+                shown.file.with_untracked(|f| {
+                    f.as_ref().and_then(|f| hunks::hunk_of_change(f, h.old_start as usize, h.old_lines as usize, h.new_start as usize))
+                }) == Some(next)
+            });
+            if let Some(h) = first {
+                api.go_to_hunk(h.index);
+            }
+        }
+    };
+    on_key_with("alt+down", options(), move |_| go(1));
+    on_key_with("alt+up", options(), move |_| go(-1));
+    let act = move |apply: Apply| {
+        if quiet() || store.busy.get_untracked() {
+            return;
+        }
+        if act_on_lines(shown, apply) {
+            return;
+        }
+        // ⌘⌫ discards only what was chosen (lines, or the hunk ⌥↓ / ⌥↑
+        // focused), never the hunk that happens to be at the top: the same
+        // keys delete a focused sidebar row.
+        let n = if apply == Apply::Discard { store.progress().hunk.get_untracked() } else { target() };
+        if let Some(n) = n {
+            act_on_hunk(shown, n, apply, false);
+        }
+    };
+    on_key_with("s", options(), move |_| act(Apply::Stage));
+    on_key_with("u", options(), move |_| act(Apply::Unstage));
+    on_key_with("mod+backspace", options(), move |_| act(Apply::Discard));
+}
+
 pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
     let store = store();
+    let shown = Shown::new(store);
     let patch = move || match store.patch.get() {
-        Load::Ready(p) if !p.trim().is_empty() => Some(p),
+        Load::Ready(p) if !p.trim().is_empty() && shown.file.with(|f| f.as_ref().is_none_or(|f| !f.hunks.is_empty() || f.refusal().is_none())) => {
+            Some(p)
+        }
         _ => None,
     };
+    let conflict = move || store.diff.with(|d| matches!(d, Some(DiffSource::Conflict(_))));
     // In from the trailing edge; and again when a diff is asked for while
     // the exit plays, so the pane never rests faded out.
     let first = stored(true);
@@ -221,12 +724,50 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
             untracked(|| moves.enter());
         }
     });
+    let dv = component_ref::<DiffView>();
+    // The selection the store let go of (Escape, a staged range) leaves
+    // nsh's view too.
+    let lines = store.progress().lines;
+    effect(move || {
+        if lines.with(Option::is_none)
+            && let Some(api) = dv.api::<DiffViewApi>()
+            && api.selected_lines().is_some()
+        {
+            api.set_selected_lines(None);
+        }
+    });
+    keys(shown, dv);
+    // After a hunk button's action, once the patch is read again (a
+    // different patch, or the diff of the file's other side): the same
+    // button of the hunk now at that index, else Back.
+    // A diff of another file (or none) lets the press go: the focus is
+    // never pulled back into a diff the user has left.
+    effect(move || {
+        let file = store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
+        let now = store.patch.get();
+        let Some((n, act, then, at)) = shown.pressed.with(|p| p.clone()) else { return };
+        if at != file {
+            shown.pressed.replace(None);
+            return;
+        }
+        let Load::Ready(now) = now else { return };
+        if then == now {
+            return;
+        }
+        shown.pressed.replace(None);
+        set_timeout(std::time::Duration::ZERO, move || {
+            match shown.buttons.try_with(|b| b.get(&(n, act))).flatten() {
+                Some(button) => button.focus(),
+                None => shown.back.focus(),
+            }
+        });
+    });
     view()
         .flex_1()
         .min_w(px(0.0))
         .bind_motion(&moves.pane)
         .bg(move || theme().background)
-        .child(header(store, move || moves.close(store)))
+        .child(header(shown, move || moves.close(store)))
         .child(
             view()
                 .relative()
@@ -236,9 +777,13 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                     diff_view()
                         .patch(patch)
                         .layout(move || store.diff_layout.get())
+                        .styles(move || if conflict() { conflict_diff_styles() } else { nsh_base::DiffViewStyles::default() })
+                        .render_separator(move |sep: &DiffSeparator| separator(shown, sep.gap, sep.header.clone()))
+                        .on_line_selection_change(move |r: &Option<DiffLineRange>| lines.set(r.map(pick_of)))
+                        .component_ref(&dv)
                         .flex_1()
                         .style_when(move || patch().is_none(), Styled::hidden),
                 )
-                .child(notice(store)),
+                .child(notice(shown)),
         )
 }

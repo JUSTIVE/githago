@@ -5,6 +5,8 @@ mod commands;
 pub mod git;
 pub mod github;
 pub mod graph;
+pub mod hunks;
+pub mod operation;
 mod prefs;
 mod settings;
 mod shell;

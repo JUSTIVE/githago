@@ -5,10 +5,14 @@ use std::path::{Path, PathBuf};
 use nsh_base::DiffLayout;
 use nsh_core::prelude::*;
 
+use crate::ui::controls::glide;
+
 use crate::actions::CommitAction;
 use crate::git::{self, BranchOp, Commit, CommitDetail, DiffSource, Discard, FileChange, Op, Remote, Snapshot, StashOp};
 use crate::github::{self, Hub};
 use crate::graph::{self, Row};
+use crate::hunks::{Apply, Pick, Take};
+use crate::operation::{self, Follow, MergePlan, Operation, PushPlan, RemoteUrl};
 use crate::undo::{History, Kind, Position, Refused, Step};
 
 /// What the changes panel lists.
@@ -27,17 +31,26 @@ pub struct PromptField {
     /// The field may be left blank (a stash's message): its confirm stays
     /// enabled while it is.
     pub optional: bool,
+    /// Why this field's value cannot be confirmed, shown under it (the
+    /// confirm disabled), and a note that is no error (`Not encrypted.`):
+    /// for fields past the first (Add remote's URL). `Prompt.check` stays
+    /// the first field's.
+    pub check: Option<FieldCheck>,
 }
 
 impl PromptField {
     /// A single-line field that must be filled.
     pub fn line(placeholder: &'static str, initial: impl Into<String>) -> Self {
-        Self { placeholder, initial: initial.into(), multiline: false, optional: false }
+        Self { placeholder, initial: initial.into(), multiline: false, optional: false, check: None }
     }
 }
 
 /// Why a field's value cannot be confirmed, or `None` when it can.
 pub type Check = std::rc::Rc<dyn Fn(&str) -> Option<String>>;
+
+/// A field's own check: `Err` why it can't be confirmed, `Ok` a note to
+/// show under it (none when `None`).
+pub type FieldCheck = std::rc::Rc<dyn Fn(&str) -> Result<Option<String>, String>>;
 
 /// A small dialog asking for text (a branch name, a message); its confirm
 /// is told the fields' values.
@@ -90,11 +103,16 @@ struct Loads {
     /// is scrolled near its end (`Store::load_more`). It only grows, and a
     /// load reads it as it starts (specs/HistoryPage.tla).
     limit: usize,
+    /// `started` when a stash Pop or Apply stopped (`Progress.stash` was
+    /// set): only a load with a later generation may clear the stop or the
+    /// resolutions, so an older read, in flight when Pop started, never
+    /// does (specs/StashStop.tla, `StashStopGen.cfg`).
+    stash_from: u64,
 }
 
 impl Default for Loads {
     fn default() -> Self {
-        Self { started: 0, applied: 0, in_flight: 0, shown_in_flight: 0, limit: git::HISTORY_PAGE }
+        Self { started: 0, applied: 0, in_flight: 0, shown_in_flight: 0, limit: git::HISTORY_PAGE, stash_from: 0 }
     }
 }
 
@@ -233,6 +251,9 @@ pub struct Remoting {
     /// Why the last background fetch failed (git's first line): a quiet
     /// note, never the error bar.
     pub fetch_note: Signal<Option<SharedString>>,
+    /// The repository's remotes (Settings ▸ Repositories), read when
+    /// asked ([`Store::load_remotes`]), never with every read.
+    pub urls: Signal<Load<Vec<RemoteUrl>>>,
     /// When the tab opened: the background fetch counts from it until the
     /// first fetch.
     opened: nsh_core::time::Instant,
@@ -337,8 +358,10 @@ pub struct Store {
     pub hub: Signal<Load<Hub>>,
     /// The open text dialog.
     pub prompt: Signal<Option<Prompt>>,
-    /// What to scroll into view or focus ([`Focusing`]).
-    focusing: Stored<Focusing>,
+    /// What to scroll into view or focus ([`Focusing`]), and the open
+    /// diff's line selection, focused hunk and a stopped stash
+    /// ([`Progress`]): one handle, so `Store` stays small to copy.
+    handles: Stored<(Focusing, Progress)>,
     /// What Undo and Redo can move HEAD back and forth over.
     pub history: Signal<History>,
     /// The repository loads `refresh` has started and applied, and the
@@ -353,6 +376,24 @@ pub struct Store {
     marks: Stored<Marks>,
 }
 
+/// What hunk and line staging and an operation in progress keep
+/// (docs/design/everyday-git-2.md, A4, A11). Behind one handle.
+#[derive(Clone, Copy)]
+pub struct Progress {
+    /// The lines selected on the open diff's line numbers (a
+    /// `Pick::Lines`), as nsh's `DiffView` last reported them.
+    pub lines: Signal<Option<Pick>>,
+    /// The hunk S, U, ⌘⌫ and ⌥↓/⌥↑ act on, by index.
+    pub hunk: Signal<Option<usize>>,
+    /// githago's own stash Pop or Apply stopped on conflicts: no marker
+    /// file says so, so the store does, until no file is conflicted or
+    /// Done.
+    pub stash: Signal<Option<Operation>>,
+    /// The files resolved (a Take, Mark resolved) in this operation: what
+    /// Abort warns about and Restore conflict offers.
+    pub resolved: Signal<Vec<String>>,
+}
+
 /// What the store asks the views to scroll into view or focus. Behind
 /// one handle of the store's.
 #[derive(Clone, Copy)]
@@ -364,6 +405,9 @@ pub struct Focusing {
     /// The sidebar row to focus, asked for as the read of a row's own
     /// operation lands ([`RowFocus`]); the sidebar acts on it.
     pub row: Signal<Option<RowFocus>>,
+    /// Set to focus the history's list (its selected row): the banner
+    /// went with the keyboard's focus in it.
+    pub history: Signal<bool>,
 }
 
 /// The selected stash: its commit id (the stash pane, its diff), by id,
@@ -440,6 +484,7 @@ impl Store {
                 background: signal(false),
                 last_fetch: signal(None),
                 fetch_note: signal(None),
+                urls: signal(Load::Loading),
                 opened: nsh_core::time::now(),
                 last_attempt: stored(None),
                 stop: stored(None),
@@ -448,7 +493,19 @@ impl Store {
             }),
             hub: signal(Load::Loading),
             prompt: signal_with(None, SignalEquals::Never),
-            focusing: stored(Focusing { reveal: signal_with(None, SignalEquals::Never), row: signal_with(None, SignalEquals::Never) }),
+            handles: stored((
+                Focusing {
+                    reveal: signal_with(None, SignalEquals::Never),
+                    row: signal_with(None, SignalEquals::Never),
+                    history: signal_with(false, SignalEquals::Never),
+                },
+                Progress {
+                    lines: signal(None),
+                    hunk: signal(None),
+                    stash: signal(None),
+                    resolved: signal(Vec::new()),
+                },
+            )),
             history: signal(History::default()),
             loads: stored(Loads::default()),
             owner: stored(Owner::current()),
@@ -462,7 +519,7 @@ impl Store {
 
     /// What to scroll into view or focus.
     pub fn focus(&self) -> Focusing {
-        self.focusing.with(|f| *f)
+        self.handles.with(|h| h.0)
     }
 
     /// The selected stash and its files.
@@ -611,6 +668,19 @@ impl Store {
                             // rows glide in or out. Never for the watcher.
                             if origin == Origin::Glide {
                                 crate::ui::controls::glide(crate::ui::theme::motion::BASE);
+                            }
+                            // A stash that stopped ends with its last
+                            // conflict; the resolutions end with the
+                            // operation. Only a read started after the
+                            // stop says so: one in flight before it read
+                            // the disk before the conflicts were there.
+                            let progress = this.progress();
+                            let after_stop = generation > this.loads.with(|l| l.stash_from);
+                            if after_stop && snapshot.conflicted() == 0 && progress.stash.with_untracked(Option::is_some) {
+                                progress.stash.set(None);
+                            }
+                            if after_stop && snapshot.operation.is_none() && snapshot.conflicted() == 0 && progress.stash.with_untracked(Option::is_none) {
+                                progress.resolved.set(Vec::new());
                             }
                             this.snapshot.set(snapshot);
                             if let Some(focus) = focus {
@@ -867,6 +937,11 @@ impl Store {
                 let Some((what, kind)) = undo else { return work(root).map(|()| None) };
                 let before = Position::read(root);
                 work(root)?;
+                // One that stopped on conflicts records nothing yet:
+                // Continue records it once it ends (A11).
+                if operation::in_progress(root) {
+                    return Ok(None);
+                }
                 let after = Position::read(root);
                 Ok(Step::of(what, kind, before, after))
             },
@@ -957,12 +1032,18 @@ impl Store {
     /// moved since is forgotten; one git refuses (changes in the way)
     /// stays, with git's reason in the error bar.
     pub fn undo(&self) {
+        if self.operation_untracked().is_some() {
+            return;
+        }
         let Some(step) = self.history.with_untracked(|h| h.undo.last().cloned()) else { return };
         self.travel(step, true);
     }
 
     /// Redoes the last undone step (Redo, ⇧⌘Z).
     pub fn redo(&self) {
+        if self.operation_untracked().is_some() {
+            return;
+        }
         let Some(step) = self.history.with_untracked(|h| h.redo.last().cloned()) else { return };
         self.travel(step, false);
     }
@@ -1023,6 +1104,7 @@ impl Store {
     /// (or the last commit to amend).
     pub fn can_commit(&self) -> bool {
         !self.busy.get()
+            && self.operation().is_none()
             && self.summary.with(|s| !s.trim().is_empty())
             && (self.amend.get() || self.snapshot.with(|s| !s.staged.is_empty()))
     }
@@ -1361,8 +1443,19 @@ impl Store {
             (at.map(|i| s.stashes[i].label()).unwrap_or_default(), at.unwrap_or(0))
         });
         let run_id = id.clone();
-        self.run_then(move |root| Ok(op.run(root, &run_id, &label)), move |this, outcome: Result<(), String>| match outcome {
-            Ok(()) => {
+        let (head, clean) = self.snapshot.with_untracked(|s| (s.head.clone(), s.staged.is_empty()));
+        let stopped_label = label.clone();
+        self.run_then(move |root| Ok(op.run(root, &run_id, &label)), move |this, outcome: Result<bool, String>| match outcome {
+            // Stopped on conflicts (A11): the banner says so, with the
+            // stash kept; Abort only when the index was clean before.
+            Ok(true) => {
+                // Reads started before now may not clear it.
+                this.loads.with(|l| l.stash_from = l.started);
+                this.progress().stash.set(Some(Operation::stash(head.as_deref(), &stopped_label, clean)));
+                this.marks.with(|m| m.glide_next = true);
+                this.leave_stash();
+            }
+            Ok(false) => {
                 if op != StashOp::Apply {
                     // Its row leaves: the rows glide, and the pane gives
                     // way to the changes. The focus goes to the next row.
@@ -1375,12 +1468,7 @@ impl Store {
                     }
                 }
             }
-            Err(e) => {
-                if e.contains("stopped on conflicts") {
-                    this.leave_stash();
-                }
-                this.error.set(Some(e.into()));
-            }
+            Err(e) => this.error.set(Some(e.into())),
         });
     }
 
@@ -1495,8 +1583,14 @@ impl Store {
     /// `close_prompt` and `close_diff` are how those leave (they play
     /// their exits).
     pub fn step_back(&self, close_prompt: impl FnOnce(), close_diff: impl FnOnce()) {
+        let progress = self.progress();
         if self.prompt.with_untracked(Option::is_some) {
             close_prompt();
+        } else if self.diff.with_untracked(Option::is_some) && progress.lines.with_untracked(Option::is_some) {
+            // The line selection first, then the focused hunk (A4).
+            progress.lines.set(None);
+        } else if self.diff.with_untracked(Option::is_some) && progress.hunk.with_untracked(Option::is_some) {
+            progress.hunk.set(None);
         } else if self.diff.with_untracked(Option::is_some) {
             close_diff();
         } else if self.stash().selected.with_untracked(Option::is_some) {
@@ -1512,14 +1606,278 @@ impl Store {
         if self.diff.get_untracked().as_ref() == Some(&source) {
             return;
         }
+        let progress = self.progress();
         batch(|| {
             self.patch.set(Load::Loading);
             self.diff.set(Some(source));
+            progress.lines.set(None);
+            progress.hunk.set(None);
         });
     }
 
     pub fn close_diff(&self) {
         self.diff.set(None);
+    }
+
+    /// The open diff's line selection, focused hunk and a stopped stash.
+    pub fn progress(&self) -> Progress {
+        self.handles.with(|h| h.1)
+    }
+
+    /// What is in progress (tracked): a merge, rebase, cherry-pick,
+    /// revert or `am` (its marker files), else a stash of githago's that
+    /// stopped, else conflicted files with no operation (A11).
+    pub fn operation(&self) -> Option<Operation> {
+        let stash = self.progress().stash.get();
+        self.snapshot.with(|s| {
+            s.operation.clone().or(stash).or_else(|| (s.conflicted() > 0).then(|| Operation::conflicts(s.head.as_deref())))
+        })
+    }
+
+    pub fn operation_untracked(&self) -> Option<Operation> {
+        untracked(|| self.operation())
+    }
+
+    /// How many files are in conflict (tracked).
+    pub fn conflicted(&self) -> usize {
+        self.snapshot.with(Snapshot::conflicted)
+    }
+
+    /// Stages, unstages or discards `pick` of the open diff `source`
+    /// (A4): one operation through the busy gate, under `index_writer`,
+    /// which reads the file's diff again and runs nothing when it is not
+    /// the one shown (`operation::apply_part`, specs/PartialStage.tla).
+    /// The diff then reads again in place, or follows the file to its
+    /// other side, or closes when nothing is left.
+    pub fn apply_part(&self, source: DiffSource, pick: Pick, apply: Apply, what: String) {
+        let Load::Ready(shown) = self.patch.get_untracked() else { return };
+        if self.diff.with_untracked(|d| d.as_ref() != Some(&source)) {
+            return;
+        }
+        let shown = shown.to_string();
+        self.run_then(
+            move |root| operation::apply_part(root, &source, &shown, &pick, apply, &what),
+            move |this, follow| {
+                this.progress().lines.set(None);
+                match follow {
+                    Follow::Stay => {}
+                    Follow::Open(next) => this.open_diff(next),
+                    Follow::Close => this.close_diff(),
+                }
+            },
+        );
+    }
+
+    /// Merges `other` into HEAD as `plan` counted it (A8): one undo step,
+    /// `Undo merge of X`, when it completes; none when it stops (Continue
+    /// records it). A merge commit lands as a Commit's does.
+    pub fn merge(&self, other: String, plan: MergePlan) {
+        let this = *self;
+        let made = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let wrote = made.clone();
+        let ff = plan.fast_forward;
+        let undo = Some((format!("merge of {other}"), Kind::Keep));
+        self.run_recorded(
+            undo,
+            move |root| {
+                operation::merge(root, &other, &plan)?;
+                if !ff && !operation::in_progress(root) {
+                    let head = git::git(root, &["rev-parse", "HEAD"])?;
+                    *wrote.lock().map_err(|e| e.to_string())? = Some(head.trim().to_owned());
+                }
+                Ok(())
+            },
+            move || {
+                let made = made.lock().ok().and_then(|m| m.clone());
+                this.marks.with(|m| {
+                    m.landing = made;
+                    m.glide_next = true;
+                });
+            },
+        );
+    }
+
+    /// The banner's Continue (or Done, for a stash): rechecks inside its
+    /// operation that no path is unmerged, then finishes the step. Once
+    /// the operation has ended, one undo step goes on the list, from
+    /// where the branch was before it (a rebase's `orig-head`) to where it
+    /// ends (specs/InProgress.tla, `Continue`).
+    pub fn continue_op(&self) {
+        let Some(op) = self.operation_untracked() else { return };
+        if op.done_only() {
+            if self.conflicted_untracked() == 0 {
+                glide(crate::ui::theme::motion::BASE);
+                self.progress().stash.set(None);
+                self.progress().resolved.set(Vec::new());
+            }
+            return;
+        }
+        let kind = op.kind;
+        self.run_then(
+            move |root| {
+                let before = match (&op.orig_head, kind) {
+                    (Some(orig), operation::Kind::Rebase) => {
+                        Some(crate::undo::Position { commit: orig.clone(), branch: Some(op.head.clone()) })
+                    }
+                    _ => Position::read(root),
+                };
+                operation::continue_op(root, kind)?;
+                if operation::in_progress(root) {
+                    return Ok(None);
+                }
+                Ok(Step::of(op.undo_what(), Kind::Keep, before, Position::read(root)))
+            },
+            move |this, step| {
+                let ended = step.is_some();
+                if let Some(step) = step {
+                    this.history.update(|h| h.record(step));
+                }
+                this.marks.with(|m| m.glide_next = ended);
+            },
+        );
+    }
+
+    /// The banner's Abort: back to where it was; nothing goes on the undo
+    /// list, and the steps there stay valid (HEAD is back where they
+    /// expect it).
+    pub fn abort_op(&self) {
+        let Some(op) = self.operation_untracked() else { return };
+        if !op.abortable() {
+            return;
+        }
+        self.run_then(move |root| operation::abort(root, op.kind), move |this, ()| {
+            this.progress().stash.set(None);
+            this.progress().resolved.set(Vec::new());
+            this.marks.with(|m| m.glide_next = true);
+        });
+    }
+
+    /// The banner's Skip commit: a rebase (or a sequence, `am`) goes on
+    /// without the commit it stopped at.
+    pub fn skip_op(&self) {
+        let Some(op) = self.operation_untracked() else { return };
+        if !op.skippable() {
+            return;
+        }
+        self.run_then(move |root| operation::skip(root, op.kind), move |this, ()| {
+            this.progress().resolved.set(Vec::new());
+        });
+    }
+
+    /// How many files are in conflict, untracked.
+    pub fn conflicted_now(&self) -> usize {
+        self.conflicted_untracked()
+    }
+
+    fn conflicted_untracked(&self) -> usize {
+        self.snapshot.with_untracked(Snapshot::conflicted)
+    }
+
+    fn resolved(&self, path: &str, on: bool) {
+        let path = path.to_owned();
+        self.progress().resolved.update(|r| {
+            r.retain(|p| *p != path);
+            if on {
+                r.push(path);
+            }
+        });
+    }
+
+    /// Takes one side of conflicted `path` whole, and marks it resolved.
+    /// With `expected`, the file's id when it was checked: if it changed
+    /// since (an editor saved it), nothing is taken.
+    pub fn take_file(&self, path: String, take: Take, expected: Option<String>) {
+        let run_path = path.clone();
+        let this = *self;
+        // Resolved only once the take ran: a refused or failed one is not.
+        self.run(move |root| operation::take_file(root, &run_path, take, expected.as_deref()), move || this.resolved(&path, true));
+    }
+
+    /// Takes `take` for conflict `index` of the open conflict diff of
+    /// `path`, if the file is still as the diff showed it.
+    pub fn take_region(&self, path: String, index: usize, take: Take) {
+        let Load::Ready(shown) = self.patch.get_untracked() else { return };
+        let shown = shown.to_string();
+        self.run(move |root| operation::take_region(root, &path, index, take, &shown), || {});
+    }
+
+    /// Marks `path` resolved: staged as it is.
+    pub fn mark_resolved(&self, path: String) {
+        let run_path = path.clone();
+        let this = *self;
+        self.run(move |root| operation::mark_resolved(root, &run_path), move || this.resolved(&path, true));
+    }
+
+    /// Puts `path`'s conflict back as git left it.
+    pub fn restore_conflict(&self, path: String) {
+        let run_path = path.clone();
+        self.run(move |root| operation::restore_conflict(root, &run_path), || {});
+        self.resolved(&path, false);
+    }
+
+    /// Opens `path` in the user's editor, never through a shell.
+    pub fn open_in_editor(&self, path: &str) {
+        let file = self.root().join(path);
+        let this = *self;
+        spawn(async move {
+            let result = blocking(move || operation::open_in_editor(&file)).await.unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = result {
+                this.error.set(Some(e.into()));
+            }
+        });
+    }
+
+    /// Force push with lease (A14), as `plan` counted it: the toolbar
+    /// says it is pushing.
+    pub fn force_push(&self, plan: PushPlan) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let this = *self;
+        self.remote().running.set(Some(Remote::Push));
+        self.run(move |root| operation::force_push(root, &plan), move || this.refresh_hub());
+    }
+
+    /// Reads the repository's remotes (Settings ▸ Repositories).
+    pub fn load_remotes(&self) {
+        self.read_remotes(false);
+    }
+
+    /// [`Store::load_remotes`]; with `glide`, the remotes list's rows
+    /// glide as the reread lands (an Add or Remove of the user's).
+    fn read_remotes(&self, glide: bool) {
+        let root = self.root();
+        let urls = self.remote().urls;
+        if root.as_os_str().is_empty() {
+            return;
+        }
+        spawn(async move {
+            let result = blocking(move || operation::remotes(&root)).await;
+            batch(|| {
+                if glide {
+                    crate::ui::controls::glide(crate::ui::theme::motion::BASE);
+                }
+                urls.set(Load::of(result));
+            });
+        });
+    }
+
+    /// Adds remote `name` at `url` (checked again as it runs).
+    pub fn add_remote(&self, name: String, url: String) {
+        let this = *self;
+        self.run(move |root| operation::add_remote(root, &name, &url), move || {
+            this.marks.with(|m| m.glide_next = true);
+            this.read_remotes(true);
+        });
+    }
+
+    /// Removes remote `name`: its remote branches leave the sidebar.
+    pub fn remove_remote(&self, name: String) {
+        let this = *self;
+        self.run(move |root| operation::remove_remote(root, &name), move || {
+            this.marks.with(|m| m.glide_next = true);
+            this.read_remotes(true);
+        });
     }
 
     pub fn commit_at(&self, index: usize) -> Option<Commit> {
