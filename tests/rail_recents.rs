@@ -1,6 +1,6 @@
 //! Open repository's first step, headless (docs/design/rail.md): the
-//! repositories opened recently, listed before the folder picker. With
-//! none to reopen it goes straight to the picker; choosing a recent one
+//! repositories opened recently, listed before the folder picker (open
+//! ones too); with none it goes straight to the picker; choosing a recent one
 //! opens it without the picker; Choose folder… runs the picker; ⌘O opens
 //! the step too; the list is kept in the workspace file across a restart,
 //! a folder gone since dropped from it.
@@ -84,11 +84,14 @@ fn open_repository_lists_the_recent_ones_first() -> Result<(), String> {
     app.wait_for_within("First of gamma", WAIT)?;
     app.on_pick_paths(vec![alpha.clone()])?;
 
-    // Nothing to reopen (gamma, shown, is its tab): straight to the picker.
+    // gamma, the one recent, is its tab: the step still shows, with it
+    // marked open; Choose folder… runs the picker.
     wait_recent(&mut app, &file, std::slice::from_ref(&gamma))?;
     app.press("role:button[Open repository]")?;
+    app.wait_for_within(STEP, WAIT)?;
+    assert!(app.screen().matches(&format!("{STEP} >> label:gamma"))?);
+    app.press("label:Choose folder…")?;
     app.wait_for_within("First of alpha", WAIT)?;
-    assert!(!app.screen().matches(STEP)?, "no step with nothing to reopen");
     assert_eq!(picker_opened(&app), 1);
     wait_recent(&mut app, &file, &[alpha.clone(), gamma.clone()])?;
 

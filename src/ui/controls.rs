@@ -2480,7 +2480,7 @@ fn palette_row(entry: &nsh_base::CommandEntry, rows: Signal<PaletteRows>, lit: S
                     .min_w(px(0.0))
                     .overflow_hidden()
                     .child(Type::Mono.apply(text(sha)).flex_shrink_0().style_when(move || sha().is_empty(), Styled::hidden))
-                    .child(Type::Meta.apply(text(detail)).truncate().min_w(px(0.0))),
+                    .child(Type::Meta.apply(text(detail)).truncate().flex_shrink(1.0).min_w(px(0.0))),
             ),
         )
         .child(Type::Meta.apply(text(trailing)).tabular_nums().flex_shrink_0().ml_2())

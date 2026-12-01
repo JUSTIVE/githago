@@ -27,7 +27,7 @@ Open repository (the rail's row, File ▸ Open Repository…, ⌘O):
 
 | state | what shows |
 |---|---|
-| nothing to reopen (no recent repository, or each is open in a tab) | the folder picker, as before |
+| no recent repository | the folder picker, as before |
 | one or more to reopen | the step's card beside the row |
 | the card shown, Open repository again | the card closes |
 

@@ -308,7 +308,9 @@ impl Workspace {
                 this.recent.update(|r| r.retain(|d| !gone.contains(d)));
                 this.save();
             }
-            if listed.iter().all(|r| r.tab.is_some()) {
+            // The step shows whenever there are recents, open ones too
+            // (choosing one shows its tab); with none, the picker.
+            if listed.is_empty() {
                 this.pick();
             } else {
                 this.recents.set(Some(listed));
