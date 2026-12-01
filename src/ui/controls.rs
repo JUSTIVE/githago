@@ -1322,8 +1322,18 @@ pub fn ref_stack(
     let at_start = untracked(|| fanned.get());
     let p = animated_value(if at_start { 1.0 } else { 0.0 });
     let shown = signal(at_start);
+    // Each change bumps the generation: a fold's timer hides the fan row
+    // only if no fan or fold came after it. The first run, at rest, does
+    // nothing (no timer per row mounted while scrolling).
+    let generation = stored(0_u64);
+    let was = stored(at_start);
     effect(move || {
         let on = fanned.get();
+        if was.replace(on) == on {
+            return;
+        }
+        let mine = generation.with(|g| *g) + 1;
+        generation.replace(mine);
         if reduced {
             p.set(if on { 1.0 } else { 0.0 });
             shown.set(on);
@@ -1333,7 +1343,7 @@ pub fn ref_stack(
         } else {
             p.timing(0.0, motion::FAST, Easing::EaseInOut);
             set_timeout(Duration::from_millis(motion::FAST as u64), move || {
-                if !untracked(|| fanned.get()) {
+                if generation.try_with(|g| *g == mine).unwrap_or(false) {
                     shown.set(false);
                 }
             });
