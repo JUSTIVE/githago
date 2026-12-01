@@ -48,6 +48,10 @@ pub struct Settings {
     pub pull: PullStrategy,
     /// `None` is Off; else 5, 15 or 30.
     pub auto_fetch_minutes: Option<u32>,
+    /// The right pane's width in points (the changes, a commit's details,
+    /// the stash pane, a file's history), set by dragging its leading
+    /// edge: [`side_pane::MIN`] to [`side_pane::MAX`].
+    pub side_pane_width: f32,
 }
 
 impl Default for Settings {
@@ -58,7 +62,37 @@ impl Default for Settings {
             reopen_at_launch: true,
             pull: PullStrategy::FastForward,
             auto_fetch_minutes: None,
+            side_pane_width: side_pane::DEFAULT,
         }
+    }
+}
+
+/// The right pane's width, set by the divider on its leading edge.
+pub mod side_pane {
+    /// Its width at first, and after a double-click on the divider.
+    pub const DEFAULT: f32 = 360.0;
+    /// Never narrower.
+    pub const MIN: f32 = 280.0;
+    /// Never wider, however wide the window.
+    pub const MAX: f32 = 720.0;
+    /// The history keeps at least this much beside it.
+    pub const HISTORY_MIN: f32 = 420.0;
+    /// ← / → on the divider; with ⌥, [`STEP_LARGE`].
+    pub const STEP: f32 = 16.0;
+    pub const STEP_LARGE: f32 = 64.0;
+
+    /// The widest it may be when the history and the pane share `room`
+    /// points (`None`: not measured yet): what leaves the history
+    /// [`HISTORY_MIN`], at most [`MAX`], never under [`MIN`].
+    pub fn max(room: Option<f32>) -> f32 {
+        room.filter(|r| r.is_finite()).map_or(MAX, |r| (r - HISTORY_MIN).min(MAX)).max(MIN)
+    }
+
+    /// `width` held between [`MIN`] and [`max`]`(room)`; a width that is
+    /// not a number is [`DEFAULT`].
+    pub fn clamp(width: f32, room: Option<f32>) -> f32 {
+        let width = if width.is_finite() { width } else { DEFAULT };
+        width.clamp(MIN, max(room))
     }
 }
 
@@ -110,11 +144,13 @@ impl Settings {
         std::fs::rename(&temp, file).map_err(|e| e.to_string())
     }
 
-    /// An interval Settings does not offer is Off.
+    /// An interval Settings does not offer is Off; a pane width out of
+    /// range is held in it.
     fn checked(mut self) -> Self {
         if !AUTO_FETCH_MINUTES.contains(&self.auto_fetch_minutes) {
             self.auto_fetch_minutes = None;
         }
+        self.side_pane_width = side_pane::clamp(self.side_pane_width, None);
         self
     }
 
@@ -170,12 +206,14 @@ mod tests {
             reopen_at_launch: false,
             pull: PullStrategy::Rebase,
             auto_fetch_minutes: Some(15),
+            side_pane_width: 512.0,
         };
         settings.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains(r#""pull": "rebase""#), "{text}");
         assert!(text.contains(r#""accent": "teal""#), "{text}");
         assert!(text.contains(r#""appearance": "dark""#), "{text}");
+        assert!(text.contains(r#""side_pane_width": 512.0"#), "{text}");
         assert_eq!(Settings::load(&file), (settings, None));
         assert!(!file.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
@@ -191,6 +229,11 @@ mod tests {
         assert_eq!(settings.pull, PullStrategy::Merge);
         assert!(settings.reopen_at_launch, "a missing field is its default");
         assert_eq!(settings.auto_fetch_minutes, None, "an interval Settings does not offer is Off");
+        assert_eq!(settings.side_pane_width, side_pane::DEFAULT, "a missing width is the default");
+        for (written, read) in [("100", side_pane::MIN), ("5000", side_pane::MAX), ("-3.5", side_pane::MIN), ("400.5", 400.5)] {
+            std::fs::write(&file, format!(r#"{{"side_pane_width":{written}}}"#)).unwrap();
+            assert_eq!(Settings::load(&file).0.side_pane_width, read, "{written}");
+        }
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
@@ -219,6 +262,20 @@ mod tests {
         assert_eq!(file_for(None, false, false, default.clone()), default);
         let given = Some(PathBuf::from("/tmp/x/settings.json"));
         assert_eq!(file_for(given.clone(), true, true, default), given, "a test's own file wins");
+    }
+
+    #[test]
+    fn the_side_pane_leaves_the_history_its_room() {
+        use side_pane::{DEFAULT, MAX, MIN, clamp, max};
+        assert_eq!(max(None), MAX, "unmeasured, only the cap");
+        assert_eq!(max(Some(1020.0)), 600.0, "the history keeps 420");
+        assert_eq!(max(Some(2000.0)), MAX, "never more than 720");
+        assert_eq!(max(Some(500.0)), MIN, "a narrow window still gives the minimum");
+        assert_eq!(clamp(100.0, Some(1020.0)), MIN);
+        assert_eq!(clamp(900.0, Some(1020.0)), 600.0);
+        assert_eq!(clamp(450.0, Some(1020.0)), 450.0);
+        assert_eq!(clamp(f32::NAN, None), DEFAULT);
+        assert_eq!(clamp(f32::INFINITY, None), DEFAULT);
     }
 
     #[test]

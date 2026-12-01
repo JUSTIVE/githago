@@ -537,7 +537,6 @@ pub fn changes() -> impl IntoElement {
     // Coming back from a commit's details: a cross-fade.
     let arrive = motion().entering(motion::fade());
     view()
-        .w(px(t::CHANGES_W))
         .flex_1()
         .flex_shrink_0()
         .bind_motion(&arrive)

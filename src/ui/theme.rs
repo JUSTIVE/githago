@@ -163,8 +163,6 @@ pub const ROW_H: f32 = 32.0;
 pub const RAIL_W: f32 = 184.0;
 /// The sidebar's width.
 pub const SIDEBAR_W: f32 = 236.0;
-/// The changes panel's width.
-pub const CHANGES_W: f32 = 360.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
 /// The command palette's card: its width (narrower windows take the
