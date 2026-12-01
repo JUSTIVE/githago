@@ -7,10 +7,10 @@ use nsh_core::prelude::*;
 
 use crate::git::{Change, Commit, DiffSource, FileChange};
 use crate::shell::history::format_date;
-use crate::store::{Load, Store, store};
+use crate::store::{FileView, Load, Store, store};
 use crate::ui::controls::{
-    Size, Tone, Variant, avatar, button, check_row, fact_line, file_row_bound, icon_button, skeleton, skeleton_bar, status_glyph,
-    status_tone,
+    FolderRow, Size, Tone, Variant, avatar, button, check_row, fact_line, file_row_at, folder_row_bound, icon_button, skeleton,
+    skeleton_bar, status_glyph, status_tone,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, size, typography::Type};
@@ -85,6 +85,164 @@ pub(super) fn file_list<R: IntoElement>(
         .viewport(ListViewport::Parent)
 }
 
+/// The files of a list as a folder tree ([`crate::tree`]), virtualized
+/// as [`file_list`] is. The folders in `closed` (by path) are closed;
+/// `set_open` opens or closes one. `folder_actions` makes a folder row's
+/// hover actions from the folder it shows now (its path); `row` makes a
+/// file's row from the file it shows now, its depth, and the ref the row
+/// must carry (the tree's keys move the focus with it).
+///
+/// The keyboard, on a row: ↑ / ↓ move, → opens a folder or moves into
+/// it, ← closes it or moves to the folder a row is in.
+pub(super) fn tree_list<R: IntoElement>(
+    files: Memo<Vec<FileChange>>,
+    closed: Memo<std::collections::HashSet<String>>,
+    set_open: impl Fn(&str, bool) + Copy + 'static,
+    folder_actions: impl Fn(Memo<Option<String>>) -> Vec<nsh_base::ButtonElement> + 'static,
+    row: impl Fn(Memo<Option<FileChange>>, Memo<usize>, ElementRef) -> R + 'static,
+) -> impl IntoElement {
+    use crate::tree::{self, TreeRow};
+    let rows = computed(move || {
+        files.with(|f| {
+            let paths: Vec<&str> = f.iter().map(|f| f.path.as_str()).collect();
+            closed.with(|c| tree::rows(&paths, c))
+        })
+    });
+    let keys = computed(move || {
+        files.with(|f| {
+            let paths: Vec<&str> = f.iter().map(|f| f.path.as_str()).collect();
+            rows.with(|r| r.iter().map(|r| r.key(&paths)).collect::<Vec<_>>())
+        })
+    });
+    let refs: crate::shell::KeyRefs<String> = crate::shell::KeyRefs::default();
+    // The row with the keyboard, by key.
+    let cursor = stored(None::<String>);
+    let me = element_ref();
+    let list_ref = element_ref();
+    let focused = signal(false);
+    me.on_focus_in(move || focused.set(true));
+    me.on_focus_out(move || focused.set(false));
+    {
+        let refs = refs.clone();
+        effect(move || {
+            if !focused.get() {
+                return;
+            }
+            let at = move || {
+                let key = cursor.with(|c| c.clone())?;
+                keys.with_untracked(|k| k.iter().position(|k| *k == key))
+            };
+            let focus = {
+                let refs = refs.clone();
+                move |i: usize| {
+                    let Some(key) = keys.with_untracked(|k| k.get(i).cloned()) else { return };
+                    if let Some(row) = refs.get(&key) {
+                        row.focus();
+                    } else {
+                        // Not made yet: scrolled to, then focused.
+                        list_ref.scroll_to_index(i as u32, percentage(0.5), px(0.0), false);
+                        let refs = refs.clone();
+                        set_timeout(std::time::Duration::ZERO, move || {
+                            if let Some(row) = refs.get(&key) {
+                                row.focus();
+                            }
+                        });
+                    }
+                }
+            };
+            let keys_of = KeyOptions { for_focus: true, repeat: true, ..KeyOptions::default() };
+            for (key, by) in [("down", 1_isize), ("up", -1)] {
+                let focus = focus.clone();
+                on_key_with(key, keys_of, move |_| {
+                    let n = keys.with_untracked(Vec::len);
+                    if n == 0 {
+                        return;
+                    }
+                    let next = at().map_or(0, |i| i.saturating_add_signed(by).min(n - 1));
+                    focus(next);
+                });
+            }
+            let into = focus.clone();
+            on_key_with("right", keys_of, move |_| {
+                let Some(i) = at() else { return };
+                rows.with_untracked(|r| match r.get(i) {
+                    Some(TreeRow::Folder { path, open: false, .. }) => set_open(path, true),
+                    Some(TreeRow::Folder { depth, open: true, .. }) if r.get(i + 1).is_some_and(|n| n.depth() > *depth) => into(i + 1),
+                    _ => {}
+                });
+            });
+            on_key_with("left", keys_of, move |_| {
+                let Some(i) = at() else { return };
+                let up = rows.with_untracked(|r| match r.get(i) {
+                    Some(TreeRow::Folder { path, open: true, .. }) => {
+                        set_open(path, false);
+                        None
+                    }
+                    _ => tree::parent(r, i),
+                });
+                if let Some(up) = up {
+                    focus(up);
+                }
+            });
+        });
+    }
+    let folder_actions = std::rc::Rc::new(folder_actions);
+    let row = std::rc::Rc::new(row);
+    let list = virtual_list(
+        move || rows.with(Vec::len),
+        move |at| {
+            let (folder_actions, row) = (folder_actions.clone(), row.clone());
+            let item = computed(move || rows.with(|r| r.get(at.index()).cloned()));
+            let key = move || keys.with(|k| k.get(at.index()).cloned().unwrap_or_default());
+            let folder = computed(move || item.with(|r| matches!(r, Some(TreeRow::Folder { .. }))));
+            let depth = computed(move || item.with(|r| r.as_ref().map_or(0, TreeRow::depth)));
+            let file = computed(move || match item.get() {
+                Some(TreeRow::File { at, .. }) => files.with(|f| f.get(at).cloned()),
+                _ => None,
+            });
+            let path = computed(move || match item.get() {
+                Some(TreeRow::Folder { path, .. }) => Some(path),
+                _ => None,
+            });
+            let shown = move || match item.get() {
+                Some(TreeRow::Folder { name, depth, count, open, .. }) => FolderRow { name: SharedString::from(name), depth, count, open },
+                _ => FolderRow::default(),
+            };
+            let row_ref = element_ref();
+            refs.bound_at(row_ref, key);
+            row_ref.on_focus_in(move || {
+                cursor.replace(Some(untracked(key)));
+            });
+            view()
+                .child(when(
+                    move || folder.get(),
+                    move || {
+                        let actions = folder_actions(path);
+                        folder_row_bound(
+                            shown,
+                            move || {
+                                if let Some(TreeRow::Folder { path, open, .. }) = item.get_untracked() {
+                                    set_open(&path, !open);
+                                }
+                                // A press puts the keyboard on the row, as
+                                // an outline's does: the arrows go on from it.
+                                row_ref.focus();
+                            },
+                            actions,
+                        )
+                        .element_ref(&row_ref)
+                    },
+                ))
+                .child(when(move || !folder.get(), move || row(file, depth, row_ref)))
+        },
+    )
+    .keys(move || keys.get())
+    .estimated_item_size(px(size::LIST_ROW))
+    .viewport(ListViewport::Parent)
+    .element_ref(&list_ref);
+    view().element_ref(&me).child(list)
+}
+
 /// A file's change glyph and tone, of the file a cell shows now.
 pub(super) fn glyph_of(file: Memo<Option<FileChange>>) -> (impl Fn() -> Icon, impl Fn() -> AdaptiveColor) {
     let change = move || file.with(|f| f.as_ref().map_or(Change::Modified, |f| f.change));
@@ -96,13 +254,23 @@ pub(super) fn path_of(file: Memo<Option<FileChange>>) -> impl Fn() -> SharedStri
     move || file.with(|f| f.as_ref().map(|f| SharedString::from(f.path.clone())).unwrap_or_default())
 }
 
-fn commit_file(store: Store, commit: &Commit, file: Memo<Option<FileChange>>, refs: &crate::shell::KeyRefs<String>) -> View {
+/// A commit's file: in the Path look (`depth` `None`), or in its tree.
+fn commit_file(
+    store: Store,
+    commit: &Commit,
+    file: Memo<Option<FileChange>>,
+    depth: Option<Memo<usize>>,
+    row_ref: ElementRef,
+    refs: &crate::shell::KeyRefs<String>,
+) -> View {
     let (id, parent) = (commit.id.clone(), commit.parents.first().cloned());
     let source = computed(move || {
         file.with(|f| f.as_ref().map(|f| DiffSource::Commit { id: id.clone(), parent: parent.clone(), path: Some(f.path.clone()) }))
     });
     let (glyph, tone) = glyph_of(file);
-    let row = file_row_bound(
+    refs.bound_at(row_ref, move || path_of(file)().to_string());
+    let row = file_row_at(
+        move || depth.map(|d| d.get()),
         glyph,
         tone,
         path_of(file),
@@ -114,7 +282,7 @@ fn commit_file(store: Store, commit: &Commit, file: Memo<Option<FileChange>>, re
         },
         Vec::new(),
     )
-    .element_ref(&refs.bound(move || path_of(file)().to_string()))
+    .element_ref(&row_ref)
     // The file's menu: File History, Blame, Open in Editor, Copy Path.
     .on_context_menu(move |e: &ContextMenuEvent| super::file_menu::open(store, &path_of(file)(), e.page_position));
     let me = element_ref();
@@ -264,7 +432,37 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                     .child(
                         view()
                             .pb_2()
-                            .child(file_list(first_files(files, all_files), move |f| commit_file(store, &row_commit, f, &refs)))
+                            .child(dynamic(move || {
+                                let (row_commit, refs) = (row_commit.clone(), refs.clone());
+                                let shown = first_files(files, all_files);
+                                match store.file_view() {
+                                    FileView::Path => untracked(|| {
+                                        file_list(shown, move |f| commit_file(store, &row_commit, f, None, element_ref(), &refs))
+                                    })
+                                    .into_element(),
+                                    // A commit's folders open and close for
+                                    // as long as its details show.
+                                    FileView::Tree => untracked(|| {
+                                        let closed = signal(std::collections::HashSet::<String>::new());
+                                        tree_list(
+                                            shown,
+                                            computed(move || closed.get()),
+                                            move |path, open| {
+                                                closed.update(|c| {
+                                                    if open {
+                                                        c.remove(path);
+                                                    } else {
+                                                        c.insert(path.to_owned());
+                                                    }
+                                                });
+                                            },
+                                            |_| Vec::new(),
+                                            move |f, depth, at| commit_file(store, &row_commit, f, Some(depth), at, &refs),
+                                        )
+                                    })
+                                    .into_element(),
+                                }
+                            }))
                             .child(show_all(files, all_files)),
                     ),
             ),

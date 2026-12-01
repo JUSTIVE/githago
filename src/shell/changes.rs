@@ -7,11 +7,11 @@ use nsh_core::prelude::*;
 use crate::git::{Change, DiffSource, Discard, FileChange};
 use crate::hunks::Take;
 use crate::shell::KeyRefs;
-use crate::shell::details::{file_list, first_files, glyph_of, pane_header, path_of, show_all};
-use crate::store::{FileView, Store, store};
+use crate::shell::details::{file_list, first_files, glyph_of, pane_header, path_of, show_all, tree_list};
+use crate::store::{FileGroup, FileView, Store, store};
 use crate::ui::controls::{
-    Size, Variant, button, checkbox, empty_state, file_row_bound, glide, hint_bound, icon_button, icon_button_bound, section_header,
-    segment, skeleton, skeleton_bar, tracks_editing,
+    Size, Variant, button, checkbox, empty_state, file_row_at, glide, hint_bound, icon_button, icon_button_bound, section_header, segment,
+    skeleton, skeleton_bar, tracks_editing,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
@@ -27,6 +27,15 @@ enum Side {
 }
 
 impl Side {
+    /// Its list's folders, as the store keeps them.
+    fn group(self) -> FileGroup {
+        match self {
+            Side::Conflicted => FileGroup::Conflicted,
+            Side::Unstaged => FileGroup::Unstaged,
+            Side::Staged => FileGroup::Staged,
+        }
+    }
+
     fn act(self, store: Store, paths: Vec<String>) {
         // The user's doing: the row leaves one group and the groups reflow.
         glide(motion::BASE);
@@ -247,7 +256,15 @@ pub fn resolve_menu(store: Store, path: String, at: Point<Points>, resolving: im
 /// A conflicted file's row: the conflict glyph in `destructive`, heard as
 /// "store.rs, conflicted"; [⋯] opens its resolve menu, [✓] marks it
 /// resolved. ⌃↩ or a right-click opens the menu too.
-fn conflict_row(store: Store, file: Memo<Option<FileChange>>, focusing: RowFocusing) -> View {
+/// In a tree while `depth` is `Some` (indented, the name only); the row
+/// carries `row_ref`.
+fn conflict_row(
+    store: Store,
+    file: Memo<Option<FileChange>>,
+    focusing: RowFocusing,
+    depth: Option<Memo<usize>>,
+    row_ref: ElementRef,
+) -> View {
     let path = path_of(file);
     // A resolving action of this row's, gone ahead (its confirm answered):
     // once the row leaves the group, the focus moves on. Opening the menu,
@@ -291,7 +308,8 @@ fn conflict_row(store: Store, file: Memo<Option<FileChange>>, focusing: RowFocus
         )
         .disabled(move || store.busy.get()),
     ];
-    let row = file_row_bound(
+    let row = file_row_at(
+        move || depth.map(|d| d.get()),
         || Icon::Conflict,
         || theme().destructive,
         path,
@@ -304,8 +322,9 @@ fn conflict_row(store: Store, file: Memo<Option<FileChange>>, focusing: RowFocus
         actions,
     )
     .accessibility_label(move || Some(SharedString::from(format!("{}, conflicted", path()))))
-    .element_ref(&focusing.rows.with(|r| r.bound(move || (true, path().to_string()))))
+    .element_ref(&row_ref)
     .on_context_menu(move |e: &ContextMenuEvent| open_menu(Some(e.page_position)));
+    focusing.rows.with(|r| r.bound_at(row_ref, move || (true, path().to_string())));
     view()
         .on_key_down(move |e: &KeyEvent| {
             let m = e.modifiers;
@@ -316,7 +335,16 @@ fn conflict_row(store: Store, file: Memo<Option<FileChange>>, focusing: RowFocus
         .child(row)
 }
 
-fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing: RowFocusing) -> View {
+/// In a tree while `depth` is `Some` (indented, the name only); the row
+/// carries `row_ref`.
+fn change_row(
+    store: Store,
+    side: Side,
+    file: Memo<Option<FileChange>>,
+    focusing: RowFocusing,
+    depth: Option<Memo<usize>>,
+    row_ref: ElementRef,
+) -> View {
     let path = path_of(file);
     let source = computed(move || file.with(|f| f.as_ref().map(|f| DiffSource::of_file(f, side == Side::Staged))));
     let (glyph, tone) = glyph_of(file);
@@ -348,7 +376,8 @@ fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing
         );
     }
     actions.push(action);
-    let row = file_row_bound(
+    let row = file_row_at(
+        move || depth.map(|d| d.get()),
         glyph,
         tone,
         path,
@@ -364,8 +393,10 @@ fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing
     // Editor, Copy Path.
     let me = element_ref();
     let row = row.on_context_menu(move |e: &ContextMenuEvent| super::file_menu::open(store, &path(), e.page_position));
-    let row =
-        if side == Side::Unstaged { row.element_ref(&focusing.rows.with(|r| r.bound(move || (false, path().to_string())))) } else { row };
+    let row = row.element_ref(&row_ref);
+    if side == Side::Unstaged {
+        focusing.rows.with(|r| r.bound_at(row_ref, move || (false, path().to_string())));
+    }
     view()
         .element_ref(&me)
         .on_key_down(move |e: &KeyEvent| {
@@ -375,6 +406,53 @@ fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing
             }
         })
         .child(row)
+}
+
+/// A folder row's actions in the Tree view, on every file under it:
+/// Discard all (unstaged, with the same confirm as a file's) and Stage
+/// all or Unstage all. A conflicted folder has none: each conflict is
+/// resolved on its own.
+fn folder_actions(store: Store, side: Side, files: Memo<Vec<FileChange>>, folder: Memo<Option<String>>) -> Vec<nsh_base::ButtonElement> {
+    let name = move || folder.get().unwrap_or_default();
+    // The files under the folder now, read at the press.
+    let under = move || -> Vec<FileChange> {
+        let Some(folder) = folder.get_untracked() else { return Vec::new() };
+        files.with_untracked(|f| crate::tree::under(f.iter().map(|f| f.path.as_str()), &folder).into_iter().map(|i| f[i].clone()).collect())
+    };
+    let mut actions = Vec::new();
+    if side == Side::Conflicted {
+        return actions;
+    }
+    if side == Side::Unstaged {
+        actions.push(
+            icon_button_bound(
+                Icon::Trash,
+                move || SharedString::from(format!("Discard all changes in {}", name())),
+                move || {
+                    let files: Vec<(String, bool)> = under().into_iter().map(|f| (f.path, f.change == Change::Untracked)).collect();
+                    if !files.is_empty() {
+                        confirm_discard(store, Discard { files, all: false });
+                    }
+                },
+            )
+            .disabled(move || store.busy.get()),
+        );
+    }
+    let (glyph, verb) = if side == Side::Staged { (Icon::Minus, "Unstage all in") } else { (Icon::Plus, "Stage all in") };
+    actions.push(
+        icon_button_bound(
+            glyph,
+            move || SharedString::from(format!("{verb} {}", name())),
+            move || {
+                let paths: Vec<String> = under().into_iter().map(|f| f.path).collect();
+                if !paths.is_empty() {
+                    side.act(store, paths);
+                }
+            },
+        )
+        .disabled(move || store.busy.get()),
+    );
+    actions
 }
 
 /// Two skeleton rows, for a group before the first read.
@@ -414,11 +492,28 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
             view()
                 .style_when(move || !open.get(), Styled::hidden)
                 .child(when(move || !store.loaded.get(), skeleton_rows))
-                .child(file_list(first_files(files, all), move |f| {
-                    if side == Side::Conflicted {
-                        conflict_row(store, f, focusing).into_element()
-                    } else {
-                        change_row(store, side, f, focusing).into_element()
+                .child(dynamic(move || {
+                    let shown = first_files(files, all);
+                    let row = move |f, depth, at| {
+                        if side == Side::Conflicted {
+                            conflict_row(store, f, focusing, depth, at).into_element()
+                        } else {
+                            change_row(store, side, f, focusing, depth, at).into_element()
+                        }
+                    };
+                    match store.file_view() {
+                        FileView::Path => untracked(|| file_list(shown, move |f| row(f, None, element_ref()))).into_element(),
+                        FileView::Tree => untracked(|| {
+                            let group = side.group();
+                            tree_list(
+                                shown,
+                                computed(move || store.closed_in(group)),
+                                move |path, open| store.set_folder_open(group, path, open),
+                                move |folder| folder_actions(store, side, shown, folder),
+                                move |f, depth, at| row(f, Some(depth), at),
+                            )
+                        })
+                        .into_element(),
                     }
                 }))
                 .child(show_all(files, all)),
@@ -576,17 +671,17 @@ pub fn changes() -> impl IntoElement {
                 .child(segment(
                     Icon::List,
                     "Path",
-                    move || store.file_view.get() == FileView::Path,
+                    move || store.file_view() == FileView::Path,
                     move || {
-                        store.file_view.set(FileView::Path);
+                        store.set_file_view(FileView::Path);
                     },
                 ))
                 .child(segment(
                     Icon::Tree,
                     "Tree",
-                    move || store.file_view.get() == FileView::Tree,
+                    move || store.file_view() == FileView::Tree,
                     move || {
-                        store.file_view.set(FileView::Tree);
+                        store.set_file_view(FileView::Tree);
                     },
                 ))
                 .child(

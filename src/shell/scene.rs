@@ -15,6 +15,7 @@
 //! | `first-load` | the first read held for good: the skeletons |
 //! | `history-fanned` | the first commit with two or more refs selected, the list with the keyboard: its ref stack fanned out |
 //! | `wip` | the work in progress selected (shoot a repository with changes) |
+//! | `changes-tree` | `wip` with the changes listed as a folder tree |
 //! | `empty-window` | no repository open |
 //! | `empty-repo` | the history (shoot a fresh `git init`: "No commits yet") |
 //! | `settings` | Settings open, auto-fetch every 15 minutes, signed in to GitHub |
@@ -186,6 +187,12 @@ pub fn apply(store: Store) {
             }
         }
         "wip" => store.select(None),
+        "changes-tree" => {
+            if let Some(prefs) = prefs {
+                prefs.update(|s| s.file_view = crate::settings::FileView::Tree);
+            }
+            store.select(None);
+        }
         "dock-counts" | "dock-running" => {
             store.snapshot.update(|s| {
                 s.head = Some("main".to_owned());

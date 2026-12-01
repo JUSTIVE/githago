@@ -27,11 +27,14 @@ pub use inspect::{Inspect, Lens};
 pub use search::search_hold;
 pub use search::{Search, commits_text};
 
-/// What the changes panel lists.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FileView {
-    Path,
-    Tree,
+pub use crate::settings::FileView;
+
+/// A list of changed files whose folders open and close (Tree view).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum FileGroup {
+    Conflicted,
+    Unstaged,
+    Staged,
 }
 
 /// A field of a [`Prompt`].
@@ -384,7 +387,6 @@ pub struct Store {
     /// whether a large one was asked to show anyway.
     pub patch_extra: Signal<PatchExtra>,
     pub filter: Signal<String>,
-    pub file_view: Signal<FileView>,
     pub summary: Signal<String>,
     pub description: Signal<String>,
     pub amend: Signal<bool>,
@@ -402,7 +404,7 @@ pub struct Store {
     /// ([`Progress`]): one handle, so `Store` stays small to copy.
     /// The history search and the file view (docs/design/finding-things.md)
     /// share it too, and the checks and the PR pane ([`Hubbing`]).
-    handles: Stored<(Focusing, Progress, Search, Inspect, Hubbing)>,
+    handles: Stored<(Focusing, Progress, Search, Inspect, Hubbing, Listing)>,
     /// What Undo and Redo can move HEAD back and forth over.
     pub history: Signal<History>,
     /// The repository loads `refresh` has started and applied, and the
@@ -415,6 +417,18 @@ pub struct Store {
     /// What the store marks for later: the wave, the landing, the
     /// watcher ([`Marks`]).
     marks: Stored<Marks>,
+}
+
+/// How the changed files are listed. Behind one handle.
+#[derive(Clone, Copy)]
+pub struct Listing {
+    /// Path or Tree, as Settings keeps it.
+    view: Memo<FileView>,
+    /// The Tree view's closed folders, by group and path: every folder is
+    /// open until closed. Kept while the window runs, not saved.
+    closed: Signal<std::collections::HashSet<(FileGroup, String)>>,
+    /// Where the choice is saved (none in a store made without settings).
+    prefs: Option<crate::prefs::Prefs>,
 }
 
 /// What hunk and line staging and an operation in progress keep
@@ -563,7 +577,8 @@ impl Store {
             }
             found
         });
-        let settings = use_context::<crate::prefs::Prefs>().map(|p| p.values);
+        let prefs = use_context::<crate::prefs::Prefs>();
+        let settings = prefs.map(|p| p.values);
         let diff_options = computed(move || settings.map_or_else(DiffOptions::default, |s| s.with(|s| s.diff)));
         let this = Self {
             dir: stored(dir),
@@ -585,7 +600,6 @@ impl Store {
             patch: signal(Load::Loading),
             patch_extra: signal(PatchExtra::default()),
             filter: signal(String::new()),
-            file_view: signal(FileView::Path),
             summary: signal(String::new()),
             description: signal(String::new()),
             amend: signal(false),
@@ -624,6 +638,11 @@ impl Store {
                 search,
                 Inspect::new(),
                 Hubbing::new(),
+                Listing {
+                    view: computed(move || settings.map_or(FileView::Path, |s| s.with(|s| s.file_view))),
+                    closed: signal(std::collections::HashSet::new()),
+                    prefs,
+                },
             )),
             history: signal(History::default()),
             loads: stored(Loads::default()),
@@ -1330,6 +1349,39 @@ impl Store {
                 }
             },
         );
+    }
+
+    /// Path or Tree, as Settings keeps it (tracked).
+    pub fn file_view(&self) -> FileView {
+        self.handles.with(|h| h.5).view.get()
+    }
+
+    /// Path or Tree, saved in Settings: every tab's list follows.
+    pub fn set_file_view(&self, view: FileView) {
+        if let Some(prefs) = self.handles.with(|h| h.5).prefs {
+            prefs.update(|s| s.file_view = view);
+        }
+    }
+
+    /// `group`'s closed folders in the Tree view, by path (tracked).
+    pub fn closed_in(&self, group: FileGroup) -> std::collections::HashSet<String> {
+        self.handles.with(|h| h.5).closed.with(|c| c.iter().filter(|(g, _)| *g == group).map(|(_, p)| p.clone()).collect())
+    }
+
+    /// Opens or closes `group`'s folder `path` in the Tree view.
+    pub fn set_folder_open(&self, group: FileGroup, path: &str, open: bool) {
+        let key = (group, path.to_owned());
+        let closed = self.handles.with(|h| h.5).closed;
+        if closed.with_untracked(|c| c.contains(&key) != open) {
+            return;
+        }
+        closed.update(|c| {
+            if open {
+                c.remove(&key);
+            } else {
+                c.insert(key);
+            }
+        });
     }
 
     pub fn stage(&self, paths: Vec<String>) {

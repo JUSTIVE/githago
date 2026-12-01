@@ -634,16 +634,21 @@ fn sentence(title: &str) -> String {
 
 /// A chevron that turns from pointing right (closed) to down (open).
 pub fn chevron(open: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+    chevron_turning(open, motion::FAST)
+}
+
+/// [`chevron`], turning in `duration` (none under reduce motion).
+fn chevron_turning(open: impl Fn() -> bool + Copy + 'static, duration: f32) -> View {
     let angle = animated_value(if untracked(open) { 90.0 } else { 0.0 });
     effect(move || {
         let to = if open() { 90.0 } else { 0.0 };
         if reduce_motion() {
             angle.set(to);
         } else {
-            angle.timing(to, motion::FAST, Easing::EaseInOut);
+            angle.timing(to, duration, Easing::EaseInOut);
         }
     });
-    icon(Icon::ChevronRight, 12.0).bind_transform(nsh_core::TransformKind::Rotate, &angle)
+    view().child(icon(Icon::ChevronRight, 12.0).bind_transform(nsh_core::TransformKind::Rotate, &angle))
 }
 
 /// A collapsible group's header: the title in Eyebrow, its count, then
@@ -804,14 +809,42 @@ pub fn file_row_bound(
     on_open: impl Fn() + 'static,
     actions: Vec<nsh_base::ButtonElement>,
 ) -> nsh_base::ButtonElement {
+    file_row_at(|| None, glyph, tone, path, selected, on_open, actions)
+}
+
+/// How far a tree's row at `depth` is indented: the 12 pt spine and a
+/// [`TREE_STEP`] per level.
+fn tree_inset(depth: usize) -> Points {
+    px(12.0 + TREE_STEP * depth as f32)
+}
+
+/// A level of a folder tree, in points.
+pub const TREE_STEP: f32 = 12.0;
+
+/// [`file_row_bound`] in a folder tree while `depth()` is `Some`: indented
+/// [`TREE_STEP`] per level, only the file's name shown (screen readers
+/// still hear the full path). `None` is the Path look.
+pub fn file_row_at(
+    depth: impl Fn() -> Option<usize> + 'static,
+    glyph: impl Fn() -> Icon + 'static,
+    tone: impl Fn() -> AdaptiveColor + 'static,
+    path: impl Fn() -> SharedString + 'static,
+    selected: impl Fn() -> bool + 'static,
+    on_open: impl Fn() + 'static,
+    actions: Vec<nsh_base::ButtonElement>,
+) -> nsh_base::ButtonElement {
+    let depth = computed(depth);
     let selected = computed(selected);
     let selected = move || selected.get();
     let path = computed(path);
-    // The folder (to its last slash) and the file's name.
+    // The folder (to its last slash) and the file's name; in a tree, the
+    // folder is its row's.
     let split = move |dir: bool| {
+        let tree = depth.with(Option::is_some);
+
         path.with(|p| {
             let at = p.rfind('/').map_or(0, |i| i + 1);
-            SharedString::from(if dir { &p[..at] } else { &p[at..] }.to_owned())
+            SharedString::from(if dir { if tree { "" } else { &p[..at] } } else { &p[at..] }.to_owned())
         })
     };
     base_button()
@@ -824,7 +857,7 @@ pub fn file_row_bound(
         .items_center()
         .gap_2()
         .h(px(size::LIST_ROW))
-        .pl_3()
+        .pl(move || tree_inset(depth.get().unwrap_or(0)))
         .pr(px(6.0))
         .transition_colors()
         .duration(motion::INSTANT)
@@ -856,6 +889,81 @@ pub fn file_row_bound(
                 .group_focus_within(|s| s.opacity(1.0))
                 .focus_visible(|s| s.opacity(1.0))
                 .style_when(selected, |s| s.opacity(1.0))
+        }))
+}
+
+/// What a folder row of a tree shows now: its name (`src/shell` for a
+/// chain of single folders), depth, changed files under it, and whether
+/// it is open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderRow {
+    pub name: SharedString,
+    pub depth: usize,
+    pub count: usize,
+    pub open: bool,
+}
+
+/// A folder of a file tree: indented [`TREE_STEP`] per level, a
+/// disclosure chevron that turns (INSTANT, none under reduce motion), the
+/// folder glyph, its name and the count of changed files under it, and
+/// `actions` revealed as a file row's are. A press opens or closes it;
+/// screen readers hear "src/shell, 4 changed files, expanded".
+///
+/// Made for a `virtual_list` cell: it follows `folder`.
+pub fn folder_row_bound(
+    folder: impl Fn() -> FolderRow + 'static,
+    on_toggle: impl Fn() + 'static,
+    actions: Vec<nsh_base::ButtonElement>,
+) -> View {
+    let folder = computed(folder);
+    let open = move || folder.with(|f| f.open);
+    let label = move || {
+        folder.with(|f| {
+            let files = if f.count == 1 { "1 changed file".to_owned() } else { format!("{} changed files", f.count) };
+            SharedString::from(format!("{}, {files}, {}", f.name, if f.open { "expanded" } else { "collapsed" }))
+        })
+    };
+    view()
+        .on_press(move || {
+            glide(motion::BASE);
+            on_toggle();
+        })
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .accessibility_state(move || AccessibilityState { expanded: Some(open()), ..AccessibilityState::default() })
+        .group()
+        .relative()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(size::LIST_ROW))
+        .pl(move || tree_inset(folder.with(|f| f.depth)))
+        .pr(px(6.0))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(move || theme().muted))
+        .active(|s| s.bg(move || theme().secondary))
+        .focus_visible(focus_ring_inset)
+        .child(chevron_turning(open, motion::INSTANT).text_color(move || theme().muted_foreground).accessibility_elements_hidden(true))
+        .child(icon(Icon::Folder, size::GLYPH_SM).text_color(move || theme().muted_foreground).accessibility_elements_hidden(true))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_baseline()
+                .gap(px(6.0))
+                .accessibility_elements_hidden(true)
+                .child(Type::Body.apply(text(move || folder.with(|f| f.name.clone()))).flex_shrink(1.0).min_w(px(0.0)).truncate())
+                .child(Type::Meta.apply(text(move || folder.with(|f| f.count.to_string()))).tabular_nums().flex_shrink_0()),
+        )
+        .children(actions.into_iter().map(move |a| {
+            a.opacity(0.0)
+                .transition_opacity()
+                .duration(motion::INSTANT)
+                .group_hover(|s| s.opacity(1.0))
+                .group_focus_within(|s| s.opacity(1.0))
+                .focus_visible(|s| s.opacity(1.0))
         }))
 }
 
