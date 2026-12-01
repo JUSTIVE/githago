@@ -3,6 +3,7 @@
 pub mod actions;
 mod commands;
 pub mod diff_options;
+mod entrance;
 mod find;
 pub mod git;
 pub mod github;
@@ -15,6 +16,9 @@ mod prefs;
 mod settings;
 mod shell;
 mod store;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use entrance::probe as entrance_probe;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use find::fault;
