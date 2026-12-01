@@ -1,5 +1,5 @@
 //! The app's styled controls, flat and quiet: fills instead of borders,
-//! no shadows, one accent. Features compose these; they never style
+//! no shadows (the floating dock's one elevation aside), one accent. Features compose these; they never style
 //! `nsh_base` controls themselves.
 
 use std::time::Duration;
@@ -138,6 +138,35 @@ pub fn icon_button_sized(
 /// shortcut), no caption.
 pub fn tool_button(glyph: Icon, label: &'static str, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
     icon_button_sized(glyph, label, IconSize::Md, on_press)
+}
+
+/// A floating bar of actions (the repository's dock): a pill on the
+/// `popover` surface with a 1 pt hairline and the one soft elevation,
+/// `dock::PAD` round its MD icon buttons; screen readers hear a toolbar
+/// named `label`. Its items are groups of [`tool_button`]s with a
+/// [`dock_separator`] between them.
+pub fn dock_bar(label: &'static str, items: impl IntoIterator<Item = View>) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(t::dock::H))
+        .px(px(t::dock::PAD))
+        .rounded(px(t::dock::H / 2.0))
+        .bg(move || theme().popover)
+        .border_1()
+        .border_color(move || theme().border)
+        .shadow_md()
+        .shadow_color(t::elevation())
+        .role(AccessibilityRole::Toolbar)
+        .label(label)
+        .children(items)
+}
+
+/// The thin rule between two groups of a [`dock_bar`]: 1 pt by 16, 4 pt
+/// clear of each group (8 with the bar's gap), unseen by screen readers.
+pub fn dock_separator() -> View {
+    view().w(px(1.0)).h(px(16.0)).mx_1().flex_shrink_0().bg(move || theme().border).accessibility_elements_hidden(true)
 }
 
 /// `control` with a tooltip saying `tip` (its label, a shortcut).

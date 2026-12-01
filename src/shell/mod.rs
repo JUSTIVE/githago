@@ -6,6 +6,7 @@ mod changes;
 mod commit_menu;
 mod details;
 mod diff;
+mod dock;
 mod file_menu;
 mod file_view;
 mod github;
@@ -426,7 +427,8 @@ fn in_progress_banner(store: Store, refocus: Stored<bool>) -> impl IntoElement {
     banner(Icon::Conflict, title, detail, vec![abort, skip, go]).element_ref(&me).bind_motion(&arrive)
 }
 
-/// One repository: its toolbar, then the sidebar, history and changes.
+/// One repository: its toolbar, then the sidebar, history and changes,
+/// and the dock of its actions floating over them.
 fn repository() -> impl IntoElement {
     let store = store();
     #[cfg(debug_assertions)]
@@ -493,10 +495,16 @@ fn repository() -> impl IntoElement {
         }
     });
     let room = signal(None::<f32>);
+    // The side pane's width as laid out, and where the dock goes: over
+    // the area right of the rail, clear of the pane's divider when it can
+    // be (the panes it covers read it to leave room at their ends).
+    let pane_w = signal(crate::settings::side_pane::DEFAULT);
+    let placement = dock::Placement::new(move || room.get().map(|r| r + crate::ui::theme::SIDEBAR_W), move || pane_w.get());
+    provide_context(placement);
     view()
         .relative()
         .flex_1()
-        .child(toolbar::toolbar(refresh))
+        .child(toolbar::toolbar())
         .child(when(move || in_progress.get(), move || in_progress_banner(store, banner_refocus)))
         .child(when(move || has_error.get(), move || error_bar(refresh)))
         .child(
@@ -525,7 +533,7 @@ fn repository() -> impl IntoElement {
                 )
                 .child(when(move || store.diff.with(Option::is_some) && !file_open(), move || diff::diff_pane(diff_moves)))
                 .child(when(file_open, move || file_view::file_pane(diff_moves)))
-                .child(side_pane(room, move || {
+                .child(side_pane(room, pane_w, move || {
                     // The file's history, a pull request, the stash
                     // pane, a commit's details, or the changes.
                     let pane = if file_open() {
@@ -548,6 +556,9 @@ fn repository() -> impl IntoElement {
                     })
                 })),
         )
+        // The actions float over the panes, after them for Tab, under the
+        // dialog and the palette; not over Settings.
+        .child(when(move || !prefs.shown.get(), move || dock::dock(refresh, placement)))
         .child(prompt::prompt_layer(store, prompt_moves, move || !prefs.shown.get()))
 }
 
@@ -556,8 +567,8 @@ fn repository() -> impl IntoElement {
 /// and is saved once, as it ends; ← / → and a double-click save at once.
 /// The width shown is held so the history keeps its room (`room`: the
 /// width the history and the pane share, once laid out), whatever was
-/// saved.
-fn side_pane(room: Signal<Option<f32>>, pane: impl Fn() -> AnyElement + 'static) -> View {
+/// saved. `shown` follows the width it is laid out at.
+fn side_pane(room: Signal<Option<f32>>, shown: Signal<f32>, pane: impl Fn() -> AnyElement + 'static) -> View {
     use crate::settings::side_pane::{self as sp, clamp};
     use std::rc::Rc;
     let prefs = prefs();
@@ -602,6 +613,12 @@ fn side_pane(room: Signal<Option<f32>>, pane: impl Fn() -> AnyElement + 'static)
         .flex_shrink_0()
         .w(move || px(width()))
         .test_id("side-pane")
+        .on_layout(move |b: &Bounds<Points>| {
+            let w = b.size.width.0;
+            if (shown.get_untracked() - w).abs() >= 0.5 {
+                shown.set(w);
+            }
+        })
         .child(dynamic(pane))
         .child(pane_divider("Resize the side pane", divider))
 }

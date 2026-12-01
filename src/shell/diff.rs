@@ -950,6 +950,9 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                 .relative()
                 .flex_1()
                 .min_h(px(0.0))
+                // The diff ends above the floating dock, so its last
+                // lines can be read.
+                .pb(px(crate::ui::theme::dock::CLEARANCE))
                 .child(
                     diff_view()
                         .patch(patch)

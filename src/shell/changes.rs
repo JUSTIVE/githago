@@ -630,7 +630,8 @@ pub fn changes() -> impl IntoElement {
                 .child(
                     scroll().flex_1().child(
                         view()
-                            .pb_2()
+                            // Room for the dock when it covers the pane.
+                            .pb(super::dock::pane_clearance(8.0))
                             .child(view().style_when(move || !had_conflicts.get(), Styled::hidden).child(file_group(
                                 store,
                                 Side::Conflicted,

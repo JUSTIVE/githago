@@ -137,6 +137,8 @@ fn history_body(store: Store) -> impl IntoElement {
         .relative()
         .flex_1()
         .min_h(px(0.0))
+        // The diff ends above the floating dock.
+        .pb(px(crate::ui::theme::dock::CLEARANCE))
         .bind_motion(&arrive)
         .child(
             diff_view()

@@ -190,6 +190,8 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
     // push the files out of reach.
     scroll().flex_1().bind_motion(&arrive).child(
         view()
+            // Room for the dock when it covers the pane.
+            .pb(super::dock::pane_clearance(0.0))
             .child(when(move || matches!(store.detail.get(), Load::Loading), loading))
             .child(when(
                 move || failed().is_some(),
