@@ -45,7 +45,8 @@ struct ListView {
 /// (docs/design/history-rows.md).
 type Fit = Memo<RowFit>;
 
-/// The rows the entrance covers before the history is measured.
+/// The rows the entrance covers when neither the history nor the window
+/// has a height yet.
 const ENTRANCE_ROWS: usize = 32;
 /// Past a canvas's edges, for the entrance's clip.
 const FAR: f32 = 4096.0;
@@ -92,35 +93,55 @@ impl Entrance {
             }
             let lead = usize::from(store.wip_shows());
             let listed = store.with_listed(<[crate::git::Commit]>::len);
-            (entrance::rows_in_view(self.height.get(), t::ROW_H, ENTRANCE_ROWS, listed, lead), lead)
+            // Before the history is measured, the window's height: no
+            // row in view is left out.
+            let height = entrance::counted_height(self.height.get(), window().height.0);
+            (entrance::rows_in_view(height, t::ROW_H, ENTRANCE_ROWS, listed, lead), lead)
         });
         self.rows.replace(Some(r));
         r
     }
 
     /// The parts of the row at `slot` (the work in progress is slot 0
-    /// when it leads), while the entrance covers it.
-    fn parts(self, store: Store, slot: usize) -> Option<Parts> {
+    /// when it leads), while the entrance covers it. With `dropped`, they
+    /// read the entrance's progress until it is set to 1 (the row's cell
+    /// came to show another row), then show the row whole.
+    fn parts(self, store: Store, slot: usize, dropped: Option<AnimatedValue>) -> Option<Parts> {
         let (rows, _) = self.begin(store);
         if slot >= rows || !store.wave() {
             return None;
         }
         let s = entrance::steps(slot, rows);
+        // t, or 1 once dropped: t · (1 − d) + d.
+        let progress = match dropped {
+            Some(d) => self.t.node().mul(&d.interpolate(&[0.0, 1.0], &[1.0, 0.0])).add(&d),
+            None => *self.t.node(),
+        };
         let out = Interpolation { easing: Easing::EaseOut, ..Interpolation::default() };
         let ramp =
-            |[a, b]: [f32; 2], from: f32| self.t.interpolate_with(&[a, b], nsh_core::animation::Output::Numbers(vec![from, 1.0]), out);
+            |[a, b]: [f32; 2], from: f32| progress.interpolate_with(&[a, b], nsh_core::animation::Output::Numbers(vec![from, 1.0]), out);
         Some(Parts {
-            line: self.t.interpolate(&s.line, &[0.0, t::ROW_H]),
+            line: progress.interpolate(&s.line, &[0.0, t::ROW_H]),
             scale: ramp(s.node, entrance::NODE_FROM),
             alpha: ramp(s.node, 0.0),
             text: ramp(s.text, 0.0),
         })
     }
 
-    /// A commit row's parts, by its index.
-    fn row(self, store: Store, index: usize) -> Option<Parts> {
+    /// A commit row's parts, by the index its cell shows first: once the
+    /// cell shows another (the list recycled it, or rows came in above),
+    /// it has none, its row drawn whole.
+    fn row(self, store: Store, at: Position) -> Option<Parts> {
         let (_, lead) = self.begin(store);
-        self.parts(store, index + lead)
+        let first = untracked(|| at.index());
+        let dropped = animated_value(0.0);
+        let parts = self.parts(store, first + lead, Some(dropped))?;
+        effect(move || {
+            if entrance::drops(first, at.index()) {
+                dropped.set(1.0);
+            }
+        });
+        Some(parts)
     }
 }
 
@@ -345,7 +366,7 @@ fn paint_wip(lanes: usize, head: Option<(usize, usize)>, enter: Option<&Parts>) 
 /// The first row: the work in progress, with how many files changed how.
 fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
     // The entrance's first row when it shows as the first read lands.
-    let enter = entrance.parts(store, 0).filter(|_| entrance.begin(store).1 == 1);
+    let enter = entrance.parts(store, 0, None).filter(|_| entrance.begin(store).1 == 1);
     let counts = computed(move || {
         store.snapshot.with(|s| {
             let mut c = (0usize, 0usize, 0usize);
@@ -498,7 +519,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
     // made later, or below the fold, has no part in it); a commit the
     // user just made drops out of the work in progress. Nothing else
     // moves.
-    let enter = entrance.row(store, untracked(|| at.index()));
+    let enter = entrance.row(store, at);
     let arrive = motion();
     effect(move || {
         let Some(id) = info.with(|i| i.as_ref().map(|i| i.id.clone())) else { return };

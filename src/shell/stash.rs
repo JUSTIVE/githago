@@ -216,7 +216,9 @@ fn body(store: Store, id: String) -> impl IntoElement {
                     .child(
                         view()
                             .pb_2()
-                            .child(file_list(first_files(files, all_files), move |f| stash_file(store, row_id.clone(), f)))
+                            .child(file_list(first_files(files, all_files), move |f, at| {
+                                stash_file(store, row_id.clone(), f).element_ref(&at)
+                            }))
                             .child(show_all(files, all_files)),
                     ),
             ),

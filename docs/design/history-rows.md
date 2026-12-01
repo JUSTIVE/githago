@@ -228,8 +228,13 @@ rows and below anything opened later (dialogs, the palette, popovers).
 The column starts at the refs column's leading edge; each card is as wide
 as its name needs, at most `fit.refs + fit.graph` less the plate's padding
 (a longer name truncates), so it never reaches the summary. The top card
-stays on the row's middle; the others take slots 2 pt apart
-(`controls::fan_slots`): alternately below and above it (the first
+stays on the row's middle; the others take slots 2 pt apart, the first
+slot on either side moved out (`controls::fan_clear`) so the cards past
+the row sit on their own plate starting 1 pt outside the row's edge: the
+selected row's inset focus ring (2 pt inside its edges) stays whole, never
+crossed by a plate or a card (`controls::fan_plates`: one plate above
+the row, one round the top card, one below). The slots go
+(`controls::fan_slots`) alternately below and above it (the first
 below), all below when the row is too near the list's top for the ones
 above, all above near its bottom, and in a list too short for either as
 many below as fit and the rest above, so the column stays inside the

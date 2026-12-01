@@ -74,32 +74,149 @@ pub(super) fn show_all(files: Memo<Vec<FileChange>>, all: Signal<bool>) -> impl 
 
 /// The files of a list, virtualized in the pane's scroll: only the rows
 /// near its viewport are made, however many there are. `row` makes a
-/// cell's row from the file it shows now (a memo of the row's file).
+/// cell's row from the file it shows now (a memo of the row's file) and
+/// the ref the row must carry (the list's keys move the focus with it).
+///
+/// The keyboard, on a row: ↑ / ↓ move, stopping at the list's first and
+/// last row ([`step_keys`]).
 pub(super) fn file_list<R: IntoElement>(
     files: Memo<Vec<FileChange>>,
-    row: impl Fn(Memo<Option<FileChange>>) -> R + 'static,
+    row: impl Fn(Memo<Option<FileChange>>, ElementRef) -> R + 'static,
 ) -> impl IntoElement {
-    virtual_list(move || files.with(Vec::len), move |at| row(computed(move || files.with(|f| f.get(at.index()).cloned()))))
-        .keys(move || files.with(|f| f.iter().map(|f| f.path.clone()).collect::<Vec<_>>()))
-        .estimated_item_size(px(size::LIST_ROW))
-        .viewport(ListViewport::Parent)
+    let keys = computed(move || files.with(|f| f.iter().map(|f| f.path.clone()).collect::<Vec<_>>()));
+    let refs: crate::shell::KeyRefs<String> = crate::shell::KeyRefs::default();
+    // The row with the keyboard, by key.
+    let cursor = stored(None::<String>);
+    let (me, list_ref) = (element_ref(), element_ref());
+    let focused = signal(false);
+    me.on_focus_in(move || focused.set(true));
+    me.on_focus_out(move || focused.set(false));
+    let focus = focus_row(keys, refs.clone(), list_ref);
+    effect(move || {
+        if focused.get() {
+            step_keys(keys, move || at_key(keys, cursor), focus.clone());
+        }
+    });
+    let list = virtual_list(
+        move || files.with(Vec::len),
+        move |at| {
+            let file = computed(move || files.with(|f| f.get(at.index()).cloned()));
+            let key = move || keys.with(|k| k.get(at.index()).cloned().unwrap_or_default());
+            let row_ref = element_ref();
+            refs.bound_at(row_ref, key);
+            row_ref.on_focus_in(move || {
+                cursor.replace(Some(untracked(key)));
+            });
+            row(file, row_ref)
+        },
+    )
+    .keys(move || keys.get())
+    .estimated_item_size(px(size::LIST_ROW))
+    .viewport(ListViewport::Parent)
+    .element_ref(&list_ref);
+    view().element_ref(&me).child(list)
+}
+
+/// The index of the row whose key `cursor` holds.
+fn at_key(keys: Memo<Vec<String>>, cursor: Stored<Option<String>>) -> Option<usize> {
+    let key = cursor.with(|c| c.clone())?;
+    keys.with_untracked(|k| k.iter().position(|k| *k == key))
+}
+
+/// Gives row `i` of a list (by its key in `keys`) the keyboard: at once
+/// when its row is made, else once the list has scrolled it into view.
+fn focus_row(keys: Memo<Vec<String>>, refs: crate::shell::KeyRefs<String>, list_ref: ElementRef) -> impl Fn(usize) + Clone + 'static {
+    move |i: usize| {
+        let Some(key) = keys.with_untracked(|k| k.get(i).cloned()) else { return };
+        if let Some(row) = refs.get(&key) {
+            row.focus();
+        } else {
+            // Not made yet: scrolled to, then focused.
+            list_ref.scroll_to_index(i as u32, percentage(0.5), px(0.0), false);
+            let refs = refs.clone();
+            set_timeout(std::time::Duration::ZERO, move || {
+                if let Some(row) = refs.get(&key) {
+                    row.focus();
+                }
+            });
+        }
+    }
+}
+
+/// The keys of a file list while a row of it has the keyboard (call in
+/// an effect that runs while it has): ↓ / ↑ move to the next or previous
+/// row and stop at the list's last or first, in the Path look and in the
+/// tree alike (docs/design/file-lists.md). `at` is the row with the
+/// keyboard, by index.
+fn step_keys(keys: Memo<Vec<String>>, at: impl Fn() -> Option<usize> + Copy + 'static, focus: impl Fn(usize) + Clone + 'static) {
+    let keys_of = KeyOptions { for_focus: true, repeat: true, ..KeyOptions::default() };
+    for (key, by) in [("down", 1_isize), ("up", -1)] {
+        let focus = focus.clone();
+        on_key_with(key, keys_of, move |_| {
+            let n = keys.with_untracked(Vec::len);
+            if n == 0 {
+                return;
+            }
+            focus(step(at(), by, n));
+        });
+    }
+}
+
+/// Where ↓ (`by` 1) or ↑ (−1) goes from row `at` of `n`: the next or
+/// previous row, held at the first and last; the first from none.
+fn step(at: Option<usize>, by: isize, n: usize) -> usize {
+    at.map_or(0, |i| i.saturating_add_signed(by).min(n.saturating_sub(1)))
+}
+
+/// A folder row's action, about to take its files out of the list (Stage
+/// all, Unstage all, a confirmed Discard all): [`Leaving::go`] notes the
+/// row, and once its key has left the list the keyboard goes to the row
+/// now at its place (the next), else the last row (the one before it),
+/// else the group's header.
+#[derive(Clone, Copy)]
+pub(super) struct Leaving {
+    pending: Stored<Option<(String, usize)>>,
+    key: Memo<String>,
+    keys: Memo<Vec<String>>,
+}
+
+impl Leaving {
+    /// The action goes ahead now.
+    pub(super) fn go(self) {
+        let key = self.key.get_untracked();
+        if let Some(at) = self.keys.with_untracked(|k| k.iter().position(|k| *k == key)) {
+            self.pending.replace(Some((key, at)));
+        }
+    }
+}
+
+/// Where the keyboard goes once the row at `at` has left a list of `n`
+/// rows: the row now at its place, else the last, else (`None`) the
+/// group's header.
+fn after_leaving(at: usize, n: usize) -> Option<usize> {
+    (n > 0).then(|| at.min(n - 1))
 }
 
 /// The files of a list as a folder tree ([`crate::tree`]), virtualized
 /// as [`file_list`] is. The folders in `closed` (by path) are closed;
 /// `set_open` opens or closes one. `folder_actions` makes a folder row's
-/// hover actions from the folder it shows now (its path); `row` makes a
-/// file's row from the file it shows now, its depth, and the ref the row
-/// must carry (the tree's keys move the focus with it).
+/// hover actions from the folder it shows now (its path) and the row's
+/// [`Leaving`], which an action that takes the folder's files out of the
+/// list calls; the keyboard then goes on to the next row, else the one
+/// before, else `header`. `row` makes a file's row from the file it shows
+/// now, its depth, and the ref the row must carry (the tree's keys move
+/// the focus with it).
 ///
-/// The keyboard, on a row: ↑ / ↓ move, → opens a folder or moves into
-/// it, ← closes it or moves to the folder a row is in.
+/// The keyboard, on a row: ↑ / ↓ move, stopping at the list's first and
+/// last row as the Path look's do ([`step_keys`]); → opens a folder or
+/// moves into it, ← closes it or moves to the folder a row is in.
 pub(super) fn tree_list<R: IntoElement>(
     files: Memo<Vec<FileChange>>,
     closed: Memo<std::collections::HashSet<String>>,
     set_open: impl Fn(&str, bool) + Copy + 'static,
-    folder_actions: impl Fn(Memo<Option<String>>) -> Vec<nsh_base::ButtonElement> + 'static,
+    folder_actions: impl Fn(Memo<Option<String>>, Leaving) -> Vec<nsh_base::ButtonElement> + 'static,
     row: impl Fn(Memo<Option<FileChange>>, Memo<usize>, ElementRef) -> R + 'static,
+    header: Option<ElementRef>,
 ) -> impl IntoElement {
     use crate::tree::{self, TreeRow};
     let rows = computed(move || {
@@ -122,46 +239,16 @@ pub(super) fn tree_list<R: IntoElement>(
     let focused = signal(false);
     me.on_focus_in(move || focused.set(true));
     me.on_focus_out(move || focused.set(false));
+    let focus = focus_row(keys, refs.clone(), list_ref);
     {
-        let refs = refs.clone();
+        let focus = focus.clone();
         effect(move || {
             if !focused.get() {
                 return;
             }
-            let at = move || {
-                let key = cursor.with(|c| c.clone())?;
-                keys.with_untracked(|k| k.iter().position(|k| *k == key))
-            };
-            let focus = {
-                let refs = refs.clone();
-                move |i: usize| {
-                    let Some(key) = keys.with_untracked(|k| k.get(i).cloned()) else { return };
-                    if let Some(row) = refs.get(&key) {
-                        row.focus();
-                    } else {
-                        // Not made yet: scrolled to, then focused.
-                        list_ref.scroll_to_index(i as u32, percentage(0.5), px(0.0), false);
-                        let refs = refs.clone();
-                        set_timeout(std::time::Duration::ZERO, move || {
-                            if let Some(row) = refs.get(&key) {
-                                row.focus();
-                            }
-                        });
-                    }
-                }
-            };
+            let at = move || at_key(keys, cursor);
+            step_keys(keys, at, focus.clone());
             let keys_of = KeyOptions { for_focus: true, repeat: true, ..KeyOptions::default() };
-            for (key, by) in [("down", 1_isize), ("up", -1)] {
-                let focus = focus.clone();
-                on_key_with(key, keys_of, move |_| {
-                    let n = keys.with_untracked(Vec::len);
-                    if n == 0 {
-                        return;
-                    }
-                    let next = at().map_or(0, |i| i.saturating_add_signed(by).min(n - 1));
-                    focus(next);
-                });
-            }
             let into = focus.clone();
             on_key_with("right", keys_of, move |_| {
                 let Some(i) = at() else { return };
@@ -171,6 +258,7 @@ pub(super) fn tree_list<R: IntoElement>(
                     _ => {}
                 });
             });
+            let focus = focus.clone();
             on_key_with("left", keys_of, move |_| {
                 let Some(i) = at() else { return };
                 let up = rows.with_untracked(|r| match r.get(i) {
@@ -186,6 +274,26 @@ pub(super) fn tree_list<R: IntoElement>(
             });
         });
     }
+    // A folder's action under way: once its row has left, the keyboard
+    // goes on.
+    let pending = stored(None::<(String, usize)>);
+    effect(move || {
+        let n = keys.with(Vec::len);
+        let Some((gone, at)) = pending.with(|p| p.clone()) else { return };
+        if keys.with_untracked(|k| k.contains(&gone)) {
+            return;
+        }
+        pending.replace(None);
+        let focus = focus.clone();
+        set_timeout(std::time::Duration::ZERO, move || match after_leaving(at, n) {
+            Some(i) => focus(i),
+            None => {
+                if let Some(header) = header {
+                    header.focus();
+                }
+            }
+        });
+    });
     let folder_actions = std::rc::Rc::new(folder_actions);
     let row = std::rc::Rc::new(row);
     let list = virtual_list(
@@ -213,11 +321,12 @@ pub(super) fn tree_list<R: IntoElement>(
             row_ref.on_focus_in(move || {
                 cursor.replace(Some(untracked(key)));
             });
+            let leaving = Leaving { pending, key: computed(key), keys };
             view()
                 .child(when(
                     move || folder.get(),
                     move || {
-                        let actions = folder_actions(path);
+                        let actions = folder_actions(path, leaving);
                         folder_row_bound(
                             shown,
                             move || {
@@ -436,10 +545,10 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                                 let (row_commit, refs) = (row_commit.clone(), refs.clone());
                                 let shown = first_files(files, all_files);
                                 match store.file_view() {
-                                    FileView::Path => untracked(|| {
-                                        file_list(shown, move |f| commit_file(store, &row_commit, f, None, element_ref(), &refs))
-                                    })
-                                    .into_element(),
+                                    FileView::Path => {
+                                        untracked(|| file_list(shown, move |f, at| commit_file(store, &row_commit, f, None, at, &refs)))
+                                            .into_element()
+                                    }
                                     // A commit's folders open and close for
                                     // as long as its details show.
                                     FileView::Tree => untracked(|| {
@@ -456,8 +565,9 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                                                     }
                                                 });
                                             },
-                                            |_| Vec::new(),
+                                            |_, _| Vec::new(),
                                             move |f, depth, at| commit_file(store, &row_commit, f, Some(depth), at, &refs),
+                                            None,
                                         )
                                     })
                                     .into_element(),
@@ -554,4 +664,25 @@ pub fn details() -> impl IntoElement {
             Some(c) => untracked(|| body(store, c)).into_element(),
             None => view().into_element(),
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{after_leaving, step};
+
+    #[test]
+    fn the_arrows_stop_at_a_lists_ends() {
+        assert_eq!(step(None, 1, 4), 0, "from none, the first");
+        assert_eq!(step(Some(1), 1, 4), 2);
+        assert_eq!(step(Some(3), 1, 4), 3, "held at the last");
+        assert_eq!(step(Some(0), -1, 4), 0, "held at the first");
+        assert_eq!(step(Some(2), -1, 4), 1);
+    }
+
+    #[test]
+    fn a_left_row_hands_the_keyboard_on() {
+        assert_eq!(after_leaving(1, 4), Some(1), "the row now at its place");
+        assert_eq!(after_leaving(4, 4), Some(3), "else the last");
+        assert_eq!(after_leaving(0, 0), None, "else the header");
+    }
 }

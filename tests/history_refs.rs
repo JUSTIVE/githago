@@ -95,6 +95,13 @@ fn refs_sit_in_a_column_left_of_the_summary() -> Result<(), String> {
     let mut ys: Vec<f32> = column.iter().map(|f| f.origin.y.0).collect();
     ys.sort_by(f32::total_cmp);
     assert!(ys.windows(2).all(|w| w[1] - w[0] >= 10.0), "the cards are stacked vertically: {ys:?}");
+    // The cards past the row start below its edge, where its focus ring
+    // runs, not across it.
+    let row = stack_of(&app, "Top")?;
+    let bottom = row.origin.y.0 + row.size.height.0;
+    for f in &column[1..] {
+        assert!(f.origin.y.0 > bottom + 3.0, "a card at {f:?} crosses the row's edge at {bottom}");
+    }
     let summary = at(&app, "Top", "Top")?;
     assert_eq!(summary.origin.x.0, top.origin.x.0, "the fan does not move the summary");
     for f in &column {
@@ -115,6 +122,29 @@ fn refs_sit_in_a_column_left_of_the_summary() -> Result<(), String> {
     Ok(())
 }
 
+/// The frame of the summary `row`.
+fn summary_of(app: &Headless, row: &str) -> Result<nsh_engine::Bounds<Points>, String> {
+    app.screen()
+        .layout_nodes()
+        .iter()
+        .find(|n| !n.hidden && n.text.as_ref().is_some_and(|t| t.text.text == row))
+        .map(|n| n.bounds)
+        .ok_or_else(|| format!("no summary {row:?}"))
+}
+
+/// The frame of the ref stack on the row of the summary `row`: the row's
+/// height.
+fn stack_of(app: &Headless, row: &str) -> Result<nsh_engine::Bounds<Points>, String> {
+    let summary = summary_of(app, row)?;
+    let mid = |b: &nsh_engine::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
+    app.screen()
+        .layout_nodes()
+        .iter()
+        .find(|n| n.test_id.as_deref().is_some_and(|id| id.starts_with("refs-")) && (mid(&n.bounds) - mid(&summary)).abs() < 8.0)
+        .map(|n| n.bounds)
+        .ok_or_else(|| format!("no stack on {row:?}"))
+}
+
 /// The frames of the texts `names` in the refs and graph area of the
 /// row of the summary `row`: right of the stack's leading edge (the
 /// sidebar names the refs too), left of the summary. Each name's
@@ -122,17 +152,8 @@ fn refs_sit_in_a_column_left_of_the_summary() -> Result<(), String> {
 /// Their x is the same within 1 pt.
 fn fanned_column(app: &Headless, row: &str, names: &[&str]) -> Result<Vec<nsh_engine::Bounds<Points>>, String> {
     let nodes = app.screen().layout_nodes();
-    let summary = nodes
-        .iter()
-        .find(|n| !n.hidden && n.text.as_ref().is_some_and(|t| t.text.text == row))
-        .map(|n| n.bounds)
-        .ok_or_else(|| format!("no summary {row:?}"))?;
-    let mid = |b: &nsh_engine::Bounds<Points>| b.origin.y.0 + b.size.height.0 / 2.0;
-    let stack = nodes
-        .iter()
-        .find(|n| n.test_id.as_deref().is_some_and(|id| id.starts_with("refs-")) && (mid(&n.bounds) - mid(&summary)).abs() < 8.0)
-        .map(|n| n.bounds)
-        .ok_or_else(|| format!("no stack on {row:?}"))?;
+    let summary = summary_of(app, row)?;
+    let stack = stack_of(app, row)?;
     let frames = names
         .iter()
         .map(|s| {

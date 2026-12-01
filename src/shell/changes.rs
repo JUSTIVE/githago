@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 use crate::git::{Change, DiffSource, Discard, FileChange};
 use crate::hunks::Take;
 use crate::shell::KeyRefs;
-use crate::shell::details::{file_list, first_files, glyph_of, pane_header, path_of, show_all, tree_list};
+use crate::shell::details::{Leaving, file_list, first_files, glyph_of, pane_header, path_of, show_all, tree_list};
 use crate::store::{FileGroup, FileView, Store, store};
 use crate::ui::controls::{
     Size, Variant, button, checkbox, empty_state, file_row_at, glide, hint_bound, icon_button, icon_button_bound, section_header, segment,
@@ -107,6 +107,12 @@ fn name_files(paths: &[&str]) -> String {
 /// Asks before Discard throws `discard`'s changes away, naming the files;
 /// a copy goes on the stash list first, which the alert says.
 pub fn confirm_discard(store: Store, discard: Discard) {
+    confirm_discard_then(store, discard, || {});
+}
+
+/// [`confirm_discard`], `going` run once it goes ahead, just before it
+/// starts (never when cancelled).
+fn confirm_discard_then(store: Store, discard: Discard, going: impl FnOnce() + 'static) {
     let (title, lost) = if discard.all {
         let mut paths: Vec<String> =
             store.snapshot.with_untracked(|s| s.staged.iter().chain(&s.unstaged).map(|f| f.path.clone()).collect());
@@ -133,6 +139,7 @@ pub fn confirm_discard(store: Store, discard: Discard) {
         let answer =
             alert_dialog().title(title).description(description).cancel("cancel", "Cancel").destructive("ok", "Discard").show().await;
         if matches!(answer, Ok(r) if r.action.as_deref() == Some("ok")) {
+            going();
             glide(motion::BASE);
             store.discard(discard);
         }
@@ -411,8 +418,15 @@ fn change_row(
 /// A folder row's actions in the Tree view, on every file under it:
 /// Discard all (unstaged, with the same confirm as a file's) and Stage
 /// all or Unstage all. A conflicted folder has none: each conflict is
-/// resolved on its own.
-fn folder_actions(store: Store, side: Side, files: Memo<Vec<FileChange>>, folder: Memo<Option<String>>) -> Vec<nsh_base::ButtonElement> {
+/// resolved on its own. Each tells `leaving` as it goes ahead, so the
+/// keyboard goes on to the next row once the folder's row has left.
+fn folder_actions(
+    store: Store,
+    side: Side,
+    files: Memo<Vec<FileChange>>,
+    folder: Memo<Option<String>>,
+    leaving: Leaving,
+) -> Vec<nsh_base::ButtonElement> {
     let name = move || folder.get().unwrap_or_default();
     // The files under the folder now, read at the press.
     let under = move || -> Vec<FileChange> {
@@ -431,7 +445,7 @@ fn folder_actions(store: Store, side: Side, files: Memo<Vec<FileChange>>, folder
                 move || {
                     let files: Vec<(String, bool)> = under().into_iter().map(|f| (f.path, f.change == Change::Untracked)).collect();
                     if !files.is_empty() {
-                        confirm_discard(store, Discard { files, all: false });
+                        confirm_discard_then(store, Discard { files, all: false }, move || leaving.go());
                     }
                 },
             )
@@ -446,6 +460,7 @@ fn folder_actions(store: Store, side: Side, files: Memo<Vec<FileChange>>, folder
             move || {
                 let paths: Vec<String> = under().into_iter().map(|f| f.path).collect();
                 if !paths.is_empty() {
+                    leaving.go();
                     side.act(store, paths);
                 }
             },
@@ -476,8 +491,10 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
         Side::Unstaged => ("UNSTAGED FILES", "Stage all"),
         Side::Staged => ("STAGED FILES", "Unstage all"),
     };
-    let header = section_header(title, move || files.with(Vec::len), open, true);
-    let header = if side == Side::Unstaged { header.element_ref(&focusing.header) } else { header };
+    // The header takes the keyboard when a folder's action empties the
+    // group (and, for UNSTAGED, a conflicted row's: `RowFocusing`).
+    let header_ref = if side == Side::Unstaged { focusing.header } else { element_ref() };
+    let header = section_header(title, move || files.with(Vec::len), open, true).element_ref(&header_ref);
     let all = signal(false);
     view()
         .pb_2()
@@ -502,15 +519,16 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
                         }
                     };
                     match store.file_view() {
-                        FileView::Path => untracked(|| file_list(shown, move |f| row(f, None, element_ref()))).into_element(),
+                        FileView::Path => untracked(|| file_list(shown, move |f, at| row(f, None, at))).into_element(),
                         FileView::Tree => untracked(|| {
                             let group = side.group();
                             tree_list(
                                 shown,
                                 computed(move || store.closed_in(group)),
                                 move |path, open| store.set_folder_open(group, path, open),
-                                move |folder| folder_actions(store, side, shown, folder),
+                                move |folder, leaving| folder_actions(store, side, shown, folder, leaving),
                                 move |f, depth, at| row(f, Some(depth), at),
+                                Some(header_ref),
                             )
                         })
                         .into_element(),
