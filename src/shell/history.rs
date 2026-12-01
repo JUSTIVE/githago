@@ -289,6 +289,15 @@ fn chips_view(chips: &[crate::git::Decoration], lane: usize, selected: impl Fn()
         RefKind::Tag => ChipKind::Tag,
     };
     let more = chips.len().saturating_sub(MAX_CHIPS);
+    // Only the chips clip; `+N`, beside the graph, always shows whole.
+    let named = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .children(chips.iter().take(MAX_CHIPS).map(|d| ref_chip(kind(d.kind), &d.name, lane, d.head, d.remote_too, selected)));
     view()
         .flex_row()
         .items_center()
@@ -296,9 +305,8 @@ fn chips_view(chips: &[crate::git::Decoration], lane: usize, selected: impl Fn()
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .max_w(percentage(1.0))
-        .overflow_hidden()
         .when(chips.is_empty(), Styled::hidden)
-        .children(chips.iter().take(MAX_CHIPS).map(|d| ref_chip(kind(d.kind), &d.name, lane, d.head, d.remote_too, selected)))
+        .child(named)
         .when(more > 0, |v| v.child(Type::Meta.apply(text(format!("+{more}"))).flex_shrink_0()))
 }
 
