@@ -14,7 +14,7 @@ repo=$1 out=$2 scene=${3:-history} appearance=${4:-dark}
 here=$(cd "$(dirname "$0")/.." && pwd)
 cargo build --quiet --manifest-path "$here/Cargo.toml"
 GITHAGO_EPHEMERAL=1 GITHAGO_SCENE=$scene GITHAGO_APPEARANCE=$appearance \
-  "$here/target/debug/githago" "$repo" >/dev/null 2>&1 &
+  "${CARGO_TARGET_DIR:-$here/target}/debug/githago" "$repo" >/dev/null 2>&1 &
 pid=$!
 sleep 6
 id=$(swift "$here/scripts/window-id.swift" "$pid")
