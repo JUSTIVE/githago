@@ -4,6 +4,9 @@ TLA+ models of githago's concurrent and stateful logic, checked with
 [everystate](https://github.com/mattzcarey/everystate), a TLC-compatible
 model checker (no Java). The rigor reviewer (`.claude/agents/rigor-reviewer.md`)
 writes and runs these; anyone changing the modelled code reruns them.
+`scripts/specs.sh` runs every `everystate` line below and checks each exit
+against the one its comment names (`exit 12`, `exit 13`; none named: 0), so
+keep that wording in the comment of a line you add. CI runs it on every push.
 
 ```sh
 brew install mattzcarey/tap/everystate   # or: npm i -g everystate, cargo install everystate

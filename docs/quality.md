@@ -109,10 +109,10 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 | H1 | App bundle | `.app` with icon, name, version | ❌ | No Info.plist, icon, nsh.json or bundling. Gap: Bare binary only. |
 | H2 | Signing and notarization | | ❌ | No signing or notarization. |
 | H3 | Updates | an update channel | ❌ | No updater or feed. |
-| H4 | CI | build, test, clippy `-D warnings`, fmt, specs on every push | ❌ | No .github or other CI. Gap: Nothing runs build, test, clippy, fmt or specs on push. |
+| H4 | CI | build, test, clippy `-D warnings`, fmt, specs on every push | 🟡 | `.github/workflows/ci.yml` on push and pull request: build `--all-targets` and `cargo test` (macOS 15), the models through `scripts/specs.sh` (everystate 0.4.3, checksum-checked; every run in specs/README.md against the exit its comment names). Gap: clippy `-D warnings` and `cargo fmt --check` run but may fail until H5 and the format step land; not yet seen running on GitHub. |
 | H5 | Warning-free | clippy pedantic at 0 | ❌ | `cargo clippy --all-targets`: 36 warnings with pedantic (16 redundant closures, 9 missing `# Errors`); 69 without the allows. Gap: Not at 0. |
-| H6 | README and docs | what it is, install, build, architecture | ❌ | No README.md at the root. Gap: What it is, install, build, architecture. |
-| H7 | License | | ❌ | Cargo.toml says MIT; no LICENSE file. Gap: Add the MIT text. |
+| H6 | README and docs | what it is, install, build, architecture | ✅ | README.md: what it is, features, requirements, build and run (environment variables), tests and models, architecture, the agent workflow. Gap: no install for users (no `.app`, H1). |
+| H7 | License | | ✅ | LICENSE: the MIT text, as Cargo.toml says. |
 
 ## Order of work
 

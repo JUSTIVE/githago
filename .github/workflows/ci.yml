@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-test:
+    name: Build and test
+    # nsh-platform-macos links AppKit, so the crate builds on macOS only.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --all-targets
+      # The UI tests drive the app with nsh_testing::Headless: nsh's engine
+      # and the component tree, with no window and no window server, so they
+      # run on a CI runner as they are. Each test makes its own repository
+      # and sets its own user.name and user.email.
+      - name: Test
+        run: cargo test
+
+  clippy:
+    name: Clippy
+    runs-on: macos-15
+    # Allowed to fail until clippy pedantic is at 0 warnings (docs/quality.md
+    # H5); H5 removes this line and makes the job required.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+  fmt:
+    name: Format
+    # Runs on Linux: rustfmt needs no macOS SDK.
+    runs-on: ubuntu-latest
+    # Allowed to fail until the tree is formatted with rustfmt (the format
+    # step); that step removes this line.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: rustfmt
+        run: cargo fmt --check
+
+  specs:
+    name: TLA+ models
+    # everystate is a single binary; the models need no Rust build.
+    runs-on: ubuntu-latest
+    env:
+      EVERYSTATE_VERSION: 0.4.3
+      # sha256 of everystate-linux-x64.tar.gz for that release (as in
+      # mattzcarey/homebrew-tap's Formula/everystate.rb).
+      EVERYSTATE_SHA256: 26161aee384d53a5872574161ca1c841bc5609143b5cc676a7b37443fbafa28d
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install everystate
+        run: |
+          mkdir -p "$RUNNER_TEMP/everystate"
+          cd "$RUNNER_TEMP/everystate"
+          curl -fsSL -o everystate.tar.gz \
+            "https://github.com/mattzcarey/everystate/releases/download/v${EVERYSTATE_VERSION}/everystate-linux-x64.tar.gz"
+          echo "${EVERYSTATE_SHA256}  everystate.tar.gz" | sha256sum -c -
+          tar -xzf everystate.tar.gz
+          # The binary sits at the archive's top level or in one folder.
+          found=$(find . -type f -name everystate | head -n 1)
+          if [ -z "$found" ]; then echo "no everystate binary in the archive" >&2; exit 1; fi
+          mkdir -p bin
+          install -m 0755 "$found" bin/everystate
+          echo "$RUNNER_TEMP/everystate/bin" >> "$GITHUB_PATH"
+      - name: everystate --version
+        run: everystate --version
+      # Every everystate line in specs/README.md, each against the exit
+      # status its comment names (0, 12 or 13).
+      - name: Models
+        run: scripts/specs.sh
