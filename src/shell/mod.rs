@@ -13,6 +13,7 @@ mod history;
 mod menu_bar;
 mod palette;
 mod prompt;
+mod pull;
 mod rail;
 #[cfg(debug_assertions)]
 mod scene;
@@ -513,10 +514,12 @@ fn repository() -> impl IntoElement {
                 .child(when(move || store.diff.with(Option::is_some) && !file_open(), move || diff::diff_pane(diff_moves)))
                 .child(when(file_open, move || file_view::file_pane(diff_moves)))
                 .child(side_pane(room, move || {
-                    // The file's history, the stash pane, a commit's
-                    // details, or the changes.
+                    // The file's history, a pull request, the stash
+                    // pane, a commit's details, or the changes.
                     let pane = if file_open() {
                         3
+                    } else if store.hubbing().pull.with(Option::is_some) {
+                        4
                     } else if store.stash().selected.with(Option::is_some) {
                         0
                     } else if store.selected.with(Option::is_some) {
@@ -528,6 +531,7 @@ fn repository() -> impl IntoElement {
                         0 => stash::stash_pane().into_element(),
                         1 => details::details().into_element(),
                         3 => file_view::file_history_pane().into_element(),
+                        4 => pull::pull_pane().into_element(),
                         _ => changes::changes().into_element(),
                     })
                 })),

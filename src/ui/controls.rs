@@ -696,6 +696,172 @@ pub fn file_row_bound(
         }))
 }
 
+/// A two-line row of the sidebar's GitHub groups: a glyph on the spine, a
+/// title (Body) and a line under it (Meta), both truncating. `role` is
+/// what a press does (a Link opens a page, a Button shows a pane);
+/// `selected` is the `sidebar_accent` fill, as a [`sidebar_row`]'s.
+pub fn item_row(
+    glyph: Icon,
+    title: impl Into<SharedString>,
+    meta: impl Into<SharedString>,
+    role: AccessibilityRole,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let title = title.into();
+    let selected = computed(selected);
+    let selected = move || selected.get();
+    base_button()
+        .group()
+        .selected(selected)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(44.0))
+        .mx(px(6.0))
+        .px(px(6.0))
+        .rounded(radius::md())
+        .role(role)
+        .accessibility_label(title.clone())
+        .on_press(on_press)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(move || theme().secondary))
+        .active(|s| s.bg(move || theme().sidebar_accent))
+        .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
+        .focus_visible(focus_ring)
+        .child(icon(glyph, size::GLYPH_SM).text_color(move || theme().muted_foreground))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(Type::Body.apply(text(title)).truncate())
+                .child(Type::Meta.apply(text(meta.into())).truncate()),
+        )
+}
+
+/// What a commit's or a pull request's checks came to (docs/quality.md,
+/// B3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Passed,
+    Failed,
+    Running,
+    /// Ended without a verdict (skipped, neutral, cancelled).
+    Neutral,
+}
+
+impl Status {
+    fn glyph(self) -> Icon {
+        match self {
+            Status::Passed => Icon::Check,
+            Status::Failed => Icon::Close,
+            Status::Running => Icon::Running,
+            Status::Neutral => Icon::Minus,
+        }
+    }
+
+    fn tone(self) -> AdaptiveColor {
+        status_tone(self)()
+    }
+}
+
+/// A status mark: the state's glyph in its tone, in a fixed
+/// [`size::GLYPH_SM`] slot that keeps its room while there is no status
+/// (so a column of marks stays aligned). Screen readers hear `spoken`
+/// ("Checks passed"); with no status it is hidden from them.
+///
+/// Made for a `virtual_list` cell too: it follows `status`.
+pub fn status_mark_bound(status: impl Fn() -> Option<(Status, SharedString)> + 'static) -> View {
+    let status = computed(status);
+    let state = move || status.with(|s| s.as_ref().map(|s| s.0));
+    view()
+        .size(px(size::GLYPH_SM))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .role(AccessibilityRole::Image)
+        .label(move || status.with(|s| s.as_ref().map(|s| s.1.clone()).unwrap_or_default()))
+        .accessibility_elements_hidden(move || state().is_none())
+        .tooltip(hint_bound(move || status.with(|s| s.as_ref().map(|s| s.1.clone()).unwrap_or_default())))
+        .child(
+            icon_bound(move || state().map_or(Icon::Check, Status::glyph), size::GLYPH_SM)
+                .text_color(move || state().map_or(theme().muted_foreground, Status::tone))
+                .accessibility_elements_hidden(true)
+                .style_when(move || state().is_none(), Styled::hidden),
+        )
+}
+
+/// A check in a list (a commit's details, the PR pane): its status mark
+/// on the 12 pt spine, its name, its state in a word at the end, and an
+/// external glyph when it has a page, which a press opens.
+pub fn check_row(status: Status, name: &str, state: &str, url: Option<String>) -> nsh_base::ButtonElement {
+    let has_page = url.is_some();
+    let spoken = format!("{name}, {state}");
+    base_button()
+        .on_press(move || {
+            if let Some(url) = &url {
+                drop(open_url(url.clone()));
+            }
+        })
+        .disabled(!has_page)
+        .role(if has_page { AccessibilityRole::Link } else { AccessibilityRole::Text })
+        .accessibility_label(spoken)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(size::LIST_ROW))
+        .pl_3()
+        .pr_3()
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .when(has_page, |b| b.hover(|s| s.bg(move || theme().muted)).active(|s| s.bg(move || theme().secondary)))
+        .focus_visible(focus_ring_inset)
+        .child(icon(status.glyph(), size::GLYPH_SM).text_color(move || status.tone()).accessibility_elements_hidden(true))
+        .child(Type::Body.apply(text(name.to_owned())).flex_1().min_w(px(0.0)).truncate())
+        .child(Type::Meta.apply(text(state.to_owned())).flex_shrink_0())
+        .child(
+            icon(Icon::External, size::GLYPH_SM)
+                .text_color(move || theme().muted_foreground)
+                .accessibility_elements_hidden(true)
+                .when(!has_page, Styled::hidden),
+        )
+}
+
+/// A line of facts under a pane's title: a glyph in `tone` and a Meta
+/// text, on the pane's spine.
+pub fn fact_line(glyph: Icon, tone: fn() -> AdaptiveColor, words: impl Into<SharedString>) -> View {
+    let words = words.into();
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_h(px(20.0))
+        .label(words.clone())
+        .child(icon(glyph, size::GLYPH_SM).text_color(tone).accessibility_elements_hidden(true))
+        .child(Type::Meta.apply(text(words)).flex_shrink(1.0).min_w(px(0.0)).truncate().accessibility_elements_hidden(true))
+}
+
+/// The status mark's tone (a [`fact_line`]'s, too).
+pub fn status_tone(status: Status) -> fn() -> AdaptiveColor {
+    match status {
+        Status::Passed => t::check_passed,
+        Status::Failed => t::check_failed,
+        Status::Running => t::check_running,
+        Status::Neutral => muted,
+    }
+}
+
+/// The status's glyph (a [`fact_line`]'s, too).
+pub fn status_glyph(status: Status) -> Icon {
+    status.glyph()
+}
+
+fn muted() -> AdaptiveColor {
+    theme().muted_foreground
+}
+
 /// A line in Meta on the row spine: what a group with nothing in it says.
 pub fn empty_row(message: impl IntoReactive<SharedString>) -> Text {
     Type::Meta.apply(text(message)).pl(px(12.0)).pr_3().py_1()

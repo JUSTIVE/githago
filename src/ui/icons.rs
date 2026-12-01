@@ -59,6 +59,8 @@ pub enum Icon {
     More,
     /// Open in another app (an editor): a box with an arrow leaving it.
     External,
+    /// A check still running: a ring.
+    Running,
 }
 
 impl Icon {
@@ -115,6 +117,7 @@ impl Icon {
             Icon::Conflict => r#"<path d="m4 6 6 6-6 6"/><path d="m20 6-6 6 6 6"/>"#,
             Icon::More => r#"<path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="2.6"/>"#,
             Icon::External => r#"<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>"#,
+            Icon::Running => r#"<circle cx="12" cy="12" r="5" stroke-width="2.4"/>"#,
             Icon::Copy => r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>"#,
         }
     }

@@ -16,9 +16,11 @@ use crate::hunks::{Apply, Pick, Take};
 use crate::operation::{self, Follow, MergePlan, Operation, PushPlan, RemoteUrl};
 use crate::undo::{History, Kind, Position, Refused, Step};
 
+mod hubbing;
 mod inspect;
 mod search;
 
+pub use hubbing::Hubbing;
 pub use inspect::{Inspect, Lens};
 pub use search::{Search, commits_text};
 #[cfg(debug_assertions)]
@@ -378,8 +380,8 @@ pub struct Store {
     /// diff's line selection, focused hunk and a stopped stash
     /// ([`Progress`]): one handle, so `Store` stays small to copy.
     /// The history search and the file view (docs/design/finding-things.md)
-    /// share it too.
-    handles: Stored<(Focusing, Progress, Search, Inspect)>,
+    /// share it too, and the checks and the PR pane ([`Hubbing`]).
+    handles: Stored<(Focusing, Progress, Search, Inspect, Hubbing)>,
     /// What Undo and Redo can move HEAD back and forth over.
     pub history: Signal<History>,
     /// The repository loads `refresh` has started and applied, and the
@@ -592,6 +594,7 @@ impl Store {
                 },
                 search,
                 Inspect::new(),
+                Hubbing::new(),
             )),
             history: signal(History::default()),
             loads: stored(Loads::default()),
@@ -1327,6 +1330,7 @@ impl Store {
         self.run_recorded(undo, move |root| remote.run(root), move || {
             r.last_fetch.set(Some(nsh_core::time::now()));
             this.refresh_hub();
+            this.refresh_checks();
         });
     }
 
@@ -1426,6 +1430,7 @@ impl Store {
                     Err(_) => false,
                 };
                 r.stop.replace(None);
+                let result_ok = result.is_ok();
                 // This store's own operation waited: it reads the
                 // repository again when done, so no refresh here.
                 let own = r.queued.with(|q| q.is_some());
@@ -1470,6 +1475,10 @@ impl Store {
                 }
                 if fetched && !own && !closed {
                     this.refresh();
+                }
+                // Checks may have moved on with the fetch.
+                if result_ok && !closed {
+                    this.refresh_checks();
                 }
             })
         });
@@ -1544,6 +1553,7 @@ impl Store {
         batch(|| {
             self.selected.set(id);
             self.stash().selected.set(None);
+            self.hubbing().pull.set(None);
             self.diff.set(None);
         });
     }
@@ -1554,6 +1564,7 @@ impl Store {
     pub fn select_stash(&self, id: Option<String>) {
         batch(|| {
             self.selected.set(None);
+            self.hubbing().pull.set(None);
             match id {
                 Some(id) => {
                     self.stash().selected.set(Some(id.clone()));
@@ -1838,7 +1849,7 @@ impl Store {
     /// selection, then its focused hunk, then closes the diff, else the
     /// file view, else clears the search's query, then closes its band,
     /// else brings the keyboard back from the details to the history, else
-    /// lets go of the stash, then the selection
+    /// closes the PR pane, else lets go of the stash, then the selection
     /// (docs/design/finding-things.md, section 6). `close_prompt` and
     /// `close_diff` are how those leave (they play their exits).
     pub fn step_back(&self, close_prompt: impl FnOnce(), close_diff: impl FnOnce()) {
@@ -1865,6 +1876,8 @@ impl Store {
             // Into the details with ↩: back to the same row of the history.
             focus.in_details.replace(false);
             focus.history.set(true);
+        } else if self.hubbing().pull.with_untracked(Option::is_some) {
+            self.select_pull(None);
         } else if self.stash().selected.with_untracked(Option::is_some) {
             self.leave_stash();
         } else if self.selected.get_untracked().is_some() {
@@ -2107,7 +2120,10 @@ impl Store {
         }
         let this = *self;
         self.remote().running.set(Some(Remote::Push));
-        self.run(move |root| operation::force_push(root, &plan), move || this.refresh_hub());
+        self.run(move |root| operation::force_push(root, &plan), move || {
+            this.refresh_hub();
+            this.refresh_checks();
+        });
     }
 
     /// Reads the repository's remotes (Settings ▸ Repositories).

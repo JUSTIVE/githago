@@ -105,6 +105,17 @@ pub fn modified() -> AdaptiveColor {
 pub fn deleted() -> AdaptiveColor {
     token("deleted")
 }
+/// A check's tone (docs/quality.md, B3): passed is the added green,
+/// failed the deleted red, running the modified amber.
+pub fn check_passed() -> AdaptiveColor {
+    added()
+}
+pub fn check_failed() -> AdaptiveColor {
+    deleted()
+}
+pub fn check_running() -> AdaptiveColor {
+    modified()
+}
 /// The repository tabs' strip, a step below the sidebar.
 pub fn rail() -> AdaptiveColor {
     token("rail")

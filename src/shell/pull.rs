@@ -1,0 +1,165 @@
+//! The right pane while a pull request is selected in the sidebar (B2):
+//! its title, number, author and state, base ← head, whether it merges
+//! cleanly and its review decision, its checks, its description and its
+//! commits, with Open on GitHub and Check out.
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use crate::github::{CommitChecks, PullDetail};
+use crate::store::{Load, Store, store};
+use crate::ui::controls::{self, Size, Status, Variant, button, commit_line, fact_line, icon_button, status_glyph, status_tone};
+use crate::ui::icons::Icon;
+use crate::ui::theme::{self as t, motion, typography::Type};
+
+use super::details::{checks_list, loading, pane_header};
+use super::github::status_of;
+
+fn muted() -> AdaptiveColor {
+    theme().muted_foreground
+}
+
+/// The facts under the title: base ← head, mergeable, review, checks.
+fn facts(pr: &PullDetail) -> View {
+    let mut lines = vec![fact_line(Icon::PullRequest, muted, format!("{} ← {}", pr.base, pr.head))];
+    if let Some(words) = pr.mergeable_words() {
+        let clean = pr.mergeable == "MERGEABLE";
+        let (glyph, tone): (Icon, fn() -> AdaptiveColor) = if clean { (Icon::Check, t::check_passed) } else { (Icon::Conflict, t::check_failed) };
+        lines.push(fact_line(glyph, tone, words));
+    }
+    if let Some(words) = pr.review_words() {
+        let status = match pr.review_decision.as_str() {
+            "APPROVED" => Status::Passed,
+            "CHANGES_REQUESTED" => Status::Failed,
+            _ => Status::Running,
+        };
+        lines.push(fact_line(status_glyph(status), status_tone(status), words));
+    }
+    if let Some((state, words)) = pr.checks_summary() {
+        let (status, _) = status_of(state);
+        lines.push(fact_line(status_glyph(status), status_tone(status), words));
+    }
+    view().mt_3().gap_1().children(lines)
+}
+
+fn section_header(title: &'static str, count: Option<usize>) -> View {
+    let label = match count {
+        Some(n) => format!("{} ({n})", title[..1].to_owned() + &title[1..].to_lowercase()),
+        None => title[..1].to_owned() + &title[1..].to_lowercase(),
+    };
+    pane_header(false)
+        .label(label)
+        .gap(px(6.0))
+        .child(Type::Eyebrow.apply(text(title)))
+        .child(Type::Meta.apply(text(count.map(|n| n.to_string()).unwrap_or_default())).tabular_nums())
+}
+
+fn body(store: Store, pr: PullDetail) -> impl IntoElement {
+    let number = pr.number;
+    let url = pr.url.clone();
+    let checks = PullDetail::checks_summary(&pr).map(|(state, _)| CommitChecks { state, checks: pr.checks.clone() });
+    let description = if pr.body.trim().is_empty() { "No description.".to_owned() } else { pr.body.trim().to_owned() };
+    let empty_body = pr.body.trim().is_empty();
+    let arrive = motion().entering(motion::rise());
+    scroll().flex_1().bind_motion(&arrive).child(
+        view()
+            .child(
+                view()
+                    .p_4()
+                    .child(Type::Title.apply(text(pr.title.clone())).selectable(true))
+                    .child(Type::Meta.apply(text(format!("#{number} · {} · {}", pr.state_word(), pr.author))).mt_1())
+                    .child(facts(&pr))
+                    .child(
+                        view()
+                            .mt_4()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(button("Open on GitHub", Variant::Default, Size::Sm, move || {
+                                drop(open_url(url.clone()));
+                            }))
+                            .child(
+                                button("Check out", Variant::Default, Size::Sm, move || store.checkout_pull_request(number))
+                                    .accessibility_label(format!("Check out pull request #{number}"))
+                                    .disabled(move || store.busy.get()),
+                            ),
+                    ),
+            )
+            .child(section_header("DESCRIPTION", None))
+            .child(
+                Type::Body
+                    .apply(text(description))
+                    .px_4()
+                    .pb_4()
+                    .selectable(true)
+                    .when(empty_body, |t| t.text_color(muted)),
+            )
+            .children(checks.map(|c| checks_list(&c)))
+            .child(section_header("COMMITS", Some(pr.commits.len())))
+            .child(view().pb_2().children(pr.commits.into_iter().map(move |c| {
+                let author = c.author();
+                let summary: SharedString = c.message_headline.clone().into();
+                let sha: SharedString = c.short_id().to_owned().into();
+                let label: SharedString = format!("{}, {author}, commit {}", c.message_headline, c.short_id()).into();
+                let initials: SharedString = controls::initials(&author).into();
+                let hue = controls::hue_of(&author);
+                let meta: SharedString = author.into();
+                let oid = c.oid.clone();
+                commit_line(
+                    || false,
+                    move || summary.clone(),
+                    move || sha.clone(),
+                    move || meta.clone(),
+                    move || initials.clone(),
+                    move || hue,
+                    move || label.clone(),
+                    || false,
+                    || false,
+                    // The commit in the history, when it is there.
+                    move || store.select_and_reveal(&oid),
+                )
+            }))),
+    )
+}
+
+pub fn pull_pane() -> impl IntoElement {
+    let store = store();
+    let h = store.hubbing();
+    let number = move || h.pull.get().unwrap_or_default();
+    let arrive = motion().entering(motion::fade());
+    let failed = move || match h.pull_detail.get() {
+        Load::Failed(e) => Some(e),
+        _ => None,
+    };
+    view()
+        .flex_1()
+        .bind_motion(&arrive)
+        .bg(move || theme().background)
+        .border_l_1()
+        .border_color(move || theme().border)
+        .test_id("pull-pane")
+        .child(
+            pane_header(false)
+                .child(icon_button(Icon::Close, "Close pull request", move || store.select_pull(None)))
+                .child(Type::Heading.apply(text("Pull request")).ml_1())
+                .child(view().flex_1())
+                .child(Type::Mono.apply(text(move || SharedString::from(format!("#{}", number())))).selectable(true)),
+        )
+        .child(when(move || matches!(h.pull_detail.get(), Load::Loading), loading))
+        .child(when(
+            move || failed().is_some(),
+            move || {
+                view()
+                    .p_4()
+                    .gap_2()
+                    .items_start()
+                    .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
+                    .child(button("Try again", Variant::Ghost, Size::Sm, move || store.load_pull(number())))
+            },
+        ))
+        // The body is made again for each pull request read.
+        .child(dynamic(move || match h.pull_detail.get() {
+            Load::Ready(pr) => untracked(|| body(store, pr)).into_element(),
+            _ => view().into_element(),
+        }))
+}

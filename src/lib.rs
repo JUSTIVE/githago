@@ -50,6 +50,13 @@ pub fn open_repository(dir: impl Into<PathBuf>) {
     REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(dir.into());
 }
 
+/// Puts `dir` first on the PATH `gh` is looked up and run with, so a
+/// test's fake `gh` answers in place of GitHub's. Call before the app
+/// starts.
+pub fn use_gh_from(dir: impl Into<PathBuf>) {
+    github::put_first_on_path(dir.into());
+}
+
 /// Where [`App`] keeps its settings, set by [`use_settings_file`].
 static SETTINGS_FILE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 

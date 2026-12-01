@@ -1,0 +1,60 @@
+{
+  "author": { "id": "U_1", "is_bot": false, "login": "ann", "name": "Ann" },
+  "baseRefName": "main",
+  "body": "Caches the parsed config.\r\n\r\nFixes #12.",
+  "commits": [
+    {
+      "authoredDate": "2026-11-30T10:00:00Z",
+      "authors": [{ "email": "ann@example.com", "id": "U_1", "login": "ann", "name": "Ann" }],
+      "committedDate": "2026-11-30T10:00:00Z",
+      "messageBody": "",
+      "messageHeadline": "Cache the parsed config",
+      "oid": "1111111111111111111111111111111111111111"
+    },
+    {
+      "authoredDate": "2026-11-30T11:00:00Z",
+      "authors": [{ "email": "bo@example.com", "id": "", "login": "", "name": "Bo" }],
+      "committedDate": "2026-11-30T11:00:00Z",
+      "messageBody": "",
+      "messageHeadline": "Test the cache",
+      "oid": "2222222222222222222222222222222222222222"
+    }
+  ],
+  "headRefName": "config-cache",
+  "isDraft": false,
+  "mergeable": "MERGEABLE",
+  "number": 7,
+  "reviewDecision": "APPROVED",
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-30T11:05:00Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/octo/demo/actions/runs/7/job/71",
+      "name": "build",
+      "startedAt": "2026-11-30T11:01:00Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "conclusion": "",
+      "detailsUrl": "https://github.com/octo/demo/actions/runs/7/job/72",
+      "name": "test",
+      "startedAt": "2026-11-30T11:01:00Z",
+      "status": "IN_PROGRESS",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "ci/lint",
+      "startedAt": "2026-11-30T11:01:00Z",
+      "state": "SUCCESS",
+      "targetUrl": "https://ci.example.com/lint/7"
+    }
+  ],
+  "title": "Cache the parsed config",
+  "url": "https://github.com/octo/demo/pull/7"
+}
