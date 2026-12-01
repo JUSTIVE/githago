@@ -8,7 +8,7 @@ use std::time::Duration;
 use nsh_core::prelude::*;
 
 use super::Store;
-use crate::find::{self, Branches, Query, Scope};
+use crate::find::{self, Author, Branches, Query, Scope};
 use crate::git::{self, Commit, Stop};
 use crate::ui::controls::glide;
 use crate::ui::theme::motion;
@@ -59,7 +59,7 @@ pub struct Search {
     /// What the field searches; the last one used this session.
     pub scope: Signal<Scope>,
     pub branches: Signal<Branches>,
-    pub author: Signal<Option<String>>,
+    pub author: Signal<Option<Author>>,
     /// The results on screen; `None` lists the history itself.
     pub shown: Signal<Option<Results>>,
     /// How many of the shown results' query match in all, once
@@ -160,6 +160,18 @@ impl Store {
         self.run_search();
     }
 
+    /// Opens the band listing `author`'s commits on `branches`, whatever
+    /// the field holds (the Insights page's contributors).
+    pub fn search_by_author(&self, author: Author, branches: Branches) {
+        self.open_search();
+        let s = self.search();
+        batch(|| {
+            s.branches.set(branches);
+            s.author.set(Some(author));
+        });
+        self.run_search();
+    }
+
     /// Closes the band: the query cleared, the chips back to their
     /// defaults, the full history back with the selected commit revealed
     /// and the keyboard in it.
@@ -226,7 +238,7 @@ impl Store {
         self.run_search();
     }
 
-    pub fn set_search_author(&self, author: Option<String>) {
+    pub fn set_search_author(&self, author: Option<Author>) {
         self.search().author.set(author);
         self.run_search();
     }

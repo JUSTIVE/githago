@@ -219,7 +219,7 @@ pub fn dock(refresh: ElementRef, placement: Placement) -> impl IntoElement {
 }
 
 /// The More button's menu (a press, ⌃↩, a right-click): New Branch…,
-/// Stash, Pop, and Open on GitHub. A menu item has no tooltip, so a
+/// Stash, Pop, Insights and Open on GitHub. A menu item has no tooltip, so a
 /// disabled one's reason is in its words.
 fn more_menu(store: Store, at: Point<Points>) {
     use nsh_core::element::desktop::{MenuItem, popup_menu_at};
@@ -248,6 +248,7 @@ fn more_menu(store: Store, at: Point<Points>) {
             .disabled(blocked || newest.is_none())
             .on_select(move || super::stash::pop_newest(store)),
         MenuItem::separator(),
+        MenuItem::new("Insights").shortcut("mod+shift+i").disabled(!store.loaded.get_untracked()).on_select(move || store.open_insights()),
         MenuItem::new("Open on GitHub").on_select(move || store.browse_github()),
     ];
     let menu = popup_menu_at(items, at);

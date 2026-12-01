@@ -149,6 +149,8 @@ impl Store {
     /// its history is read off the thread, the newest commit selected.
     pub fn open_file(&self, path: String, lens: Lens) {
         let inspect = self.inspect();
+        // It takes the history's place, and so the Insights page's.
+        self.insights().open.set(false);
         if inspect.open.with_untracked(|o| o.as_ref().is_some_and(|o| o.path == path)) {
             self.set_lens(lens);
             return;

@@ -66,6 +66,9 @@ pub enum Command {
     /// View ▸ File History (⇧⌘H) and Blame (⇧⌘B) of the file in view (A16).
     FileHistory,
     Blame,
+    /// View ▸ Insights (⇧⌘I): the repository's commit statistics in the
+    /// history's place (docs/design/insights.md).
+    Insights,
     GitDocs,
     GhManual,
 }
@@ -313,6 +316,7 @@ fn view(state: &MenuState, browsing: bool) -> Vec<Item> {
         action("Search History", Some("mod+f"), Command::SearchHistory, browsing),
         action(history, Some("mod+shift+h"), Command::FileHistory, file),
         action(blame, Some("mod+shift+b"), Command::Blame, file),
+        action("Insights", Some("mod+shift+i"), Command::Insights, browsing),
         Item::Separator,
         action("Refresh", Some("mod+r"), Command::Refresh, browsing),
     ]
@@ -429,6 +433,7 @@ mod tests {
             ("mod+f", Command::SearchHistory),
             ("mod+shift+h", Command::FileHistory),
             ("mod+shift+b", Command::Blame),
+            ("mod+shift+i", Command::Insights),
             ("ctrl+cmd+s", Command::ToggleRail),
         ] {
             assert!(keys.contains(&want), "{want:?} in {keys:?}");
@@ -468,7 +473,7 @@ mod tests {
             assert!(!keys[i + 1..].contains(k), "{k} twice in {keys:?}");
         }
         assert!(!keys.contains(&"mod+alt+f"));
-        for k in ["mod+k", "mod+f", "mod+shift+h", "mod+shift+b"] {
+        for k in ["mod+k", "mod+f", "mod+shift+h", "mod+shift+b", "mod+shift+i"] {
             assert!(keys.contains(&k), "{k} in {keys:?}");
         }
     }
@@ -480,6 +485,7 @@ mod tests {
         let menus = menu_bar(&shown());
         assert!(enabled(&menus, "View", "Command Palette…"));
         assert!(enabled(&menus, "View", "Search History"));
+        assert!(enabled(&menus, "View", "Insights"));
         assert!(!enabled(&menus, "View", "File History"), "no file in view");
         let file = Some(FileSubject { path: "a.txt".into(), committed: true });
         let menus = menu_bar(&MenuState { file, ..shown() });
@@ -494,6 +500,7 @@ mod tests {
         let menus = menu_bar(&MenuState { settings_shown: true, ..shown() });
         assert!(enabled(&menus, "View", "Command Palette…"));
         assert!(!enabled(&menus, "View", "Search History"));
+        assert!(!enabled(&menus, "View", "Insights"), "not over Settings");
     }
 
     #[test]

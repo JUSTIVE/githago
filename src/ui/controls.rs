@@ -625,6 +625,56 @@ pub fn segment(
         .child(text(label).text_sm())
 }
 
+/// [`segment`] in words alone (All time / 1 year / 90 days): SM, the
+/// chosen one on a `secondary` fill that washes in.
+pub fn word_segment(label: &'static str, selected: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> impl IntoElement {
+    base_button()
+        .on_press(on_press)
+        .selected(selected)
+        .accessibility_label(label)
+        .flex_row()
+        .items_center()
+        .h(px(size::SM))
+        .px_2()
+        .rounded(radius::md())
+        .transition_colors()
+        .duration(motion::BASE)
+        .style_with(move |s| {
+            if selected() {
+                s.bg(move || theme().secondary).text_color(move || theme().foreground)
+            } else {
+                s.text_color(move || theme().muted_foreground)
+            }
+        })
+        .hover(|s| s.text_color(move || theme().foreground))
+        .focus_visible(focus_ring)
+        .child(text(label).text_sm())
+}
+
+/// A row of segments for one choice, said as a radio group named `label`.
+pub fn segments(label: &'static str, items: impl IntoIterator<Item = AnyElement>) -> View {
+    view().flex_row().gap_1().role(AccessibilityRole::Radiogroup).label(label).children(items)
+}
+
+/// A figure: a number in Hero (24 light, tabular) over its label in Meta,
+/// said as one ("Commits, 8,123").
+pub fn figure(value: impl Fn() -> SharedString + Clone + 'static, label: &'static str) -> View {
+    let said = value.clone();
+    view()
+        .gap_1()
+        .min_w(px(0.0))
+        .role(AccessibilityRole::Text)
+        .label(move || SharedString::from(format!("{label}, {}", said())))
+        .child(Type::Hero.apply(text(value)).tabular_nums().number_of_lines(1).accessibility_elements_hidden(true))
+        .child(Type::Meta.apply(text(label)).accessibility_elements_hidden(true))
+}
+
+/// One block of a skeleton, `width` by `height` (a chart's bar).
+pub fn skeleton_block(width: impl Into<Length>, height: f32) -> View {
+    let width: Length = width.into();
+    view().w(width).h(px(height)).flex_shrink_0().rounded(radius::sm()).bg(t::skeleton)
+}
+
 /// "PULL REQUESTS" as screen readers say a title: "Pull requests".
 fn sentence(title: &str) -> String {
     let lower = title.to_lowercase();
@@ -1010,6 +1060,42 @@ pub fn item_row(
                 .child(Type::Body.apply(text(title)).truncate())
                 .child(Type::Meta.apply(text(meta.into())).truncate()),
         )
+}
+
+/// The share bar's width in a [`person_row`], and its count's.
+pub const PERSON_SHARE_W: f32 = 160.0;
+pub const PERSON_COUNT_W: f32 = 64.0;
+
+/// A person and their part of something (the Insights page's top
+/// contributors): their avatar (solid, 24), name (Body), a share bar in
+/// their colour and the count (Meta, tabular), 36 tall; a press does
+/// `on_press`, said by `spoken`.
+pub fn person_row(
+    name: &str,
+    email: &str,
+    count: &str,
+    share: f32,
+    spoken: SharedString,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    base_button()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .h(px(36.0))
+        .px_2()
+        .rounded(radius::md())
+        .accessibility_label(spoken)
+        .on_press(on_press)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(move || theme().secondary))
+        .active(|s| s.bg(move || theme().input).scale(motion::PRESS))
+        .focus_visible(focus_ring)
+        .child(avatar(name, email, 24.0, Tone::Solid))
+        .child(Type::Body.apply(text(name.to_owned())).truncate().flex_1().min_w(px(0.0)))
+        .child(super::charts::share_bar(share, hue_of(email)).w(px(PERSON_SHARE_W)).flex_shrink_0())
+        .child(Type::Meta.apply(text(count.to_owned())).tabular_nums().text_right().w(px(PERSON_COUNT_W)).flex_shrink_0())
 }
 
 /// What a commit's or a pull request's checks came to (docs/quality.md,

@@ -28,6 +28,9 @@
 //! | `rail-collapsed` | the rail folded to its tabs' marks (docs/design/rail.md) |
 //! | `open-recents` | Open repository's step: the shown repository and the folders beside it as recent ones |
 //! | `rail-collapsed-recents` | `open-recents` beside the folded rail |
+//! | `insights` | the Insights page, all time on the current branch (docs/design/insights.md) |
+//! | `insights-all` | the Insights page, all time on all branches |
+//! | `insights-loading` | the Insights page with its first read held for good: the skeleton |
 
 use std::time::Duration;
 
@@ -185,6 +188,17 @@ pub fn apply(store: Store) {
                 store.select_row(Some(row));
                 store.focus().history.set(true);
             }
+        }
+        "insights" | "insights-all" => {
+            if scene == "insights-all" {
+                store.set_insights_reach(crate::stats::Reach::All);
+            }
+            store.open_insights();
+        }
+        "insights-loading" => {
+            // Never released: the read waits after reading.
+            std::mem::forget(crate::store::insights_hold::hold_next());
+            store.open_insights();
         }
         "wip" => store.select(None),
         "changes-tree" => {
