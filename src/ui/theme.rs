@@ -263,6 +263,18 @@ pub fn row_fit(w: Option<f32>, refs: f32, graph: f32) -> RowFit {
 }
 /// The repository tabs' width.
 pub const RAIL_W: f32 = 184.0;
+/// The repository tabs folded to their marks: a tab's 24 pt mark with its
+/// 8 pt padding and 8 pt margin each side (docs/design/rail.md).
+pub const RAIL_COLLAPSED_W: f32 = 56.0;
+/// The width macOS's window controls (the traffic lights) take at the
+/// title bar's leading edge, when the window does not say
+/// (`title_bar().left`): the toolbar's text starts past it.
+pub const TRAFFIC_LIGHTS_W: f32 = 78.0;
+/// The Open repository step's card: its width, its filter band's height
+/// and its tallest.
+pub const RECENTS_W: f32 = 360.0;
+pub const RECENTS_FIELD_H: f32 = 40.0;
+pub const RECENTS_MAX_H: f32 = 420.0;
 /// The sidebar's width.
 pub const SIDEBAR_W: f32 = 236.0;
 /// The toolbar's height, which is also the window's title bar.

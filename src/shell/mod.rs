@@ -193,6 +193,8 @@ pub fn window() -> impl IntoElement {
     let ws = workspace();
     let prefs = prefs();
     toolbar::hide_title_bar();
+    // The rail's fold, which the toolbar follows too.
+    provide_context(rail::fold(prefs));
     let shown = computed(move || ws.active.get());
     let in_settings = move || prefs.shown.get();
     view()

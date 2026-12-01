@@ -87,6 +87,9 @@ pub struct Settings {
     /// The diff viewer's layout, whitespace and context (D1, D3), chosen
     /// in its header.
     pub diff: DiffOptions,
+    /// The repository rail is folded to its tabs' marks (View ▸ Collapse
+    /// Repositories, the rail's chevron).
+    pub rail_collapsed: bool,
 }
 
 impl Default for Settings {
@@ -99,6 +102,7 @@ impl Default for Settings {
             auto_fetch_minutes: None,
             side_pane_width: side_pane::DEFAULT,
             diff: DiffOptions::default(),
+            rail_collapsed: false,
         }
     }
 }
@@ -256,9 +260,11 @@ mod tests {
                 whitespace: crate::diff_options::Whitespace::All,
                 context: crate::diff_options::Context::Ten,
             },
+            rail_collapsed: true,
         };
         settings.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(r#""rail_collapsed": true"#), "{text}");
         assert!(text.contains(r#""layout": "split""#) && text.contains(r#""whitespace": "all""#), "{text}");
         assert!(text.contains(r#""pull": "rebase""#), "{text}");
         assert!(text.contains(r#""accent": "teal""#), "{text}");

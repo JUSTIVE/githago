@@ -24,6 +24,9 @@
 //! | `dock-counts` | HEAD on `main`, 2 ahead of its upstream and 3 behind: the dock's count badges |
 //! | `entrance-30`, `entrance-60` | the first read's entrance held at 30 % or 60 % of its progress: the graph part drawn, nodes popping, text fading |
 //! | `dock-running` | `dock-counts` with a Fetch in flight: Fetch on the accent tint, Pull and Push dimmed |
+//! | `rail-collapsed` | the rail folded to its tabs' marks (docs/design/rail.md) |
+//! | `open-recents` | Open repository's step: the shown repository and the folders beside it as recent ones |
+//! | `rail-collapsed-recents` | `open-recents` beside the folded rail |
 
 use std::time::Duration;
 
@@ -61,6 +64,10 @@ pub fn prepare() -> bool {
 /// and the gh answer and the fetch note faked for the shot.
 pub fn apply_root() {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
+    if scene.starts_with("rail-collapsed") || scene == "open-recents" {
+        rail_scene(&scene);
+        return;
+    }
     if !scene.starts_with("settings") {
         return;
     }
@@ -95,6 +102,36 @@ pub fn apply_root() {
             }
         }
         _ => {}
+    });
+}
+
+/// The rail's scenes: folded, and Open repository's step listing the
+/// shown repository (open) and the folders beside it (to reopen).
+fn rail_scene(scene: &str) {
+    let prefs = crate::prefs::prefs();
+    let ws = crate::workspace::workspace();
+    if scene.starts_with("rail-collapsed") {
+        prefs.update(|s| s.rail_collapsed = true);
+    }
+    if !scene.ends_with("recents") {
+        return;
+    }
+    set_timeout(Duration::from_millis(1500), move || {
+        let Some(repo) = ws.current() else { return };
+        let dir = repo.store.dir.with(|d| d.clone());
+        let mut beside: Vec<std::path::PathBuf> = dir
+            .parent()
+            .and_then(|p| std::fs::read_dir(p).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir() && *p != dir && p.join(".git").exists())
+            .collect();
+        beside.sort();
+        beside.truncate(5);
+        let mut recents = vec![crate::workspace::Recent { dir, tab: Some(repo.id) }];
+        recents.extend(beside.into_iter().map(|dir| crate::workspace::Recent { dir, tab: None }));
+        ws.recents.set(Some(recents));
     });
 }
 

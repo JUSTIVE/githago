@@ -74,6 +74,18 @@ pub fn use_settings_file(file: impl Into<PathBuf>) {
     *SETTINGS_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file.into());
 }
 
+/// Where [`App`] keeps its tabs and recent repositories, set by
+/// [`use_workspace_file`].
+static WORKSPACE_FILE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Makes the app read and save its workspace (the tabs and the recent
+/// repositories) at `file`, a test's temporary file, in place of the
+/// user's; the repositories given to [`open_repository`] are added to its
+/// tabs, the first shown. Call before the app starts.
+pub fn use_workspace_file(file: impl Into<PathBuf>) {
+    *WORKSPACE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file.into());
+}
+
 /// The settings file of this run, if any (`settings::file_for`).
 fn settings_file(testing: bool) -> Option<PathBuf> {
     let given = SETTINGS_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -98,7 +110,8 @@ impl Launch {
     /// Reads the settings and the tabs to open (git for the argument's
     /// top level, workspace.json read and written): blocking work.
     fn read() -> Self {
-        let testing = !REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty();
+        let testing = !REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+            || WORKSPACE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
         let settings_file = settings_file(testing);
         let (values, note) = settings_file.as_deref().map(settings::Settings::load).unwrap_or_default();
         let (tabs, tabs_file) = initial_tabs(values.reopen_at_launch);
@@ -159,14 +172,28 @@ fn initial_tabs(reopen: bool) -> (workspace::Saved, Option<PathBuf>) {
         return (workspace::Saved::default(), None);
     }
     let given = std::mem::take(&mut *REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    // A test's workspace file: its tabs, with the given ones added.
+    if let Some(file) = WORKSPACE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+        let mut saved = if reopen { workspace::Saved::read(&file) } else { workspace::Saved::default() };
+        let first = given.first().cloned();
+        for dir in given {
+            saved = saved.with(dir);
+        }
+        saved.repos.retain(|r| r.exists());
+        if let Some(first) = first {
+            saved.active = saved.repos.iter().position(|r| *r == first);
+        }
+        let _ = saved.write(&file);
+        return (saved, Some(file));
+    }
     if !given.is_empty() {
-        return (workspace::Saved { repos: given, active: Some(0) }, None);
+        return (workspace::Saved { repos: given, active: Some(0), ..workspace::Saved::default() }, None);
     }
     // A throwaway run (screenshots, reviews): the argument's repository
     // alone, and the saved tabs neither read nor written.
     if std::env::var_os("GITHAGO_EPHEMERAL").is_some() {
         let dir = std::env::args_os().nth(1).map(PathBuf::from).and_then(|d| toplevel(&d));
-        return (workspace::Saved { repos: dir.into_iter().collect(), active: Some(0) }, None);
+        return (workspace::Saved { repos: dir.into_iter().collect(), active: Some(0), ..workspace::Saved::default() }, None);
     }
     let file = workspace::default_file();
     // Reopen at launch off: only the repository githago was started in.

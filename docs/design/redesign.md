@@ -64,6 +64,9 @@ spans everything right of the rail; it is also the title bar.
 
 ### 2.2 Rail (`src/shell/rail.rs`), 184 wide, `rail` fill
 
+Folded to 56 (its tabs' marks), and Open repository's recent-repositories
+step: see `docs/design/rail.md`.
+
 - Top padding: `title_bar().top`, at least `TOOLBAR_H` (52), as today.
 - Header: Eyebrow `REPOSITORIES`, 16 pt from the leading edge, 8 pt below it.
 - Tabs: 44 tall, `mx 8`, `px 8`, radius `radius::md()`, 2 pt apart.

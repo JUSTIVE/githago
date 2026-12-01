@@ -26,6 +26,9 @@ pub fn hide_title_bar() {
     current_window().set(attributes);
 }
 
+/// The toolbar's leading padding beside an unfolded rail (`px_3`).
+const LEAD: f32 = 12.0;
+
 /// The top bar: the window's drag area, the repository's name, its branch
 /// and remote status, and Search.
 pub fn toolbar() -> impl IntoElement {
@@ -39,13 +42,17 @@ pub fn toolbar() -> impl IntoElement {
         None => r.fetch_note.with(Option::is_some).then(|| "· Couldn't fetch".to_owned()),
     };
     let quiet = move || r.running.get().is_none() && (r.background.get() || r.fetch_note.with(Option::is_some));
+    // Past the window's controls, which reach over the toolbar's leading
+    // end while the rail is folded (and glide with it).
+    let fold = use_context::<crate::ui::controls::RailFold>();
     view()
         .h(px(t::TOOLBAR_H))
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .gap_4()
-        .px_3()
+        .pl(move || px(super::rail::toolbar_lead(fold, LEAD)))
+        .pr_3()
         .window_drag(true)
         .bg(move || theme().background)
         .border_b_1()
@@ -55,6 +62,7 @@ pub fn toolbar() -> impl IntoElement {
                 .flex_1()
                 .min_w(px(0.0))
                 .gap(px(2.0))
+                .test_id("toolbar-title")
                 .child(Type::Title.apply(text(move || store.snapshot.with(|s| s.name.clone()))).truncate())
                 .child(
                     view()
