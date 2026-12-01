@@ -2,7 +2,6 @@
 //! headless (docs/design/finding-things.md, section 5;
 //! specs/FileViewRefresh.tla).
 
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;

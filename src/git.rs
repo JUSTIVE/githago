@@ -329,6 +329,10 @@ pub const HISTORY_PAGE: usize = 2000;
 impl Snapshot {
     /// Reads the repository that contains `dir`, its history to the first
     /// [`HISTORY_PAGE`] commits.
+    ///
+    /// # Errors
+    ///
+    /// git's reason.
     pub fn load(dir: &Path) -> Result<Self, String> {
         Self::load_upto(dir, HISTORY_PAGE)
     }
@@ -379,21 +383,8 @@ impl Snapshot {
         let (head, commits, status, refs, stashes, worktrees) = std::thread::scope(|s| {
             let head = s.spawn(|| git(at, &["symbolic-ref", "--quiet", "--short", "HEAD"]));
             let log = s.spawn(|| {
-                git(
-                    at,
-                    &[
-                        "log",
-                        "--branches",
-                        "--remotes",
-                        "--tags",
-                        "HEAD",
-                        "--topo-order",
-                        "-n",
-                        &n,
-                        LOG_FORMAT,
-                    ],
-                )
-                .map(|out| parse_log(&out))
+                git(at, &["log", "--branches", "--remotes", "--tags", "HEAD", "--topo-order", "-n", &n, LOG_FORMAT])
+                    .map(|out| parse_log(&out))
             });
             let status = s.spawn(|| {
                 // The changed files' stat data, taken after the status
@@ -424,7 +415,24 @@ impl Snapshot {
         let worktrees = worktrees.unwrap_or_default();
         let more = commits.len() >= limit;
         let operation = crate::operation::Operation::read(&root, &git_dir, head.as_deref(), &local, &remote, &commits);
-        Ok(Self { root, git_dir, common_dir, name, head, commits, more, unstaged, staged, files, local, remote, tags, stashes, worktrees, operation })
+        Ok(Self {
+            root,
+            git_dir,
+            common_dir,
+            name,
+            head,
+            commits,
+            more,
+            unstaged,
+            staged,
+            files,
+            local,
+            remote,
+            tags,
+            stashes,
+            worktrees,
+            operation,
+        })
     }
 }
 
@@ -730,7 +738,9 @@ impl StashOp {
         if conflicted > 0 {
             return Ok(true);
         }
-        Err(format!("Couldn't {verb} “{label}”: your uncommitted changes to these files are in the way. Commit or stash them first.\n\n{error}"))
+        Err(format!(
+            "Couldn't {verb} “{label}”: your uncommitted changes to these files are in the way. Commit or stash them first.\n\n{error}"
+        ))
     }
 }
 
@@ -752,16 +762,32 @@ pub fn stash_files(root: &Path, id: &str) -> Result<Vec<FileChange>, String> {
 pub enum BranchOp {
     /// A new branch `name` at `from` (a branch or commit); with `switch`,
     /// checked out (`git switch -c`), carrying the changes along.
-    Create { name: String, from: String, switch: bool },
-    Rename { from: String, to: String },
+    Create {
+        name: String,
+        from: String,
+        switch: bool,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
     /// `git branch -d`, or with `force` `-D` (commits only it has are
     /// lost). With `expect` (a delete the user confirmed), neither: the
     /// count is checked again against what was confirmed and the ref is
     /// removed by compare-and-delete ([`Confirmed`]); `force` is then
     /// needed only for a count above 0.
-    Delete { name: String, force: bool, expect: Option<Confirmed> },
-    SetUpstream { name: String, upstream: String },
-    UnsetUpstream { name: String },
+    Delete {
+        name: String,
+        force: bool,
+        expect: Option<Confirmed>,
+    },
+    SetUpstream {
+        name: String,
+        upstream: String,
+    },
+    UnsetUpstream {
+        name: String,
+    },
 }
 
 impl BranchOp {
@@ -794,9 +820,7 @@ impl BranchOp {
                     }
                 })
             }
-            Self::SetUpstream { name, upstream } => {
-                git(root, &["branch", &format!("--set-upstream-to={upstream}"), "--", name]).map(drop)
-            }
+            Self::SetUpstream { name, upstream } => git(root, &["branch", &format!("--set-upstream-to={upstream}"), "--", name]).map(drop),
             Self::UnsetUpstream { name } => git(root, &["branch", "--unset-upstream", "--", name]).map(drop),
         }
     }
@@ -855,9 +879,8 @@ impl Tips {
     ///
     /// git's reason when the branch is not there.
     pub fn read(root: &Path, name: &str, upstream: Option<&str>) -> Result<Self, String> {
-        let commit = |rev: &str| {
-            git(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).ok().map(|s| s.trim().to_owned())
-        };
+        let commit =
+            |rev: &str| git(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).ok().map(|s| s.trim().to_owned());
         let tip = commit(&format!("refs/heads/{name}")).ok_or_else(|| format!("There is no branch {name}."))?;
         let upstream = upstream.and_then(|u| commit(u).map(|at| (u.to_owned(), at)));
         Ok(Self { tip, head: commit("HEAD"), upstream })
@@ -953,6 +976,11 @@ pub enum Op {
 }
 
 impl Op {
+    /// Runs the operation in `root`.
+    ///
+    /// # Errors
+    ///
+    /// git's reason.
     pub fn run(&self, root: &Path) -> Result<(), String> {
         match self {
             Op::Stage(paths) if paths.is_empty() => git(root, &["add", "--all"]).map(drop),
@@ -960,7 +988,8 @@ impl Op {
             Op::Unstage(paths) => {
                 // An unborn branch has no HEAD to restore the index from.
                 let born = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
-                let args: &[&str] = if born { &[LITERAL, "restore", "--staged", "--"] } else { &[LITERAL, "rm", "--cached", "-r", "--quiet", "--"] };
+                let args: &[&str] =
+                    if born { &[LITERAL, "restore", "--staged", "--"] } else { &[LITERAL, "rm", "--cached", "-r", "--quiet", "--"] };
                 let all = [String::from(".")];
                 git(root, &with_paths(args, if paths.is_empty() { &all } else { paths })).map(drop)
             }
@@ -1123,14 +1152,13 @@ pub fn snapshot(root: &Path, paths: Option<&[String]>, message: &str) -> Result<
         std::fs::copy(&index, &temp).map_err(|e| format!("{}: {e}", index.display()))?;
     }
     let in_temp = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .env("GIT_INDEX_FILE", &temp)
-            .output()
-            .map_err(|e| format!("git: {e}"))?;
-        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+        let out =
+            Command::new("git").arg("-C").arg(root).args(args).env("GIT_INDEX_FILE", &temp).output().map_err(|e| format!("git: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        }
     };
     let tree = match paths {
         Some(paths) => in_temp(&with_paths(&[LITERAL, "add", "--all", "--force", "--"], paths)),
@@ -1350,6 +1378,11 @@ pub struct CommitDetail {
 }
 
 impl CommitDetail {
+    /// Commit `id`'s message and the files it changed against `parent`.
+    ///
+    /// # Errors
+    ///
+    /// git's reason.
     pub fn load(root: &Path, id: &str, parent: Option<&str>) -> Result<Self, String> {
         let message = git(root, &["log", "-1", "--format=%B", id])?.trim_end().to_owned();
         let names = match parent {
@@ -1452,17 +1485,18 @@ impl Remote {
         }
     }
 
+    /// Runs it against `root`'s remotes.
+    ///
+    /// # Errors
+    ///
+    /// git's reason.
     pub fn run(self, root: &Path) -> Result<(), String> {
         match self {
             Self::Fetch => git(root, FETCH).map(drop),
             Self::Pull(strategy) => pull(root, strategy),
             Self::Push => {
                 let upstream = git(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).is_ok();
-                if upstream {
-                    git(root, &["push"]).map(drop)
-                } else {
-                    git(root, &["push", "--set-upstream", "origin", "HEAD"]).map(drop)
-                }
+                if upstream { git(root, &["push"]).map(drop) } else { git(root, &["push", "--set-upstream", "origin", "HEAD"]).map(drop) }
             }
         }
     }
@@ -1647,9 +1681,8 @@ impl GitInstall {
             return None;
         }
         let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        let path = std::env::var_os("PATH").and_then(|paths| {
-            std::env::split_paths(&paths).map(|d| d.join("git")).find(|p| p.is_file()).map(|p| p.display().to_string())
-        });
+        let path = std::env::var_os("PATH")
+            .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join("git")).find(|p| p.is_file()).map(|p| p.display().to_string()));
         Some(Self { version, path })
     }
 }
@@ -1892,7 +1925,8 @@ pub fn parse_refs(out: &str) -> (Vec<Ref>, Vec<Ref>, Vec<Ref>) {
         }
         let upstream = f.get(3).map(|u| u.trim()).filter(|u| !u.is_empty()).map(str::to_owned);
         let track = f.get(4).map_or_else(Track::default, |t| Track::parse(t));
-        let r = |name: &str| Ref { name: name.to_owned(), target: f[1].to_owned(), is_head: f[2] == "*", upstream: upstream.clone(), track };
+        let r =
+            |name: &str| Ref { name: name.to_owned(), target: f[1].to_owned(), is_head: f[2] == "*", upstream: upstream.clone(), track };
         if let Some(name) = f[0].strip_prefix("refs/heads/") {
             local.push(r(name));
         } else if let Some(name) = f[0].strip_prefix("refs/remotes/") {
@@ -2113,7 +2147,9 @@ mod tests {
     /// file, and Abort takes it back to where it was.
     #[test]
     fn a_pull_that_stops_on_a_conflict_is_left_in_progress() {
-        for (strategy, kind) in [(PullStrategy::Merge, crate::operation::Kind::Merge), (PullStrategy::Rebase, crate::operation::Kind::Rebase)] {
+        for (strategy, kind) in
+            [(PullStrategy::Merge, crate::operation::Kind::Merge), (PullStrategy::Rebase, crate::operation::Kind::Rebase)]
+        {
             let (base, mine) = diverged_on(&format!("conflict-{}", strategy.name()), "b.txt");
             let head = git(&mine, &["rev-parse", "HEAD"]).unwrap();
             Remote::Pull(strategy).run(&mine).unwrap();
@@ -2168,12 +2204,11 @@ mod tests {
     #[test]
     fn decorations_fold_a_tracking_remote_into_its_branch() {
         let commit = Commit {
-            refs: ["HEAD -> main", "origin/main", "origin/HEAD", "tag: v1", "feature/x", "origin/dev"]
-                .map(str::to_owned)
-                .to_vec(),
+            refs: ["HEAD -> main", "origin/main", "origin/HEAD", "tag: v1", "feature/x", "origin/dev"].map(str::to_owned).to_vec(),
             ..Commit::default()
         };
-        let remote = |name: &str| Ref { name: name.to_owned(), target: String::new(), is_head: false, upstream: None, track: Track::default() };
+        let remote =
+            |name: &str| Ref { name: name.to_owned(), target: String::new(), is_head: false, upstream: None, track: Track::default() };
         let remotes = [remote("origin/main"), remote("origin/dev")];
         let d = commit.decorations(&remotes);
         let names: Vec<(&str, RefKind, bool, bool)> = d.iter().map(|d| (d.name.as_str(), d.kind, d.head, d.remote_too)).collect();
@@ -2189,7 +2224,7 @@ mod tests {
         assert!(commit.is_head());
         let detached = Commit { refs: vec!["HEAD".to_owned()], ..Commit::default() };
         assert!(detached.is_head());
-        assert!(detached.decorations(&[]).is_empty());
+        assert_eq!(detached.decorations(&[]), Vec::new());
     }
 
     #[test]
@@ -2260,7 +2295,7 @@ mod tests {
         assert_eq!(load().staged.len(), 1);
         // Unstaging on an unborn branch.
         Op::Unstage(vec![]).run(&dir).unwrap();
-        assert!(load().staged.is_empty());
+        assert_eq!(load().staged, Vec::new());
 
         Op::Stage(vec![]).run(&dir).unwrap();
         assert!(Op::Commit { message: " ".into(), amend: false }.run(&dir).is_err());
@@ -2311,7 +2346,7 @@ mod tests {
         assert!(untracked.contains("+fresh"), "{untracked}");
 
         Op::Stage(vec!["a.txt".into()]).run(&dir).unwrap();
-        assert!(DiffSource::Unstaged("a.txt".into()).load(&dir).unwrap().is_empty());
+        assert_eq!(DiffSource::Unstaged("a.txt".into()).load(&dir).unwrap(), "");
         assert!(DiffSource::Staged("a.txt".into()).load(&dir).unwrap().contains("+two"));
         Op::Commit { message: "Second\n\nBody".into(), amend: false }.run(&dir).unwrap();
         let id = git(&dir, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
@@ -2324,9 +2359,10 @@ mod tests {
 
         let patch = DiffSource::Commit { id: root_id, parent: None, path: None }.load(&dir).unwrap();
         assert!(patch.contains("+one"), "{patch}");
-        let patch = DiffSource::Commit { id, parent: Some(git(&dir, &["rev-parse", "HEAD~1"]).unwrap().trim().into()), path: Some("a.txt".into()) }
-            .load(&dir)
-            .unwrap();
+        let patch =
+            DiffSource::Commit { id, parent: Some(git(&dir, &["rev-parse", "HEAD~1"]).unwrap().trim().into()), path: Some("a.txt".into()) }
+                .load(&dir)
+                .unwrap();
         assert!(patch.contains("-one") && patch.contains("+two"), "{patch}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2362,7 +2398,10 @@ mod tests {
         assert!(plain.contains("+    line 5"), "{plain}");
         let ignored = source.load_with(&dir, &opts(Whitespace::All, Context::Three)).unwrap();
         assert!(!ignored.contains("line 5\n+") && !ignored.contains("+    line 5") && ignored.contains("+LINE 20"), "{ignored}");
-        assert!(source.load_with(&dir, &opts(Whitespace::Amount, Context::Three)).unwrap().contains("+    line 5"), "-b keeps new indentation");
+        assert!(
+            source.load_with(&dir, &opts(Whitespace::Amount, Context::Three)).unwrap().contains("+    line 5"),
+            "-b keeps new indentation"
+        );
 
         let zero = source.load_with(&dir, &opts(Whitespace::Show, Context::None)).unwrap();
         assert!(zero.contains("@@ -20 +20 @@"), "{zero}");
@@ -2672,7 +2711,12 @@ mod tests {
         let y = Snapshot::load(&dir).unwrap().local.into_iter().find(|r| r.name == "feature/y").unwrap();
         assert_eq!(y.track, Track { ahead: 2, behind: 3, gone: false });
         assert_eq!(unmerged(&dir, "feature/y", y.upstream.as_deref()).unwrap(), 2);
-        assert!(BranchOp::Delete { name: "feature/y".into(), force: false, expect: None }.run(&dir).unwrap_err().starts_with("Couldn't delete feature/y."));
+        assert!(
+            BranchOp::Delete { name: "feature/y".into(), force: false, expect: None }
+                .run(&dir)
+                .unwrap_err()
+                .starts_with("Couldn't delete feature/y.")
+        );
         BranchOp::UnsetUpstream { name: "feature/y".into() }.run(&dir).unwrap();
         assert!(git(&dir, &["rev-parse", "--abbrev-ref", "feature/y@{u}"]).is_err());
         BranchOp::Delete { name: "feature/y".into(), force: true, expect: None }.run(&dir).unwrap();

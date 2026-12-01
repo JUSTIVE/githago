@@ -1,6 +1,5 @@
 //! Blame by keyboard, headless (docs/design/finding-things.md, section 6).
 
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;

@@ -290,9 +290,10 @@ impl FileDiff {
 
     /// Whether every added and deleted line of the file is in `chosen`.
     fn all(&self, chosen: &[(usize, usize)], kind: Kind) -> bool {
-        self.hunks.iter().enumerate().all(|(h, hunk)| {
-            hunk.lines.iter().enumerate().all(|(i, l)| l.kind != kind || chosen.contains(&(h, i)))
-        })
+        self.hunks
+            .iter()
+            .enumerate()
+            .all(|(h, hunk)| hunk.lines.iter().enumerate().all(|(i, l)| l.kind != kind || chosen.contains(&(h, i))))
     }
 }
 
@@ -372,7 +373,8 @@ pub fn patch(file: &FileDiff, path: &str, chosen: &[(usize, usize)], apply: Appl
         }
         let mut body: Vec<(u8, &[u8], bool)> = Vec::new();
         let picked = |i: usize| chosen.contains(&(h, i));
-        let later_added = |from: usize| hunk.lines[from + 1..].iter().enumerate().any(|(j, l)| l.kind == Kind::Added && picked(from + 1 + j));
+        let later_added =
+            |from: usize| hunk.lines[from + 1..].iter().enumerate().any(|(j, l)| l.kind == Kind::Added && picked(from + 1 + j));
         for (i, line) in hunk.lines.iter().enumerate() {
             let text = line.text.as_slice();
             // The index's last line, with no newline, stays while lines
@@ -465,7 +467,11 @@ pub fn text_spans(file: &FileDiff) -> Vec<(usize, usize, usize, usize)> {
 /// `DiffHunk` gives them) is in.
 pub fn hunk_of_change(file: &FileDiff, old_start: usize, old_lines: usize, new_start: usize) -> Option<usize> {
     text_spans(file).iter().position(|&(o, on, n, nn)| {
-        if old_lines > 0 { (o..o + on).contains(&old_start) } else { (n..=n + nn).contains(&new_start) && (o..=o + on).contains(&old_start) }
+        if old_lines > 0 {
+            (o..o + on).contains(&old_start)
+        } else {
+            (n..=n + nn).contains(&new_start) && (o..=o + on).contains(&old_start)
+        }
     })
 }
 
@@ -650,7 +656,10 @@ mod tests {
     fn a_hunk_is_staged_alone() {
         let f = &parse(TWO.as_bytes())[0];
         let p = patch(f, "a.txt", &f.chosen(&Pick::Hunk(1)), Apply::Stage).unwrap();
-        assert_eq!(String::from_utf8(p).unwrap(), "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -10,3 +10,4 @@\n j\n k\n+K\n l\n");
+        assert_eq!(
+            String::from_utf8(p).unwrap(),
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -10,3 +10,4 @@\n j\n k\n+K\n l\n"
+        );
         let p = patch(f, "a.txt", &f.chosen(&Pick::Hunk(0)), Apply::Unstage).unwrap();
         assert!(String::from_utf8(p).unwrap().ends_with("@@ -1,4 +1,4 @@\n-a\n+A\n b\n c\n d\n"));
     }
@@ -781,7 +790,10 @@ diff --git a/c b/c\n--- a/c\n+++ b/c\n@@ -3 +3 @@ fn c\n-x\n+y\n";
     #[test]
     fn a_conflict_reads_as_a_diff() {
         let p = conflict_patch("a.txt", CONFLICT.as_bytes());
-        assert_eq!(p, "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +4,4 @@ 3-8\n one\n two\n-main line\n+feature line\n+more\n");
+        assert_eq!(
+            p,
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +4,4 @@ 3-8\n one\n two\n-main line\n+feature line\n+more\n"
+        );
         let f = &parse(p.as_bytes())[0];
         assert_eq!(f.hunks.len(), 1);
         assert_eq!(conflict_range(&f.hunks[0]), Some((3, 8)));

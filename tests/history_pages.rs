@@ -38,13 +38,7 @@ fn long_repo(n: usize) -> PathBuf {
         }
         stream.push('\n');
     }
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(&dir)
-        .args(["fast-import", "--quiet"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Command::new("git").arg("-C").arg(&dir).args(["fast-import", "--quiet"]).stdin(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(stream.as_bytes()).unwrap();
     assert!(child.wait().unwrap().success());
     git(&dir, &["reset", "--quiet", "--hard", "main"]);

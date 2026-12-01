@@ -24,7 +24,8 @@ fn facts(pr: &PullDetail) -> View {
     let mut lines = vec![fact_line(Icon::PullRequest, muted, format!("{} ← {}", pr.base, pr.head))];
     if let Some(words) = pr.mergeable_words() {
         let clean = pr.mergeable == "MERGEABLE";
-        let (glyph, tone): (Icon, fn() -> AdaptiveColor) = if clean { (Icon::Check, t::check_passed) } else { (Icon::Conflict, t::check_failed) };
+        let (glyph, tone): (Icon, fn() -> AdaptiveColor) =
+            if clean { (Icon::Check, t::check_passed) } else { (Icon::Conflict, t::check_failed) };
         lines.push(fact_line(glyph, tone, words));
     }
     if let Some(words) = pr.review_words() {
@@ -86,14 +87,7 @@ fn body(store: Store, pr: PullDetail) -> impl IntoElement {
                     ),
             )
             .child(section_header("DESCRIPTION", None))
-            .child(
-                Type::Body
-                    .apply(text(description))
-                    .px_4()
-                    .pb_4()
-                    .selectable(true)
-                    .when(empty_body, |t| t.text_color(muted)),
-            )
+            .child(Type::Body.apply(text(description)).px_4().pb_4().selectable(true).when(empty_body, |t| t.text_color(muted)))
             .children(checks.map(|c| checks_list(&c)))
             .child(section_header("COMMITS", Some(pr.commits.len())))
             .child(view().pb_2().children(pr.commits.into_iter().map(move |c| {

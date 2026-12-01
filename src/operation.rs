@@ -130,9 +130,8 @@ impl Operation {
                 let subject = subject_of(root, &id, commits);
                 op.other = format!("{} “{subject}”", short(&id));
                 op.stopped_at = Some(short(&id).to_owned());
-                op.sequence = read(&at("sequencer/todo")).is_some_and(|todo| {
-                    todo.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
-                });
+                op.sequence = read(&at("sequencer/todo"))
+                    .is_some_and(|todo| todo.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')));
                 return Some(op);
             }
         }
@@ -239,9 +238,7 @@ impl Operation {
             Kind::Rebase => (self.other.clone(), self.head.clone()),
             Kind::Am => (self.head.clone(), "the patch".to_owned()),
             Kind::Stash | Kind::Conflicts => (self.head.clone(), "the stash".to_owned()),
-            Kind::CherryPick | Kind::Revert => {
-                (self.head.clone(), self.other.split_whitespace().next().unwrap_or("theirs").to_owned())
-            }
+            Kind::CherryPick | Kind::Revert => (self.head.clone(), self.other.split_whitespace().next().unwrap_or("theirs").to_owned()),
             Kind::Merge => (self.head.clone(), self.other.clone()),
         }
     }
@@ -396,10 +393,12 @@ impl MergePlan {
     ///
     /// git's reason.
     pub fn count(root: &Path, other: &str) -> Result<Self, String> {
-        let commit = |rev: &str| git(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).map(|s| s.trim().to_owned());
+        let commit =
+            |rev: &str| git(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).map(|s| s.trim().to_owned());
         let head = commit("HEAD").map_err(|_| "There is no commit to merge into yet.".to_owned())?;
         let tip = commit(other).map_err(|_| format!("There is no {other}."))?;
-        let commits = git(root, &["rev-list", "--count", &format!("{head}..{tip}")])?.trim().parse().map_err(|e| format!("git rev-list: {e}"))?;
+        let commits =
+            git(root, &["rev-list", "--count", &format!("{head}..{tip}")])?.trim().parse().map_err(|e| format!("git rev-list: {e}"))?;
         let fast_forward = git(root, &["merge-base", "--is-ancestor", &head, &tip]).is_ok();
         Ok(Self { head, tip, commits, fast_forward })
     }
@@ -565,7 +564,10 @@ pub fn apply_part(root: &Path, source: &DiffSource, shown: &str, pick: &Pick, ap
         }
         return Err(format!("Couldn't {verb} {what} of {name}.\n\n{e}"));
     }
-    let (staged, unstaged) = crate::git::parse_status(&git(root, &["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", &path])?);
+    let (staged, unstaged) = crate::git::parse_status(&git(
+        root,
+        &["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", &path],
+    )?);
     let staged_side = matches!(source, DiffSource::Staged(_));
     let (mine, other) = if staged_side { (staged.first(), unstaged.first()) } else { (unstaged.first(), staged.first()) };
     Ok(match (mine, other) {
@@ -751,7 +753,8 @@ impl PushPlan {
     ///
     /// When HEAD is detached or the branch has no upstream.
     pub fn count(root: &Path) -> Result<Self, String> {
-        let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| "HEAD is detached: check out a branch to push.".to_owned())?;
+        let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .map_err(|_| "HEAD is detached: check out a branch to push.".to_owned())?;
         let branch = branch.trim().to_owned();
         let upstream = git(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
             .map_err(|_| format!("{branch} has no upstream to force push to."))?
@@ -759,7 +762,9 @@ impl PushPlan {
             .to_owned();
         let remote = git(root, &["config", "--get", &format!("branch.{branch}.remote")])?.trim().to_owned();
         let merge = git(root, &["config", "--get", &format!("branch.{branch}.merge")])?.trim().to_owned();
-        let count = |range: String| -> Result<usize, String> { git(root, &["rev-list", "--count", &range])?.trim().parse().map_err(|e| format!("git rev-list: {e}")) };
+        let count = |range: String| -> Result<usize, String> {
+            git(root, &["rev-list", "--count", &range])?.trim().parse().map_err(|e| format!("git rev-list: {e}"))
+        };
         let replaced = count(format!("{branch}..{upstream}"))?;
         let pushed = count(format!("{upstream}..{branch}"))?;
         Ok(Self { branch, upstream, remote, merge, replaced, pushed })
@@ -797,7 +802,8 @@ pub type RemoteUrl = (String, String);
 ///
 /// git's reason.
 pub fn remotes(root: &Path) -> Result<Vec<RemoteUrl>, String> {
-    let out = git(root, &["config", "--get-regexp", r"^remote\..*\.url$"]).or_else(|e| if e.is_empty() { Ok(String::new()) } else { Err(e) })?;
+    let out =
+        git(root, &["config", "--get-regexp", r"^remote\..*\.url$"]).or_else(|e| if e.is_empty() { Ok(String::new()) } else { Err(e) })?;
     let mut list: Vec<RemoteUrl> = out
         .lines()
         .filter_map(|l| {
@@ -1063,7 +1069,9 @@ mod tests {
 
     #[test]
     fn a_conflict_as_git_wrote_it_is_not_edited() {
-        for (name, style, rebase) in [("merge", "merge", false), ("diff3", "diff3", false), ("zdiff3", "zdiff3", false), ("rebase", "merge", true)] {
+        for (name, style, rebase) in
+            [("merge", "merge", false), ("diff3", "diff3", false), ("zdiff3", "zdiff3", false), ("rebase", "merge", true)]
+        {
             let dir = stopped(name, style, rebase);
             assert!(!edited_since_stop(&dir, "a.txt"), "{name}: as git wrote it");
             // Edited before githago ever read it: no remembered hash to trust.

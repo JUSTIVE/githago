@@ -7,10 +7,10 @@ use nsh_base::{button, theme};
 use nsh_core::{element::desktop::title_bar, prelude::*};
 
 use crate::prefs::{Prefs, prefs};
+use crate::store::Store;
 use crate::ui::controls::{focus_ring, icon_button, monogram, rail_item};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
-use crate::store::Store;
 use crate::workspace::{Repo, Workspace, workspace};
 
 /// A tab's height, and the gap between tabs.
@@ -148,18 +148,19 @@ pub fn rail() -> impl IntoElement {
         .pt(move || title_bar().top.max(px(t::TOOLBAR_H)))
         .window_drag(true)
         .child(Type::Eyebrow.apply(text("REPOSITORIES")).px_4().pb_2())
-        .child(
-            scroll().flex_1().child(
-                view()
-                    .relative()
-                    .gap(px(TAB_GAP))
-                    .child(selection(ws, prefs))
-                    .child(each(ws.repos, |r: &Repo| r.id, move |r, _| {
-                        let repo = r.get_untracked();
-                        tab(ws, prefs, repo.id, repo.store)
-                    })),
-            ),
-        )
+        .child(scroll().flex_1().child(view().relative().gap(px(TAB_GAP)).child(selection(ws, prefs)).child(each(
+            ws.repos,
+            |r: &Repo| r.id,
+            move |r, _| {
+                let repo = r.get_untracked();
+                tab(ws, prefs, repo.id, repo.store)
+            },
+        ))))
         .child(rail_item(Icon::Plus, "Open repository", || false, move || ws.pick()))
-        .child(rail_item(Icon::Settings, "Settings", move || prefs.shown.get(), move || prefs.open()).element_ref(&back).mt(px(TAB_GAP)).mb_3())
+        .child(
+            rail_item(Icon::Settings, "Settings", move || prefs.shown.get(), move || prefs.open())
+                .element_ref(&back)
+                .mt(px(TAB_GAP))
+                .mb_3(),
+        )
 }

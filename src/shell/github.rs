@@ -59,7 +59,9 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
                     .px(px(6.0))
                     .h(px(size::LIST_ROW))
                     .style_when(move || unavailable().is_some(), Styled::hidden)
-                    .child(glyph_button(Some(Icon::Plus), "Create pull request", Variant::Ghost, Size::Sm, move || store.create_pull_request()))
+                    .child(glyph_button(Some(Icon::Plus), "Create pull request", Variant::Ghost, Size::Sm, move || {
+                        store.create_pull_request();
+                    }))
                     .child(view().flex_1())
                     .child(icon_button(Icon::Fetch, "Refresh pull requests", move || store.refresh_hub())),
             )
@@ -105,9 +107,16 @@ pub fn issues(store: Store) -> impl IntoElement {
             |i, _| {
                 let i = i.get_untracked();
                 let url = i.url;
-                item_row(Icon::Issue, format!("#{} {}", i.number, i.title), i.author.login, AccessibilityRole::Link, || false, move || {
-                    drop(open_url(url.clone()));
-                })
+                item_row(
+                    Icon::Issue,
+                    format!("#{} {}", i.number, i.title),
+                    i.author.login,
+                    AccessibilityRole::Link,
+                    || false,
+                    move || {
+                        drop(open_url(url.clone()));
+                    },
+                )
             },
         )),
     )

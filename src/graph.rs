@@ -69,13 +69,12 @@ pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) ->
         lanes[lane] = parents.next();
         let mut forks_out = 0u64;
         for parent in parents {
-            let target = match lanes.iter().position(|l| *l == Some(parent)) {
-                Some(i) => i,
-                None => {
-                    let i = free_slot(&mut lanes);
-                    lanes[i] = Some(parent);
-                    i
-                }
+            let target = if let Some(i) = lanes.iter().position(|l| *l == Some(parent)) {
+                i
+            } else {
+                let i = free_slot(&mut lanes);
+                lanes[i] = Some(parent);
+                i
             };
             forks_out |= bit(target);
         }
@@ -97,13 +96,12 @@ pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) ->
     rows
 }
 
-fn free_slot<'a>(lanes: &mut Vec<Option<&'a str>>) -> usize {
-    match lanes.iter().position(Option::is_none) {
-        Some(i) => i,
-        None => {
-            lanes.push(None);
-            lanes.len() - 1
-        }
+fn free_slot(lanes: &mut Vec<Option<&str>>) -> usize {
+    if let Some(i) = lanes.iter().position(Option::is_none) {
+        i
+    } else {
+        lanes.push(None);
+        lanes.len() - 1
     }
 }
 
@@ -197,6 +195,7 @@ pub struct Stroke {
 
 /// The strokes of `row` at `g`: lines first, then curves. Lines stop at
 /// the node's edge (`g.edge`), so the node needs no knock-out ring.
+#[allow(clippy::similar_names)] // x of the lane, x of lane j: the geometry's own names
 pub fn strokes(row: &Row, g: Geometry) -> Vec<Stroke> {
     let lane = row.lane as usize;
     let (h, m, xl) = (g.row_h, g.mid(), g.x(lane));
@@ -225,6 +224,7 @@ pub fn strokes(row: &Row, g: Geometry) -> Vec<Stroke> {
 /// along the middle from the node's edge, then turns a quarter into lane
 /// `j`'s vertical. A turn too wide for the gap left by the node is
 /// narrowed into an elliptical quarter, so it still starts at the edge.
+#[allow(clippy::many_single_char_names)] // h, m, x, y: the drawing's coordinates
 fn join(g: Geometry, lane: usize, j: usize, above: bool) -> Stroke {
     let (h, m) = (g.row_h, g.mid());
     let (xl, xj) = (g.x(lane), g.x(j));

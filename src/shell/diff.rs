@@ -48,12 +48,22 @@ pub fn layout_segments(store: Store) -> impl IntoElement {
     view()
         .flex_row()
         .gap_1()
-        .child(segment(Icon::Unified, "Unified", move || layout(store) == DiffLayout::Unified, move || {
-            set_options(|o| o.layout = Layout::Unified);
-        }))
-        .child(segment(Icon::Split, "Split", move || layout(store) == DiffLayout::Split, move || {
-            set_options(|o| o.layout = Layout::Split);
-        }))
+        .child(segment(
+            Icon::Unified,
+            "Unified",
+            move || layout(store) == DiffLayout::Unified,
+            move || {
+                set_options(|o| o.layout = Layout::Unified);
+            },
+        ))
+        .child(segment(
+            Icon::Split,
+            "Split",
+            move || layout(store) == DiffLayout::Split,
+            move || {
+                set_options(|o| o.layout = Layout::Split);
+            },
+        ))
 }
 
 /// The diff's whitespace and context options (D3), in a menu under the
@@ -176,7 +186,11 @@ impl DiffMotion {
         self.closing.replace(Some(at));
         spawn(async move {
             self.pane
-                .play(motion::exit(motion::FAST, Easing::EaseIn, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::SLIDE)]))
+                .play(motion::exit(
+                    motion::FAST,
+                    Easing::EaseIn,
+                    &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::SLIDE)],
+                ))
                 .await;
             if self.closing.with(|c| *c == Some(at)) && store.diff_opens.get_untracked() == at {
                 self.closing.replace(None);
@@ -376,7 +390,8 @@ fn confirm_discard_part(store: Store, source: DiffSource, pick: Pick, what: Stri
         "They go back to how they are in the index. A copy of the file's changes goes on the stash list as “githago discard: {path} ({what})”: apply it there to get them back."
     );
     spawn(async move {
-        let answer = alert_dialog().title(title).description(description).cancel("cancel", "Cancel").destructive("ok", "Discard").show().await;
+        let answer =
+            alert_dialog().title(title).description(description).cancel("cancel", "Cancel").destructive("ok", "Discard").show().await;
         if matches!(answer, Ok(r) if r.action.as_deref() == Some("ok")) {
             committed();
             store.apply_part(source, pick, Apply::Discard, what);
@@ -618,11 +633,16 @@ fn conflict_actions(shown: Shown) -> impl IntoElement {
                 _ => theirs,
             }
         };
-        button(move || SharedString::from(format!("Take {}", cut(&words()))), Variant::Ghost, Size::Sm, move || {
-            if let Some(p) = path() {
-                super::changes::confirm_take(store, p, take, words(), |_| {});
-            }
-        })
+        button(
+            move || SharedString::from(format!("Take {}", cut(&words()))),
+            Variant::Ghost,
+            Size::Sm,
+            move || {
+                if let Some(p) = path() {
+                    super::changes::confirm_take(store, p, take, words(), |_| {});
+                }
+            },
+        )
         .accessibility_label(move || Some(SharedString::from(format!("Take {}'s version of {}", words(), name()))))
         .disabled(busy)
     };
@@ -632,11 +652,15 @@ fn conflict_actions(shown: Shown) -> impl IntoElement {
         .gap_2()
         .style_when(move || path().is_none(), Styled::hidden)
         .child(
-            icon_button_bound(Icon::External, move || SharedString::from(format!("Open {} in editor", name())), move || {
-                if let Some(p) = path() {
-                    store.open_in_editor(&p);
-                }
-            })
+            icon_button_bound(
+                Icon::External,
+                move || SharedString::from(format!("Open {} in editor", name())),
+                move || {
+                    if let Some(p) = path() {
+                        store.open_in_editor(&p);
+                    }
+                },
+            )
             .style_when(binary, Styled::hidden),
         )
         .child(take(Take::Ours))
@@ -699,11 +723,15 @@ fn file_more(shown: Shown) -> impl IntoElement {
     let path = move || store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
     let name = move || path().map(|p| p.rsplit('/').next().unwrap_or_default().to_owned()).unwrap_or_default();
     let more = element_ref();
-    icon_button_bound(Icon::More, move || SharedString::from(format!("More actions for {}", name())), move || {
-        if let Some(p) = path() {
-            super::file_menu::open_under(store, p, more);
-        }
-    })
+    icon_button_bound(
+        Icon::More,
+        move || SharedString::from(format!("More actions for {}", name())),
+        move || {
+            if let Some(p) = path() {
+                super::file_menu::open_under(store, p, more);
+            }
+        },
+    )
     .element_ref(&more)
     .style_when(move || path().is_none(), Styled::hidden)
 }
@@ -720,11 +748,13 @@ fn notice(shown: Shown) -> impl IntoElement {
             Load::Ready(_) if held => Some(facts.notice().into()),
             Load::Ready(_) if image && !conflict => None,
             Load::Ready(_) if conflict && binary => Some("Binary file in conflict: take one side.".into()),
-            Load::Ready(p) if p.trim().is_empty() && conflict => Some("No conflicts left in this file. Mark it resolved to stage it.".into()),
+            Load::Ready(p) if p.trim().is_empty() && conflict => {
+                Some("No conflicts left in this file. Mark it resolved to stage it.".into())
+            }
             Load::Ready(p) if p.trim().is_empty() => Some("No changes in this file".into()),
-            Load::Ready(_) => shown.file.with(|f| {
-                f.as_ref().filter(|f| f.hunks.is_empty()).and_then(FileDiff::refusal).map(|r| SharedString::from(r.message()))
-            }),
+            Load::Ready(_) => shown
+                .file
+                .with(|f| f.as_ref().filter(|f| f.hunks.is_empty()).and_then(FileDiff::refusal).map(|r| SharedString::from(r.message()))),
             Load::Loading => None,
         }
     };
@@ -740,10 +770,12 @@ fn notice(shown: Shown) -> impl IntoElement {
         .justify_center()
         .gap_3()
         .style_when(move || message().is_none() && !loading(), Styled::hidden)
-        .child(Type::Body.apply(text(move || message().unwrap_or_default())).text_color(move || theme().muted_foreground).style_when(
-            move || message().is_none(),
-            Styled::hidden,
-        ))
+        .child(
+            Type::Body
+                .apply(text(move || message().unwrap_or_default()))
+                .text_color(move || theme().muted_foreground)
+                .style_when(move || message().is_none(), Styled::hidden),
+        )
         // A large diff (D4) is drawn only when asked: drawing it all at
         // once would hold the window up.
         .child(
@@ -902,11 +934,9 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
             return;
         }
         shown.pressed.replace(None);
-        set_timeout(std::time::Duration::ZERO, move || {
-            match shown.buttons.try_with(|b| b.get(&(n, act))).flatten() {
-                Some(button) => button.focus(),
-                None => shown.back.focus(),
-            }
+        set_timeout(std::time::Duration::ZERO, move || match shown.buttons.try_with(|b| b.get(&(n, act))).flatten() {
+            Some(button) => button.focus(),
+            None => shown.back.focus(),
         });
     });
     view()

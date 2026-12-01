@@ -168,11 +168,7 @@ impl RawCheck {
     fn check(self) -> Check {
         let url = self.details_url.or(self.target_url).filter(|u| !u.is_empty());
         if self.kind == "StatusContext" || (self.name.is_none() && self.context.is_some()) {
-            Check {
-                name: self.context.unwrap_or_default(),
-                state: CheckState::of_state(self.state.as_deref().unwrap_or("PENDING")),
-                url,
-            }
+            Check { name: self.context.unwrap_or_default(), state: CheckState::of_state(self.state.as_deref().unwrap_or("PENDING")), url }
         } else {
             Check {
                 name: self.name.unwrap_or_default(),
@@ -539,16 +535,28 @@ impl SignIn {
 }
 
 /// Opens GitHub's page for a new pull request from the current branch.
+///
+/// # Errors
+///
+/// gh's reason.
 pub fn create_pull_request(root: &Path) -> Result<(), String> {
     run(root, &["pr", "create", "--web"]).map(drop)
 }
 
 /// Opens the repository's page on GitHub.
+///
+/// # Errors
+///
+/// gh's reason.
 pub fn browse(root: &Path) -> Result<(), String> {
     run(root, &["browse"]).map(drop)
 }
 
 /// Checks out pull request `number` as a local branch.
+///
+/// # Errors
+///
+/// gh's reason.
 pub fn checkout_pull_request(root: &Path, number: u64) -> Result<(), String> {
     run(root, &["pr", "checkout", &number.to_string()]).map(drop)
 }
@@ -583,13 +591,9 @@ fn gh_command() -> Command {
 fn run(root: &Path, args: &[&str]) -> Result<String, String> {
     #[cfg(debug_assertions)]
     crate::git::probe::ran(root);
-    let out = gh_command()
-        .current_dir(root)
-        .args(args)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_COLOR", "1")
-        .output()
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "GitHub CLI (gh) is not installed".to_owned() } else { format!("gh: {e}") })?;
+    let out = gh_command().current_dir(root).args(args).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound { "GitHub CLI (gh) is not installed".to_owned() } else { format!("gh: {e}") }
+    })?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -626,7 +630,11 @@ mod tests {
         assert_eq!(
             passed.checks,
             vec![
-                Check { name: "build".into(), state: CheckState::Success, url: Some("https://github.com/octo/demo/actions/runs/1/job/11".into()) },
+                Check {
+                    name: "build".into(),
+                    state: CheckState::Success,
+                    url: Some("https://github.com/octo/demo/actions/runs/1/job/11".into())
+                },
                 Check { name: "ci/lint".into(), state: CheckState::Success, url: Some("https://ci.example.com/lint/1".into()) },
             ]
         );
@@ -689,7 +697,10 @@ mod tests {
         assert_eq!(pr.body, "Caches the parsed config.\n\nFixes #12.");
         assert_eq!(pr.mergeable_words(), Some("No conflicts with the base branch"));
         assert_eq!(pr.review_words(), Some("Approved"));
-        assert_eq!(pr.checks.iter().map(|c| c.state).collect::<Vec<_>>(), vec![CheckState::Success, CheckState::Pending, CheckState::Success]);
+        assert_eq!(
+            pr.checks.iter().map(|c| c.state).collect::<Vec<_>>(),
+            vec![CheckState::Success, CheckState::Pending, CheckState::Success]
+        );
         assert_eq!(pr.checks_summary(), Some((CheckState::Pending, "1 of 3 checks running".to_owned())));
         assert_eq!(pr.commits.len(), 2);
         assert_eq!((pr.commits[0].short_id(), pr.commits[0].author()), ("1111111", "ann".to_owned()));
@@ -700,14 +711,16 @@ mod tests {
 
     #[test]
     fn sign_in_reads_the_account_lines_only() {
-        let signed_in = "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n  - Token: gho_************\n";
+        let signed_in =
+            "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n  - Token: gho_************\n";
         assert_eq!(
             SignIn::parse(signed_in),
             SignIn::Accounts(vec![Account { host: "github.com".into(), login: "octocat".into(), valid: true }])
         );
         let old = "github.com\n  ✓ Logged in to github.com as hubot (oauth_token)\n";
         assert_eq!(SignIn::parse(old), SignIn::Accounts(vec![Account { host: "github.com".into(), login: "hubot".into(), valid: true }]));
-        let expired = "ghe.example.com\n  X Failed to log in to ghe.example.com account mona (default)\n  - The token in default is invalid.\n";
+        let expired =
+            "ghe.example.com\n  X Failed to log in to ghe.example.com account mona (default)\n  - The token in default is invalid.\n";
         assert_eq!(
             SignIn::parse(expired),
             SignIn::Accounts(vec![Account { host: "ghe.example.com".into(), login: "mona".into(), valid: false }])
@@ -721,7 +734,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let _ = Command::new("git").arg("-C").arg(&dir).args(["init", "--quiet"]).output();
         let hub = Hub::load(&dir);
-        assert!(hub.pulls.is_empty());
+        assert_eq!(hub.pulls, Vec::new());
         assert!(hub.unavailable.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }

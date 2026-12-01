@@ -1,7 +1,6 @@
 //! File history with the work in progress, headless
 //! (docs/design/finding-things.md, section 5).
 
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;

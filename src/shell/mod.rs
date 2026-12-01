@@ -303,7 +303,11 @@ pub fn confirm_abort(store: Store) {
     let noun = op.noun();
     let mut description = format!("{} goes back to where it was before the {noun}.", op.head);
     if resolved > 0 {
-        let files = if resolved == 1 { "The file you resolved loses its resolution.".to_owned() } else { format!("The {resolved} files you resolved lose their resolutions.") };
+        let files = if resolved == 1 {
+            "The file you resolved loses its resolution.".to_owned()
+        } else {
+            format!("The {resolved} files you resolved lose their resolutions.")
+        };
         description = format!("{description} {files}");
     }
     let button = if op.kind == crate::operation::Kind::Stash { "Abort".to_owned() } else { format!("Abort {noun}") };
@@ -331,7 +335,11 @@ pub fn confirm_skip(store: Store) {
         noun = op.noun()
     );
     spawn(async move {
-        let alert = nsh_base::alert_dialog().title(format!("Skip {what}?")).description(description).cancel("cancel", "Cancel").action("ok", "Skip commit");
+        let alert = nsh_base::alert_dialog()
+            .title(format!("Skip {what}?"))
+            .description(description)
+            .cancel("cancel", "Cancel")
+            .action("ok", "Skip commit");
         if matches!(alert.show().await, Ok(r) if r.action.as_deref() == Some("ok")) {
             store.skip_op();
         }
@@ -376,18 +384,22 @@ fn in_progress_banner(store: Store, refocus: Stored<bool>) -> impl IntoElement {
         confirm_skip(store);
     })
     .accessibility_label(move || {
-            Some(SharedString::from(format!("Skip commit {}", op.with(|o| o.as_ref().and_then(|o| o.stopped_at.clone()).unwrap_or_default()))))
-        })
-    .disabled(busy);
-    let skip = view()
-        .style_when(move || !op.with(|o| o.as_ref().is_some_and(crate::operation::Operation::skippable)), Styled::hidden)
-        .child(skip);
-    let done = move || op.with(|o| o.as_ref().is_some_and(crate::operation::Operation::done_only));
-    let go = button(move || SharedString::from(if done() { "Done" } else { "Continue" }), Variant::Primary, Size::Md, move || {
-        pressed();
-        glide(motion::BASE);
-        store.continue_op();
+        Some(SharedString::from(format!("Skip commit {}", op.with(|o| o.as_ref().and_then(|o| o.stopped_at.clone()).unwrap_or_default()))))
     })
+    .disabled(busy);
+    let skip =
+        view().style_when(move || !op.with(|o| o.as_ref().is_some_and(crate::operation::Operation::skippable)), Styled::hidden).child(skip);
+    let done = move || op.with(|o| o.as_ref().is_some_and(crate::operation::Operation::done_only));
+    let go = button(
+        move || SharedString::from(if done() { "Done" } else { "Continue" }),
+        Variant::Primary,
+        Size::Md,
+        move || {
+            pressed();
+            glide(motion::BASE);
+            store.continue_op();
+        },
+    )
     .accessibility_label(move || {
         let name = if done() { "Done".to_owned() } else { format!("Continue {}", noun()) };
         Some(SharedString::from(match left() {

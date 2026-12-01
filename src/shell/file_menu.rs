@@ -19,11 +19,8 @@ pub fn committed(store: Store, path: &str) -> bool {
 /// The four items for `path`. A file never committed says so in its
 /// disabled items' words, as a menu item has no tooltip.
 pub fn items(store: Store, path: &str, committed: bool) -> Vec<MenuItem> {
-    let (history, blame) = if committed {
-        ("File History", "Blame")
-    } else {
-        ("File History · not committed yet", "Blame · not committed yet")
-    };
+    let (history, blame) =
+        if committed { ("File History", "Blame") } else { ("File History · not committed yet", "Blame · not committed yet") };
     let (p1, p2, p3, p4) = (path.to_owned(), path.to_owned(), path.to_owned(), path.to_owned());
     vec![
         MenuItem::new(history).shortcut("mod+shift+h").disabled(!committed).on_select(move || store.open_file(p1.clone(), Lens::History)),

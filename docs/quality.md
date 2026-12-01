@@ -109,8 +109,8 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 | H1 | App bundle | `.app` with icon, name, version | ✅ | `scripts/bundle.sh` builds `target/bundle/githago.app`: release binary, Info.plist (id, version and build, macOS 14 minimum, category), an icon rendered from `assets/icon.svg`, ad-hoc signed. Opens from Finder into the saved tabs or the empty window; see [H1 evidence](#h1-evidence). |
 | H2 | Signing and notarization | | ❌ | No signing or notarization. |
 | H3 | Updates | an update channel | ❌ | No updater or feed. |
-| H4 | CI | build, test, clippy `-D warnings`, fmt, specs on every push | 🟡 | `.github/workflows/ci.yml` on push and pull request: build `--all-targets` and `cargo test` (macOS 15), the models through `scripts/specs.sh` (everystate 0.4.3, checksum-checked; every run in specs/README.md against the exit its comment names). Gap: clippy `-D warnings` and `cargo fmt --check` run but may fail until H5 and the format step land; not yet seen running on GitHub. |
-| H5 | Warning-free | clippy pedantic at 0 | ❌ | `cargo clippy --all-targets`: 36 warnings with pedantic (16 redundant closures, 9 missing `# Errors`); 69 without the allows. Gap: Not at 0. |
+| H4 | CI | build, test, clippy `-D warnings`, fmt, specs on every push | ✅ | `.github/workflows/ci.yml` on push and pull request: build `--all-targets` and test on macos-15, clippy `-D warnings` and `cargo fmt --check` required, and the specs through `scripts/specs.sh`. Gap: not yet seen running on GitHub. |
+| H5 | Warning-free | clippy pedantic at 0 | ✅ | `cargo clippy --all-targets`: 0 warnings with pedantic (2026-12-01); two graph geometry functions allow short names, with the reason beside them. rustfmt at width 140 (`rustfmt.toml`), `cargo fmt --check` clean. |
 | H6 | README and docs | what it is, install, build, architecture | ✅ | README.md: what it is, features, requirements, build and run (environment variables), tests and models, architecture, the agent workflow. Gap: no install for users (no `.app`, H1). |
 | H7 | License | | ✅ | LICENSE: the MIT text, as Cargo.toml says. |
 

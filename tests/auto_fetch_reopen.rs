@@ -49,11 +49,7 @@ fn a_reopened_tab_waits_for_the_closed_tabs_git() -> Result<(), String> {
     let slow = base.join("slow");
     git(
         &work,
-        &[
-            "config",
-            "remote.origin.uploadpack",
-            &format!("test -f '{}' && sleep {}; git-upload-pack", slow.display(), SLOW.as_secs()),
-        ],
+        &["config", "remote.origin.uploadpack", &format!("test -f '{}' && sleep {}; git-upload-pack", slow.display(), SLOW.as_secs())],
     );
     githago::use_settings_file(base.join("support/settings.json"));
     githago::open_repository(&work);

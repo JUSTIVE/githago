@@ -28,9 +28,6 @@ jobs:
   clippy:
     name: Clippy
     runs-on: macos-15
-    # Allowed to fail until clippy pedantic is at 0 warnings (docs/quality.md
-    # H5); H5 removes this line and makes the job required.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -44,9 +41,6 @@ jobs:
     name: Format
     # Runs on Linux: rustfmt needs no macOS SDK.
     runs-on: ubuntu-latest
-    # Allowed to fail until the tree is formatted with rustfmt (the format
-    # step); that step removes this line.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

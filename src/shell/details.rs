@@ -9,7 +9,8 @@ use crate::git::{Change, Commit, DiffSource, FileChange};
 use crate::shell::history::format_date;
 use crate::store::{Load, Store, store};
 use crate::ui::controls::{
-    Size, Tone, Variant, avatar, button, check_row, fact_line, file_row_bound, icon_button, skeleton, skeleton_bar, status_glyph, status_tone,
+    Size, Tone, Variant, avatar, button, check_row, fact_line, file_row_bound, icon_button, skeleton, skeleton_bar, status_glyph,
+    status_tone,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, size, typography::Type};
@@ -223,7 +224,10 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                                     }))
                                     .mt_2()
                                     .selectable(true)
-                                    .style_when(move || message().split_once('\n').is_none_or(|(_, r)| r.trim().is_empty()), Styled::hidden),
+                                    .style_when(
+                                        move || message().split_once('\n').is_none_or(|(_, r)| r.trim().is_empty()),
+                                        Styled::hidden,
+                                    ),
                             )
                             .child(
                                 view()
@@ -250,7 +254,10 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                             .child(Type::Eyebrow.apply(text("CHANGED FILES")))
                             .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
                             .child(view().flex_1())
-                            .child(button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone())).element_ref(&view_all)),
+                            .child(
+                                button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone()))
+                                    .element_ref(&view_all),
+                            ),
                     )
                     .child(
                         view()
@@ -304,8 +311,8 @@ fn parents(store: Store, commit: &Commit) -> impl IntoElement {
         let short = p[..p.len().min(7)].to_owned();
         let id = p.clone();
         button(short.clone(), Variant::Ghost, Size::Sm, move || store.select_and_reveal(&id))
-        .accessibility_label(format!("Select parent {short}"))
-        .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
+            .accessibility_label(format!("Select parent {short}"))
+            .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
     }))
 }
 

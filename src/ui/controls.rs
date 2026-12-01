@@ -113,12 +113,24 @@ pub fn icon_button(glyph: Icon, label: impl Into<SharedString>, on_press: impl F
 }
 
 /// [`icon_button`] whose label follows `label` (a reused list cell's).
-pub fn icon_button_bound(glyph: Icon, label: impl Fn() -> SharedString + 'static, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
-    icon_frame(SharedString::default(), IconSize::Sm).accessibility_label(move || Some(label())).on_press(on_press).child(icon(glyph, size::GLYPH_SM))
+pub fn icon_button_bound(
+    glyph: Icon,
+    label: impl Fn() -> SharedString + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    icon_frame(SharedString::default(), IconSize::Sm)
+        .accessibility_label(move || Some(label()))
+        .on_press(on_press)
+        .child(icon(glyph, size::GLYPH_SM))
 }
 
 /// An icon button of size `sz`.
-pub fn icon_button_sized(glyph: Icon, label: impl Into<SharedString>, sz: IconSize, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+pub fn icon_button_sized(
+    glyph: Icon,
+    label: impl Into<SharedString>,
+    sz: IconSize,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     icon_frame(label.into(), sz).on_press(on_press).child(icon(glyph, sz.glyph()))
 }
 
@@ -146,9 +158,7 @@ pub fn tool_button_why(
     disabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
-    let button = icon_button_sized(glyph, label(), IconSize::Md, on_press)
-        .accessibility_label(move || Some(label()))
-        .disabled(disabled);
+    let button = icon_button_sized(glyph, label(), IconSize::Md, on_press).accessibility_label(move || Some(label())).disabled(disabled);
     view()
         .tooltip(hint_bound(move || {
             SharedString::from(match why() {
@@ -244,7 +254,12 @@ impl Size {
 /// text: no heavier than a field. XS lives on the `muted` band of a hunk
 /// header, so its Ghost hover is `input` (the `secondary` wash would not
 /// show there) and its corners are `radius-sm`.
-pub fn button(label: impl IntoReactive<SharedString>, variant: Variant, sz: Size, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+pub fn button(
+    label: impl IntoReactive<SharedString>,
+    variant: Variant,
+    sz: Size,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     glyph_button(None, label, variant, sz, on_press)
 }
 
@@ -417,7 +432,12 @@ pub fn banner(
 
 /// One of a few choices (Path / Tree, Unified / Split): SM, the chosen one
 /// on a `secondary` fill that washes in.
-pub fn segment(glyph: Icon, label: &'static str, selected: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> impl IntoElement {
+pub fn segment(
+    glyph: Icon,
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
     base_button()
         .on_press(on_press)
         .selected(selected)
@@ -466,12 +486,7 @@ pub fn chevron(open: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
 /// A collapsible group's header: the title in Eyebrow, its count, then
 /// `trailing` (a chevron at the end in the sidebar; in the right pane the
 /// chevron leads). Screen readers hear "Local (1)" and whether it is open.
-pub fn section_header(
-    title: &'static str,
-    count: impl Fn() -> usize + Copy + 'static,
-    open: Signal<bool>,
-    chevron_first: bool,
-) -> View {
+pub fn section_header(title: &'static str, count: impl Fn() -> usize + Copy + 'static, open: Signal<bool>, chevron_first: bool) -> View {
     let name = sentence(title);
     view()
         .on_press(move || {
@@ -499,10 +514,7 @@ pub fn section_header(
 /// chevron that turns. The body stays mounted and hides when closed; the
 /// sections below glide.
 pub fn section(title: &'static str, count: impl Fn() -> usize + Copy + 'static, open: Signal<bool>, body: impl IntoElement) -> View {
-    view()
-        .pb_2()
-        .child(section_header(title, count, open, false))
-        .child(view().style_when(move || !open.get(), Styled::hidden).child(body))
+    view().pb_2().child(section_header(title, count, open, false)).child(view().style_when(move || !open.get(), Styled::hidden).child(body))
 }
 
 /// [`section`] whose header carries `header`, so the focus can be put on
@@ -590,14 +602,7 @@ fn row_of_sidebar(
         .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
         .focus_visible(focus_ring)
         .child(icon(glyph, size::GLYPH_SM).text_color(move || theme().muted_foreground))
-        .child(
-            Type::Body
-                .apply(text(label))
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .when(current, |t| t.font_weight(FontWeight::MEDIUM)),
-        );
+        .child(Type::Body.apply(text(label)).flex_1().min_w(px(0.0)).truncate().when(current, |t| t.font_weight(FontWeight::MEDIUM)));
     let row = match meta {
         // Screen readers hear the name, then the lane's spoken part.
         Some((name, meta)) => row
@@ -617,12 +622,7 @@ fn row_of_sidebar(
     };
     row.child(
         // The current branch's dot, in a fixed trailing slot.
-        view()
-            .size(px(6.0))
-            .rounded_full()
-            .bg(move || theme().primary)
-            .accessibility_elements_hidden(true)
-            .when(!current, Styled::hidden),
+        view().size(px(6.0)).rounded_full().bg(move || theme().primary).accessibility_elements_hidden(true).when(!current, Styled::hidden),
     )
 }
 
@@ -922,11 +922,7 @@ pub fn checkbox(label: &'static str, checked: impl Fn() -> bool + Copy + 'static
                 .bg(move || theme().input)
                 .checked(|s| s.bg(move || theme().primary))
         })
-        .indicator(
-            icon(Icon::Check, 12.0)
-                .text_color(move || theme().primary_foreground)
-                .style_when(move || !checked(), Styled::hidden),
-        )
+        .indicator(icon(Icon::Check, 12.0).text_color(move || theme().primary_foreground).style_when(move || !checked(), Styled::hidden))
         .child(Type::Body.apply(text(label)))
 }
 
@@ -959,9 +955,12 @@ pub fn avatar(name: &str, email: &str, size: f32, tone: Tone) -> View {
         .justify_center()
         .accessibility_elements_hidden(true)
         .bg(move || if tone == Tone::Solid { t::lane(hue) } else { t::lane_tint(hue) })
-        .child(text(initials(name)).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || {
-            if tone == Tone::Solid { theme().primary_foreground } else { theme().foreground }
-        }))
+        .child(
+            text(initials(name))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || if tone == Tone::Solid { theme().primary_foreground } else { theme().foreground }),
+        )
 }
 
 /// [`avatar`] in a recycled list cell: its initials and hue are bound.
@@ -974,9 +973,12 @@ pub fn avatar_bound(initials: impl Fn() -> SharedString + 'static, hue: impl Fn(
         .justify_center()
         .accessibility_elements_hidden(true)
         .bg(move || if tone == Tone::Solid { t::lane(hue()) } else { t::lane_tint(hue()) })
-        .child(text(initials).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || {
-            if tone == Tone::Solid { theme().primary_foreground } else { theme().foreground }
-        }))
+        .child(
+            text(initials)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || if tone == Tone::Solid { theme().primary_foreground } else { theme().foreground }),
+        )
 }
 
 /// A rounded square of a name's first letter, in a color of the name: a
@@ -1113,7 +1115,12 @@ pub fn image_version(
 /// A pane's empty state: a title (Title, or Hero for the window), a hint
 /// in Meta and an optional action under it, centred at a third of the
 /// pane's height.
-pub fn empty_state(title: impl IntoReactive<SharedString>, ty: Type, hint: impl IntoReactive<SharedString>, action: Option<AnyElement>) -> View {
+pub fn empty_state(
+    title: impl IntoReactive<SharedString>,
+    ty: Type,
+    hint: impl IntoReactive<SharedString>,
+    action: Option<AnyElement>,
+) -> View {
     view()
         .flex_1()
         .items_center()
@@ -1270,18 +1277,15 @@ pub fn page_list(
             // The selected row's background is the sliding fill: its
             // hover wash is none, so a pointer left on it keeps the slide
             // in sight.
-            .hover(move |h| h.text_color(move || theme().foreground).bg(move || if chosen() { theme().secondary.opacity(0.0) } else { theme().secondary }))
+            .hover(move |h| {
+                h.text_color(move || theme().foreground)
+                    .bg(move || if chosen() { theme().secondary.opacity(0.0) } else { theme().secondary })
+            })
             .focus_visible(focus_ring_inset)
             .child(icon(glyph, size::GLYPH_SM))
             .child(Type::Body.apply(text(name)).style_with(move |s| if chosen() { s.font_weight(FontWeight::MEDIUM) } else { s }))
     });
-    view()
-        .role(AccessibilityRole::Tablist)
-        .label(label)
-        .relative()
-        .gap(px(PAGE_ROW_GAP))
-        .child(fill)
-        .children(rows.collect::<Vec<_>>())
+    view().role(AccessibilityRole::Tablist).label(label).relative().gap(px(PAGE_ROW_GAP)).child(fill).children(rows.collect::<Vec<_>>())
 }
 
 /// One setting: its name (Heading), an optional description (Meta) 4
@@ -1289,12 +1293,7 @@ pub fn page_list(
 pub fn setting(label: &'static str, description: Option<&'static str>, control: impl IntoElement) -> View {
     view()
         .gap_2()
-        .child(
-            view()
-                .gap_1()
-                .child(Type::Heading.apply(text(label)))
-                .child(description.map(|d| Type::Meta.apply(text(d)))),
-        )
+        .child(view().gap_1().child(Type::Heading.apply(text(label))).child(description.map(|d| Type::Meta.apply(text(d)))))
         .child(control)
 }
 
@@ -1418,8 +1417,7 @@ pub fn choice(
             // variant is built once, so which it is reads `chosen` in the
             // colour's binding, not here.
             .hover(move |h| {
-                h.text_color(move || theme().foreground)
-                    .bg(move || if chosen() { theme().muted.opacity(0.0) } else { theme().muted })
+                h.text_color(move || theme().foreground).bg(move || if chosen() { theme().muted.opacity(0.0) } else { theme().muted })
             })
             .active(|s| s.bg(move || theme().input).scale(motion::PRESS))
             .focus_visible(focus_ring)
@@ -1520,12 +1518,7 @@ pub fn switch(
                 .duration(if reduce_motion() { 0.0 } else { motion::FAST })
                 .checked(|s| s.bg(move || theme().primary_foreground).translate_x(px(12.0)))
         })
-        .child(
-            view()
-                .gap_1()
-                .child(Type::Heading.apply(text(label)))
-                .child(description.map(|d| Type::Meta.apply(text(d)))),
-        )
+        .child(view().gap_1().child(Type::Heading.apply(text(label))).child(description.map(|d| Type::Meta.apply(text(d)))))
 }
 
 /// A radio of a vertical group (Pull): a 16 pt disc (`primary` with a dot
@@ -1570,7 +1563,11 @@ pub fn radio(
                 .duration(motion::INSTANT)
                 .bg(move || if checked() { theme().primary } else { theme().input })
                 .group_hover(move |s| {
-                    if checked() { s.bg(move || theme().primary.opacity(0.9)) } else { s.bg(move || theme().muted_foreground.opacity(0.35)) }
+                    if checked() {
+                        s.bg(move || theme().primary.opacity(0.9))
+                    } else {
+                        s.bg(move || theme().muted_foreground.opacity(0.35))
+                    }
                 })
                 .group_active(|s| s.scale(motion::PRESS_ICON))
                 .accessibility_elements_hidden(true)
@@ -1810,11 +1807,7 @@ impl PartialEq for PaletteRows {
 /// (the verb while highlighted). The highlight is the `selection` fill,
 /// washing in; a press deepens it to `secondary`; a disabled row is muted
 /// at 0.6.
-fn palette_row(
-    entry: &nsh_base::CommandEntry,
-    rows: Signal<PaletteRows>,
-    lit: Signal<Option<SharedString>>,
-) -> View {
+fn palette_row(entry: &nsh_base::CommandEntry, rows: Signal<PaletteRows>, lit: Signal<Option<SharedString>>) -> View {
     let id = entry.id.clone();
     let label = entry.label.clone();
     let disabled = entry.disabled;
@@ -1846,9 +1839,8 @@ fn palette_row(
     };
     let detail = move || row.with(|r| r.detail.clone());
     let sha = move || row.with(|r| r.sha.clone().unwrap_or_default());
-    let trailing = move || {
-        row.with(|r| if highlighted.get() && !r.verb.is_empty() && !disabled { r.verb.clone() } else { r.trailing.clone() })
-    };
+    let trailing =
+        move || row.with(|r| if highlighted.get() && !r.verb.is_empty() && !disabled { r.verb.clone() } else { r.trailing.clone() });
     let reduced = reduce_motion();
     view()
         .flex_1()
@@ -1866,18 +1858,20 @@ fn palette_row(
         .accessibility_elements_hidden(true)
         .child(view().size(px(16.0)).flex_shrink_0().items_center().justify_center().child(glyph_view))
         .child(view().w(px(12.0)).flex_shrink_0())
-        .child(view().flex_row().items_baseline().flex_1().min_w(px(0.0)).child(label_view).child(
-            view()
-                .flex_row()
-                .items_baseline()
-                .gap_1()
-                .ml_2()
-                .flex_shrink(1000.0)
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .child(Type::Mono.apply(text(sha)).flex_shrink_0().style_when(move || sha().is_empty(), Styled::hidden))
-                .child(Type::Meta.apply(text(detail)).truncate().min_w(px(0.0))),
-        ))
+        .child(
+            view().flex_row().items_baseline().flex_1().min_w(px(0.0)).child(label_view).child(
+                view()
+                    .flex_row()
+                    .items_baseline()
+                    .gap_1()
+                    .ml_2()
+                    .flex_shrink(1000.0)
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .child(Type::Mono.apply(text(sha)).flex_shrink_0().style_when(move || sha().is_empty(), Styled::hidden))
+                    .child(Type::Meta.apply(text(detail)).truncate().min_w(px(0.0))),
+            ),
+        )
         .child(Type::Meta.apply(text(trailing)).tabular_nums().flex_shrink_0().ml_2())
 }
 
@@ -1939,10 +1933,7 @@ pub fn palette(
                 move || items.with(|i| i.first().and_then(|i| i.group.clone())).as_ref() == Some(&heading)
             };
             view()
-                .child(
-                    no_matches(move || empty().unwrap_or_default())
-                        .style_when(move || !(first() && empty().is_some()), Styled::hidden),
-                )
+                .child(no_matches(move || empty().unwrap_or_default()).style_when(move || !(first() && empty().is_some()), Styled::hidden))
                 .child(
                     view()
                         .h(px(size::LIST_ROW))
@@ -1974,11 +1965,7 @@ pub fn palette(
 /// The palette's line for a query nothing matched: 64 pt, Body in
 /// `muted_foreground`, on the 16 pt spine.
 fn no_matches(message: impl Fn() -> SharedString + 'static) -> View {
-    view()
-        .h(px(64.0))
-        .justify_center()
-        .px(px(16.0))
-        .child(Type::Body.apply(text(message)).text_color(move || theme().muted_foreground))
+    view().h(px(64.0)).justify_center().px(px(16.0)).child(Type::Body.apply(text(message)).text_color(move || theme().muted_foreground))
 }
 
 /// The search band's field (`flat_input`'s look, MD 28): a leading 14 pt
@@ -2057,7 +2044,11 @@ pub fn filter_chip(
     view()
         .role(AccessibilityRole::Button)
         .label(name)
-        .accessibility_state(move || AccessibilityState { expanded: Some(open.get()), disabled: disabled(), ..AccessibilityState::default() })
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(open.get()),
+            disabled: disabled(),
+            ..AccessibilityState::default()
+        })
         .disabled(disabled)
         .on_press(move || {
             if !disabled() {
@@ -2099,7 +2090,12 @@ pub fn filter_chip(
 /// fill and `foreground` glyph while `selected` (exposed to screen
 /// readers); its rest, hover, press, focus and disabled are
 /// [`icon_button`]'s.
-pub fn tool_toggle(glyph: Icon, label: &'static str, selected: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+pub fn tool_toggle(
+    glyph: Icon,
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     icon_frame(label.into(), IconSize::Md)
         .on_press(on_press)
         .selected(selected)
@@ -2156,20 +2152,15 @@ pub fn commit_line(
                 .child(icon(Icon::Pencil, 12.0).text_color(t::modified)),
         )
         .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(2.0))
-                .child(Type::Body.apply(text(summary)).truncate())
-                .child(
-                    view()
-                        .flex_row()
-                        .items_baseline()
-                        .gap_1()
-                        .min_w(px(0.0))
-                        .child(Type::Mono.apply(text(sha)).flex_shrink_0().style_when(wip, Styled::hidden))
-                        .child(Type::Meta.apply(text(meta)).truncate().min_w(px(0.0))),
-                ),
+            view().flex_1().min_w(px(0.0)).gap(px(2.0)).child(Type::Body.apply(text(summary)).truncate()).child(
+                view()
+                    .flex_row()
+                    .items_baseline()
+                    .gap_1()
+                    .min_w(px(0.0))
+                    .child(Type::Mono.apply(text(sha)).flex_shrink_0().style_when(wip, Styled::hidden))
+                    .child(Type::Meta.apply(text(meta)).truncate().min_w(px(0.0))),
+            ),
         )
 }
 
@@ -2309,7 +2300,15 @@ where
         .on_press_up(move |_: &PressEvent| on_press_down(false))
         .on_press(on_press)
         .child(Type::Mono.apply(text(sha)).w(px(SHA_W)).flex_shrink_0().style_when(move || !first(), Styled::invisible))
-        .child(Type::Meta.apply(text(author)).truncate().w(px(AUTHOR_W)).ml_2().flex_shrink_0().style_when(move || !first(), Styled::invisible))
+        .child(
+            Type::Meta
+                .apply(text(author))
+                .truncate()
+                .w(px(AUTHOR_W))
+                .ml_2()
+                .flex_shrink_0()
+                .style_when(move || !first(), Styled::invisible),
+        )
         .child(
             Type::Meta
                 .apply(text(age))
@@ -2405,7 +2404,12 @@ pub fn pane_divider(label: &'static str, divider: Divider) -> View {
         .label(label)
         .accessibility_value(move || {
             let (now, min, max) = value();
-            Some(nsh_core::AccessibilityValue { min: Some(min), max: Some(max), now: Some(now), text: Some(format!("{} points", now.round()).into()) })
+            Some(nsh_core::AccessibilityValue {
+                min: Some(min),
+                max: Some(max),
+                now: Some(now),
+                text: Some(format!("{} points", now.round()).into()),
+            })
         })
         .accessibility_actions(vec![action("increment"), action("decrement")])
         .on_accessibility_action(move |name: &str| match name {

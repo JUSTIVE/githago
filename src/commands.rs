@@ -270,7 +270,12 @@ fn repository(state: &MenuState, remote: bool, free: bool) -> Vec<Item> {
         let name = &op.name;
         // ⌘↩ continues from the window (it commits otherwise), so the item
         // names no shortcut of its own.
-        items.push(action(if op.done { "Done".to_owned() } else { format!("Continue {name}") }, None, Command::ContinueOp, remote && op.resolved));
+        items.push(action(
+            if op.done { "Done".to_owned() } else { format!("Continue {name}") },
+            None,
+            Command::ContinueOp,
+            remote && op.resolved,
+        ));
         if op.skip {
             items.push(action("Skip Commit", None, Command::SkipOp, remote));
         }
@@ -364,8 +369,20 @@ mod tests {
         ] {
             assert!(keys.contains(&want), "{want:?} in {keys:?}");
         }
-        let roles: Vec<Role> = menus.iter().flat_map(|m| &m.items).filter_map(|i| if let Item::Role(r) = i { Some(*r) } else { None }).collect();
-        for role in [Role::About, Role::Quit, Role::Hide, Role::Cut, Role::Copy, Role::Paste, Role::SelectAll, Role::Minimize, Role::Zoom, Role::FullScreen] {
+        let roles: Vec<Role> =
+            menus.iter().flat_map(|m| &m.items).filter_map(|i| if let Item::Role(r) = i { Some(*r) } else { None }).collect();
+        for role in [
+            Role::About,
+            Role::Quit,
+            Role::Hide,
+            Role::Cut,
+            Role::Copy,
+            Role::Paste,
+            Role::SelectAll,
+            Role::Minimize,
+            Role::Zoom,
+            Role::FullScreen,
+        ] {
             assert!(roles.contains(&role), "{role:?}");
         }
         // Title case and the ellipsis character.

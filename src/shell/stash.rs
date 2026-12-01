@@ -48,14 +48,18 @@ pub fn ask_stash(store: Store) {
         return;
     }
     let back_to = store.snapshot.with_untracked(|s| {
-        s.head.clone().unwrap_or_else(|| s.commits.iter().find(|c| c.is_head()).map_or_else(|| "HEAD".to_owned(), |c| c.short_id().to_owned()))
+        s.head
+            .clone()
+            .unwrap_or_else(|| s.commits.iter().find(|c| c.is_head()).map_or_else(|| "HEAD".to_owned(), |c| c.short_id().to_owned()))
     });
     store.ask(Prompt {
         title: format!("Stash {}", changes(n)),
         confirm: "Stash",
         fields: vec![PromptField { optional: true, ..PromptField::line("Message (optional)", "") }],
         on_confirm: Rc::new(move |v: Vec<String>| store.stash_changes(v.first().cloned().unwrap_or_default())),
-        note: Some(format!("Staged, unstaged and new files go on the stash list, and the working copy goes back to {back_to}. Pop brings them back.")),
+        note: Some(format!(
+            "Staged, unstaged and new files go on the stash list, and the working copy goes back to {back_to}. Pop brings them back."
+        )),
         check: None,
     });
 }
@@ -191,9 +195,11 @@ fn body(store: Store, id: String) -> impl IntoElement {
                             )
                             .child(view().flex_1())
                             .child(
-                                glyph_button(Some(Icon::Trash), "Drop", Variant::Ghost, Size::Md, move || confirm_drop(store, drop_id.clone()))
-                                    .accessibility_label(move || Some(named("Drop")))
-                                    .disabled(busy),
+                                glyph_button(Some(Icon::Trash), "Drop", Variant::Ghost, Size::Md, move || {
+                                    confirm_drop(store, drop_id.clone());
+                                })
+                                .accessibility_label(move || Some(named("Drop")))
+                                .disabled(busy),
                             ),
                     ),
             )
@@ -238,7 +244,9 @@ pub fn stash_pane() -> impl IntoElement {
     let store = store();
     let name = move || {
         let id = store.stash().selected.get();
-        store.snapshot.with(|s| s.stashes.iter().find(|x| Some(&x.id) == id.as_ref()).map(|x| SharedString::from(x.name.clone())).unwrap_or_default())
+        store
+            .snapshot
+            .with(|s| s.stashes.iter().find(|x| Some(&x.id) == id.as_ref()).map(|x| SharedString::from(x.name.clone())).unwrap_or_default())
     };
     // Coming in from the changes or a commit's details: a cross-fade.
     let arrive = motion().entering(motion::fade());

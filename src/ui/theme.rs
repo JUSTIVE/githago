@@ -215,11 +215,7 @@ pub mod graph {
 
     /// The pitch for a graph `lanes` wide.
     pub fn pitch(lanes: usize) -> f32 {
-        if lanes <= ROOMY_LANES {
-            PITCH
-        } else {
-            (PITCH * ROOMY_LANES as f32 / lanes as f32).max(PITCH_MIN)
-        }
+        if lanes <= ROOMY_LANES { PITCH } else { (PITCH * ROOMY_LANES as f32 / lanes as f32).max(PITCH_MIN) }
     }
 
     /// A commit's disc (and a merge's ring) at `pitch`: 10 pt, never
@@ -314,11 +310,9 @@ pub mod typography {
                 Type::Heading => s.text_sm().font_weight(FontWeight::MEDIUM),
                 Type::Body => s.text_sm().font_weight(FontWeight::NORMAL),
                 Type::Meta => s.text_xs().text_color(move || theme().muted_foreground),
-                Type::Eyebrow => s
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .letter_spacing(px(0.6))
-                    .text_color(move || theme().muted_foreground),
+                Type::Eyebrow => {
+                    s.text_xs().font_weight(FontWeight::MEDIUM).letter_spacing(px(0.6)).text_color(move || theme().muted_foreground)
+                }
                 Type::Mono => s
                     .text_xs()
                     .tabular_nums()
@@ -327,7 +321,6 @@ pub mod typography {
             }
         }
     }
-
 }
 
 /// Control sizes: one size sets height, padding, text and glyph together.
@@ -406,16 +399,12 @@ pub mod motion {
     /// an entrance. Played with `Motion::entering`, the view's first frame
     /// is where it starts.
     pub fn enter(ms: f32, easing: Easing, from: &[(MotionChannel, f32)]) -> MotionSpec {
-        from.iter().fold(MotionSpec::new(KeyframeTiming::new(ms).easing(easing)), |spec, &(c, v)| {
-            spec.values(c, [v, c.identity()])
-        })
+        from.iter().fold(MotionSpec::new(KeyframeTiming::new(ms).easing(easing)), |spec, &(c, v)| spec.values(c, [v, c.identity()]))
     }
 
     /// A motion over `ms` from rest to `to`: an exit.
     pub fn exit(ms: f32, easing: Easing, to: &[(MotionChannel, f32)]) -> MotionSpec {
-        to.iter().fold(MotionSpec::new(KeyframeTiming::new(ms).easing(easing)), |spec, &(c, v)| {
-            spec.values(c, [c.identity(), v])
-        })
+        to.iter().fold(MotionSpec::new(KeyframeTiming::new(ms).easing(easing)), |spec, &(c, v)| spec.values(c, [c.identity(), v]))
     }
 
     /// A fade in, rising `RISE`: content that arrives in place.
@@ -438,13 +427,8 @@ pub mod motion {
 
     /// A skeleton's breath: 1 ↔ 0.55, a second each way, for good.
     pub fn breath() -> MotionSpec {
-        MotionSpec::new(
-            KeyframeTiming::new(SLOWER * 2.0)
-                .easing(Easing::EaseInOut)
-                .infinite()
-                .direction(PlaybackDirection::Alternate),
-        )
-        .values(MotionChannel::Opacity, [1.0, 0.55])
+        MotionSpec::new(KeyframeTiming::new(SLOWER * 2.0).easing(Easing::EaseInOut).infinite().direction(PlaybackDirection::Alternate))
+            .values(MotionChannel::Opacity, [1.0, 0.55])
     }
 }
 

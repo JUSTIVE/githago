@@ -10,8 +10,8 @@ use crate::shell::KeyRefs;
 use crate::shell::details::{file_list, first_files, glyph_of, pane_header, path_of, show_all};
 use crate::store::{FileView, Store, store};
 use crate::ui::controls::{
-    Size, Variant, button, checkbox, empty_state, file_row_bound, glide, hint_bound, icon_button, icon_button_bound, section_header, segment,
-    skeleton, skeleton_bar, tracks_editing,
+    Size, Variant, button, checkbox, empty_state, file_row_bound, glide, hint_bound, icon_button, icon_button_bound, section_header,
+    segment, skeleton, skeleton_bar, tracks_editing,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
@@ -74,9 +74,7 @@ impl RowFocusing {
             let next = paths.get(at).or_else(|| paths.last()).cloned();
             let first = untracked(|| unstaged.with(|u| u.first().map(|f| f.path.clone())));
             set_timeout(std::time::Duration::ZERO, move || {
-                let row = self.rows.try_with(|r| {
-                    next.and_then(|p| r.get(&(true, p))).or_else(|| first.and_then(|p| r.get(&(false, p))))
-                });
+                let row = self.rows.try_with(|r| next.and_then(|p| r.get(&(true, p))).or_else(|| first.and_then(|p| r.get(&(false, p)))));
                 match row.flatten() {
                     Some(row) => row.focus(),
                     None => self.header.focus(),
@@ -101,7 +99,8 @@ fn name_files(paths: &[&str]) -> String {
 /// a copy goes on the stash list first, which the alert says.
 pub fn confirm_discard(store: Store, discard: Discard) {
     let (title, lost) = if discard.all {
-        let mut paths: Vec<String> = store.snapshot.with_untracked(|s| s.staged.iter().chain(&s.unstaged).map(|f| f.path.clone()).collect());
+        let mut paths: Vec<String> =
+            store.snapshot.with_untracked(|s| s.staged.iter().chain(&s.unstaged).map(|f| f.path.clone()).collect());
         paths.sort();
         paths.dedup();
         let names: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -283,9 +282,13 @@ fn conflict_row(store: Store, file: Memo<Option<FileChange>>, focusing: RowFocus
     let actions = vec![
         icon_button_bound(Icon::More, move || SharedString::from(format!("More actions for {}", name())), move || open_menu(None))
             .element_ref(&more),
-        icon_button_bound(Icon::Check, move || SharedString::from(format!("Mark {} resolved", name())), move || {
-            confirm_mark_resolved(store, path().to_string(), acting);
-        })
+        icon_button_bound(
+            Icon::Check,
+            move || SharedString::from(format!("Mark {} resolved", name())),
+            move || {
+                confirm_mark_resolved(store, path().to_string(), acting);
+            },
+        )
         .disabled(move || store.busy.get()),
     ];
     let row = file_row_bound(
@@ -303,13 +306,14 @@ fn conflict_row(store: Store, file: Memo<Option<FileChange>>, focusing: RowFocus
     .accessibility_label(move || Some(SharedString::from(format!("{}, conflicted", path()))))
     .element_ref(&focusing.rows.with(|r| r.bound(move || (true, path().to_string()))))
     .on_context_menu(move |e: &ContextMenuEvent| open_menu(Some(e.page_position)));
-    view().on_key_down(move |e: &KeyEvent| {
-        let m = e.modifiers;
-        if e.key == "Enter" && m.ctrl && !m.cmd && !m.alt && !m.shift {
-            open_menu(None);
-        }
-    })
-    .child(row)
+    view()
+        .on_key_down(move |e: &KeyEvent| {
+            let m = e.modifiers;
+            if e.key == "Enter" && m.ctrl && !m.cmd && !m.alt && !m.shift {
+                open_menu(None);
+            }
+        })
+        .child(row)
 }
 
 fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing: RowFocusing) -> View {
@@ -320,18 +324,26 @@ fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing
         Side::Unstaged | Side::Conflicted => (Icon::Plus, "Stage"),
         Side::Staged => (Icon::Minus, "Unstage"),
     };
-    let action = icon_button_bound(action_glyph, move || SharedString::from(format!("{verb} {}", path())), move || {
-        side.act(store, vec![path().to_string()]);
-    })
+    let action = icon_button_bound(
+        action_glyph,
+        move || SharedString::from(format!("{verb} {}", path())),
+        move || {
+            side.act(store, vec![path().to_string()]);
+        },
+    )
     .disabled(move || store.busy.get());
     let mut actions = Vec::new();
     if side == Side::Unstaged {
         actions.push(
-            icon_button_bound(Icon::Trash, move || SharedString::from(format!("Discard changes to {}", path())), move || {
-                if let Some(f) = file.get_untracked() {
-                    confirm_discard(store, Discard { files: vec![(f.path, f.change == Change::Untracked)], all: false });
-                }
-            })
+            icon_button_bound(
+                Icon::Trash,
+                move || SharedString::from(format!("Discard changes to {}", path())),
+                move || {
+                    if let Some(f) = file.get_untracked() {
+                        confirm_discard(store, Discard { files: vec![(f.path, f.change == Change::Untracked)], all: false });
+                    }
+                },
+            )
             .disabled(move || store.busy.get()),
         );
     }
@@ -351,9 +363,9 @@ fn change_row(store: Store, side: Side, file: Memo<Option<FileChange>>, focusing
     // The file's menu (a right-click, ⌃↩): File History, Blame, Open in
     // Editor, Copy Path.
     let me = element_ref();
-    let row = row
-        .on_context_menu(move |e: &ContextMenuEvent| super::file_menu::open(store, &path(), e.page_position));
-    let row = if side == Side::Unstaged { row.element_ref(&focusing.rows.with(|r| r.bound(move || (false, path().to_string())))) } else { row };
+    let row = row.on_context_menu(move |e: &ContextMenuEvent| super::file_menu::open(store, &path(), e.page_position));
+    let row =
+        if side == Side::Unstaged { row.element_ref(&focusing.rows.with(|r| r.bound(move || (false, path().to_string())))) } else { row };
     view()
         .element_ref(&me)
         .on_key_down(move |e: &KeyEvent| {
@@ -392,16 +404,11 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
     view()
         .pb_2()
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .pr_3()
-                .child(header.flex_1())
-                .child(
-                    button(action, Variant::Ghost, Size::Sm, move || side.act(store, Vec::new()))
-                        .disabled(move || store.busy.get())
-                        .style_when(move || side == Side::Conflicted || files.with(Vec::is_empty), Styled::hidden),
-                ),
+            view().flex_row().items_center().pr_3().child(header.flex_1()).child(
+                button(action, Variant::Ghost, Size::Sm, move || side.act(store, Vec::new()))
+                    .disabled(move || store.busy.get())
+                    .style_when(move || side == Side::Conflicted || files.with(Vec::is_empty), Styled::hidden),
+            ),
         )
         .child(
             view()
@@ -434,10 +441,15 @@ fn commit_label(store: Store) -> SharedString {
 
 fn composer(store: Store) -> impl IntoElement {
     let left = move || SUMMARY_MAX as i64 - store.summary.with(|s| s.chars().count() as i64);
-    let commit = button(move || commit_label(store), Variant::Primary, Size::Lg, move || {
-        glide(motion::BASE);
-        store.commit();
-    })
+    let commit = button(
+        move || commit_label(store),
+        Variant::Primary,
+        Size::Lg,
+        move || {
+            glide(motion::BASE);
+            store.commit();
+        },
+    )
     .disabled(move || !store.can_commit())
     .style_when(move || store.busy.get(), |s| s.opacity(0.85));
     view()
@@ -518,8 +530,12 @@ pub fn changes() -> impl IntoElement {
     });
     // Conflicted files are listed first, in their own group, and not in
     // UNSTAGED (A11).
-    let conflicted = computed(move || store.snapshot.with(|s| s.unstaged.iter().filter(|f| f.change == Change::Conflicted).cloned().collect::<Vec<_>>()));
-    let unstaged = computed(move || store.snapshot.with(|s| s.unstaged.iter().filter(|f| f.change != Change::Conflicted).cloned().collect::<Vec<_>>()));
+    let conflicted = computed(move || {
+        store.snapshot.with(|s| s.unstaged.iter().filter(|f| f.change == Change::Conflicted).cloned().collect::<Vec<_>>())
+    });
+    let unstaged = computed(move || {
+        store.snapshot.with(|s| s.unstaged.iter().filter(|f| f.change != Change::Conflicted).cloned().collect::<Vec<_>>())
+    });
     let staged = computed(move || store.snapshot.with(|s| s.staged.clone()));
     let focusing = RowFocusing::new();
     focusing.follow(conflicted, unstaged);
@@ -557,12 +573,22 @@ pub fn changes() -> impl IntoElement {
                         .style_when(move || count() == 0, Styled::hidden),
                 )
                 .child(view().flex_1())
-                .child(segment(Icon::List, "Path", move || store.file_view.get() == FileView::Path, move || {
-                    store.file_view.set(FileView::Path);
-                }))
-                .child(segment(Icon::Tree, "Tree", move || store.file_view.get() == FileView::Tree, move || {
-                    store.file_view.set(FileView::Tree);
-                }))
+                .child(segment(
+                    Icon::List,
+                    "Path",
+                    move || store.file_view.get() == FileView::Path,
+                    move || {
+                        store.file_view.set(FileView::Path);
+                    },
+                ))
+                .child(segment(
+                    Icon::Tree,
+                    "Tree",
+                    move || store.file_view.get() == FileView::Tree,
+                    move || {
+                        store.file_view.set(FileView::Tree);
+                    },
+                ))
                 .child(
                     view()
                         .tooltip(hint_bound(move || {

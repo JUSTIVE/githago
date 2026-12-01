@@ -60,7 +60,11 @@ enum Act {
     Tab(u64),
     /// A local branch, or a remote one (checked out as its local branch,
     /// made when missing).
-    Branch { name: String, remote: bool, target: String },
+    Branch {
+        name: String,
+        remote: bool,
+        target: String,
+    },
     Commit(String),
     /// Search the history for the query (the HISTORY row), or a sha.
     Search(Scope, String),
@@ -124,7 +128,12 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
             (true, false) => String::new(),
             (false, false) => format!("on {branch}"),
         };
-        b.entries.push(Entry { id: format!("tab:{}", repo.store.dir.with(|d| d.display().to_string())), kind: Some(Kind::Repository), label: name.clone(), ..Entry::default() });
+        b.entries.push(Entry {
+            id: format!("tab:{}", repo.store.dir.with(|d| d.display().to_string())),
+            kind: Some(Kind::Repository),
+            label: name.clone(),
+            ..Entry::default()
+        });
         b.acts.push(Act::Tab(repo.id));
         b.rows.push(PaletteRow {
             glyph: PaletteGlyph::Monogram(name),
@@ -141,9 +150,9 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
     let waits = store.operation_untracked().map(|o| format!(" · finish or abort the {} first", o.noun()));
     let free = !busy && waits.is_none();
     // The newest page only: the palette lists no more commits than that.
-    let (local, remote, commits) = store
-        .snapshot
-        .with_untracked(|s| (s.local.clone(), s.remote.clone(), s.commits.iter().take(crate::git::HISTORY_PAGE).cloned().collect::<Vec<_>>()));
+    let (local, remote, commits) = store.snapshot.with_untracked(|s| {
+        (s.local.clone(), s.remote.clone(), s.commits.iter().take(crate::git::HISTORY_PAGE).cloned().collect::<Vec<_>>())
+    });
     for r in &local {
         let lane = r.track.lane().0;
         let mut detail = if r.is_head { "current".to_owned() } else { lane };
@@ -152,7 +161,12 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
         }
         b.entries.push(Entry { id: format!("branch:{}", r.name), kind: Some(Kind::Branch), label: r.name.clone(), ..Entry::default() });
         b.acts.push(Act::Branch { name: r.name.clone(), remote: false, target: r.target.clone() });
-        b.rows.push(PaletteRow { glyph: PaletteGlyph::Icon(Icon::Branch), detail: detail.into(), verb: "Check out".into(), ..PaletteRow::default() });
+        b.rows.push(PaletteRow {
+            glyph: PaletteGlyph::Icon(Icon::Branch),
+            detail: detail.into(),
+            verb: "Check out".into(),
+            ..PaletteRow::default()
+        });
         b.enabled.push(free && !r.is_head);
         b.shortcuts.push(None);
     }
@@ -167,7 +181,12 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
         }
         b.entries.push(Entry { id: format!("remote:{}", r.name), kind: Some(Kind::Branch), label: r.name.clone(), ..Entry::default() });
         b.acts.push(Act::Branch { name: r.name.clone(), remote: true, target: r.target.clone() });
-        b.rows.push(PaletteRow { glyph: PaletteGlyph::Icon(Icon::Cloud), detail: detail.into(), verb: "Check out".into(), ..PaletteRow::default() });
+        b.rows.push(PaletteRow {
+            glyph: PaletteGlyph::Icon(Icon::Cloud),
+            detail: detail.into(),
+            verb: "Check out".into(),
+            ..PaletteRow::default()
+        });
         b.enabled.push(free);
         b.shortcuts.push(None);
     }
@@ -226,13 +245,22 @@ fn rows_for(query: &str, built: &Built, recents: &[String]) -> (Vec<CommandItem>
         if palette::is_sha(q) && !commit_hit {
             let id: SharedString = "goto:".into();
             items.push(CommandItem::new(id.clone(), format!("Go to {q}")).group("COMMITS"));
-            table.insert(id.clone(), PaletteRow { glyph: PaletteGlyph::Icon(Icon::Commit), verb: "Search".into(), ..PaletteRow::default() });
+            table
+                .insert(id.clone(), PaletteRow { glyph: PaletteGlyph::Icon(Icon::Commit), verb: "Search".into(), ..PaletteRow::default() });
             acts.push((id, Act::Search(Scope::Sha, q.to_owned())));
         }
         let id: SharedString = "history:".into();
         let has_repo = built.acts.iter().any(|a| matches!(a, Act::Commit(_) | Act::Branch { .. }));
         items.push(CommandItem::new(id.clone(), format!("Search history for “{q}”")).group("HISTORY").disabled(!has_repo));
-        table.insert(id.clone(), PaletteRow { glyph: PaletteGlyph::Icon(Icon::Search), trailing: built.history_key.clone(), verb: "Search".into(), ..PaletteRow::default() });
+        table.insert(
+            id.clone(),
+            PaletteRow {
+                glyph: PaletteGlyph::Icon(Icon::Search),
+                trailing: built.history_key.clone(),
+                verb: "Search".into(),
+                ..PaletteRow::default()
+            },
+        );
         acts.push((id, Act::Search(Scope::Message, q.to_owned())));
     }
     (items, PaletteRows(std::rc::Rc::new(table)), acts, no_hits && !query.trim().is_empty())
@@ -324,7 +352,12 @@ pub fn palette_layer() -> impl IntoElement {
             leaving.replace(true);
             spawn(async move {
                 scrim.play(motion::exit(motion::FAST, Easing::EaseIn, &[(MotionChannel::Opacity, 0.0)]));
-                card.play(motion::exit(motion::FAST, Easing::EaseIn, &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER)])).await;
+                card.play(motion::exit(
+                    motion::FAST,
+                    Easing::EaseIn,
+                    &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER)],
+                ))
+                .await;
                 if leaving.replace(false) && !is_open() {
                     showing.set(false);
                 }

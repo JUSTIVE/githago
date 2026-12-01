@@ -56,9 +56,7 @@ fn page_background(app: &Headless) -> Result<Option<u32>, String> {
 fn wait_for_file(app: &mut Headless, file: &Path, has: &str) -> Result<(), String> {
     let want = has.to_owned();
     let file = file.to_owned();
-    app.wait_until(&format!("settings.json with {has}"), WAIT, move |_| {
-        std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&want))
-    })
+    app.wait_until(&format!("settings.json with {has}"), WAIT, move |_| std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&want)))
 }
 
 #[test]

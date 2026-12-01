@@ -135,11 +135,11 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
             .multiline(field.multiline)
             .when(!field.multiline, |f| f.on_submit(move |_: &str| submit()))
             .when(field.multiline, |f| f.h(px(96.0)).py_1());
-        view()
-            .gap_1()
-            .child(input)
-            .child(field_error(error))
-            .child(Type::Meta.apply(text(move || SharedString::from(note().unwrap_or_default()))).style_when(move || note().is_none(), Styled::hidden))
+        view().gap_1().child(input).child(field_error(error)).child(
+            Type::Meta
+                .apply(text(move || SharedString::from(note().unwrap_or_default())))
+                .style_when(move || note().is_none(), Styled::hidden),
+        )
     });
     let checks = checks_early.clone();
     let failing = {

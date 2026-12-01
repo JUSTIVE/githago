@@ -110,10 +110,7 @@ fn push_menu(store: Store, at: Point<Points>) {
     };
     let items = vec![
         MenuItem::new(push).shortcut("mod+p").disabled(busy || rebasing).on_select(move || store.sync(Remote::Push)),
-        MenuItem::new(force)
-            .shortcut("mod+alt+p")
-            .disabled(busy || in_progress || !upstream)
-            .on_select(move || confirm_force_push(store)),
+        MenuItem::new(force).shortcut("mod+alt+p").disabled(busy || in_progress || !upstream).on_select(move || confirm_force_push(store)),
     ];
     let menu = popup_menu_at(items, at);
     spawn(async move {
@@ -176,7 +173,11 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
         if rebasing() {
             return SharedString::from(format!("Push (⌘P) · {}", waits().unwrap_or_default()));
         }
-        SharedString::from(if has_upstream(store) { "Push (⌘P) · right-click for Force push" } else { "Push (⌘P) · Force push needs an upstream" })
+        SharedString::from(if has_upstream(store) {
+            "Push (⌘P) · right-click for Force push"
+        } else {
+            "Push (⌘P) · Force push needs an upstream"
+        })
     };
     let push = view()
         .element_ref(&push_at)
@@ -243,7 +244,12 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
                                 let failed = move || r.running.get().is_none() && !r.background.get() && r.fetch_note.with(Option::is_some);
                                 view().bind_motion(&arrive).child(dynamic(move || {
                                     if failed() {
-                                        untracked(|| view().tooltip(hint_bound(move || r.fetch_note.get().unwrap_or_default())).child(line()).into_element())
+                                        untracked(|| {
+                                            view()
+                                                .tooltip(hint_bound(move || r.fetch_note.get().unwrap_or_default()))
+                                                .child(line())
+                                                .into_element()
+                                        })
                                     } else {
                                         untracked(|| line().into_element())
                                     }
@@ -263,15 +269,23 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
                 .child(group([
                     tool(Icon::Fetch, "Fetch", "Fetch (⇧⌘F)", Box::new(move || store.sync(Remote::Fetch)), Box::new(busy)),
                     view().tooltip(hint_bound(pull_tip)).child(
-                        tool_button(Icon::Pull, "Pull", move || store.sync(Remote::Pull(untracked(pull)))).disabled(move || busy() || in_progress()),
+                        tool_button(Icon::Pull, "Pull", move || store.sync(Remote::Pull(untracked(pull))))
+                            .disabled(move || busy() || in_progress()),
                     ),
                     push,
                 ]))
                 .child(group([
                     // ⇧⌘N, ⌥⌘S and ⇧⌥⌘S are the menu bar's (shell::menu_bar).
-                    tool_button_why(Icon::Branch, || SharedString::from("New branch"), "⇧⌘N", waits, move || busy() || in_progress(), move || {
-                        super::branch_menu::ask_new_branch(store);
-                    }),
+                    tool_button_why(
+                        Icon::Branch,
+                        || SharedString::from("New branch"),
+                        "⇧⌘N",
+                        waits,
+                        move || busy() || in_progress(),
+                        move || {
+                            super::branch_menu::ask_new_branch(store);
+                        },
+                    ),
                     tool_button_why(
                         Icon::Stash,
                         move || super::stash::stash_label(store),
@@ -304,13 +318,18 @@ pub fn toolbar(refresh: ElementRef) -> impl IntoElement {
             ),
             // The history's search band (⌘F), selected while it shows.
             with_hint(
-                tool_toggle(Icon::Search, "Search history", move || store.search().open.get(), move || {
-                    if store.search().open.get_untracked() {
-                        store.close_search();
-                    } else {
-                        store.open_search();
-                    }
-                })
+                tool_toggle(
+                    Icon::Search,
+                    "Search history",
+                    move || store.search().open.get(),
+                    move || {
+                        if store.search().open.get_untracked() {
+                            store.close_search();
+                        } else {
+                            store.open_search();
+                        }
+                    },
+                )
                 .disabled(move || !store.loaded.get()),
                 "Search history (⌘F)",
             ),

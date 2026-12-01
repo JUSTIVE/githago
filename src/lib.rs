@@ -4,11 +4,11 @@ pub mod actions;
 mod commands;
 pub mod diff_options;
 mod find;
-pub mod image_diff;
 pub mod git;
 pub mod github;
 pub mod graph;
 pub mod hunks;
+pub mod image_diff;
 pub mod operation;
 mod palette;
 mod prefs;
@@ -17,19 +17,19 @@ mod shell;
 mod store;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
-pub use store::load_hold;
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub use store::search_hold;
+pub use find::fault;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use git::probe;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
-pub use find::fault;
+pub use store::load_hold;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use store::search_hold;
+mod ui;
 pub mod undo;
 mod workspace;
-mod ui;
 
 use std::path::PathBuf;
 

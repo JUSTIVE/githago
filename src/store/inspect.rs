@@ -253,9 +253,8 @@ impl Store {
         owner.run(|| {
             spawn(async move {
                 let read_stop = stop.clone();
-                let result = blocking(move || find::file_history(&root, &asked, n, &read_stop))
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string()));
+                let result =
+                    blocking(move || find::file_history(&root, &asked, n, &read_stop)).await.unwrap_or_else(|e| Err(e.to_string()));
                 // Another file opened (or none), or a newer read began,
                 // meanwhile: dropped.
                 if stop.is_stopped() || this.inspect().open.with_untracked(|o| o.as_ref().map(|o| o.path.clone())) != Some(path.clone()) {
@@ -295,9 +294,8 @@ impl Store {
                 // Nothing selected, or a commit the list no longer has
                 // (amended, reset away): the first row.
                 let keep = inspect.at.with_untracked(|at| {
-                    at.as_ref().is_some_and(|at| {
-                        at == find::WORK_TREE || matches!(&log, Load::Ready(l) if l.iter().any(|f| &f.commit.id == at))
-                    })
+                    at.as_ref()
+                        .is_some_and(|at| at == find::WORK_TREE || matches!(&log, Load::Ready(l) if l.iter().any(|f| &f.commit.id == at)))
                 });
                 batch(|| {
                     inspect.log.set(log);

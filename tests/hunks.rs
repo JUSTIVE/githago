@@ -83,12 +83,15 @@ fn hunks_stage_unstage_and_discard() -> Result<(), String> {
 
     // The file changed on disk after its diff was read: nothing staged.
     app.wait_for_within("text:Lines 1–5", WAIT)?;
-    std::fs::write(dir.join("a.txt"), lines(|n| match n {
-        2 => "L2".to_owned(),
-        3 => "outside".to_owned(),
-        19 => "L19".to_owned(),
-        _ => format!("l{n}"),
-    }))
+    std::fs::write(
+        dir.join("a.txt"),
+        lines(|n| match n {
+            2 => "L2".to_owned(),
+            3 => "outside".to_owned(),
+            19 => "L19".to_owned(),
+            _ => format!("l{n}"),
+        }),
+    )
     .unwrap();
     app.press("label:Stage lines 1 to 5")?;
     app.wait_for_within("label:/^Error: a.txt changed since its diff was read, so nothing was staged/", WAIT)?;

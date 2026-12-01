@@ -92,12 +92,11 @@ impl Saved {
 
     /// `dir` added (or found) and made the one shown.
     pub fn with(mut self, dir: PathBuf) -> Self {
-        let at = match self.repos.iter().position(|r| *r == dir) {
-            Some(i) => i,
-            None => {
-                self.repos.push(dir);
-                self.repos.len() - 1
-            }
+        let at = if let Some(i) = self.repos.iter().position(|r| *r == dir) {
+            i
+        } else {
+            self.repos.push(dir);
+            self.repos.len() - 1
         };
         self.active = Some(at);
         self
@@ -335,4 +334,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 }
-

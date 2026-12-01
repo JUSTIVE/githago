@@ -22,7 +22,19 @@ fn commit(dir: &Path, author: &str, file: &str, message: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, format!("{message}\n")).unwrap();
     git(dir, &["add", "."]);
-    git(dir, &["-c", &format!("user.name={author}"), "-c", &format!("user.email={}@example.com", author.to_lowercase()), "commit", "--quiet", "-m", message]);
+    git(
+        dir,
+        &[
+            "-c",
+            &format!("user.name={author}"),
+            "-c",
+            &format!("user.email={}@example.com", author.to_lowercase()),
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+        ],
+    );
 }
 
 fn repo(name: &str) -> PathBuf {
@@ -126,4 +138,3 @@ fn search_by_message_author_sha_and_path() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
-

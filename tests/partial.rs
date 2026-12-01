@@ -47,12 +47,14 @@ fn stage_selected_lines() {
     commit(&dir, "a.txt", b"x\ny\n");
     std::fs::write(dir.join("a.txt"), "x\n1\n2\n3\ny\n").unwrap();
     // The middle added line, on the new side (texts: x 1 2 3 y).
-    let follow = apply(&dir, &DiffSource::Unstaged("a.txt".into()), Pick::Lines { side: Side::New, start: 2, end: 2 }, Apply::Stage).unwrap();
+    let follow =
+        apply(&dir, &DiffSource::Unstaged("a.txt".into()), Pick::Lines { side: Side::New, start: 2, end: 2 }, Apply::Stage).unwrap();
     assert_eq!(follow, Follow::Stay);
     assert_eq!(git(&dir, &["show", ":a.txt"]), "x\n2\ny\n", "the index has exactly that line added");
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "x\n1\n2\n3\ny\n", "the work tree is untouched");
     // A selection of context only stages nothing.
-    let follow = apply(&dir, &DiffSource::Unstaged("a.txt".into()), Pick::Lines { side: Side::Old, start: 0, end: 0 }, Apply::Stage).unwrap();
+    let follow =
+        apply(&dir, &DiffSource::Unstaged("a.txt".into()), Pick::Lines { side: Side::Old, start: 0, end: 0 }, Apply::Stage).unwrap();
     assert_eq!(follow, Follow::Stay);
     assert_eq!(git(&dir, &["show", ":a.txt"]), "x\n2\ny\n");
     // Unstage it again by its line on the staged diff's new side.
@@ -69,7 +71,8 @@ fn edge_files() {
     // Untracked: intent-to-add, then only the chosen line; the diff
     // follows the file to its unstaged side.
     std::fs::write(dir.join("new.txt"), "a\nb\nc\n").unwrap();
-    let follow = apply(&dir, &DiffSource::Untracked("new.txt".into()), Pick::Lines { side: Side::New, start: 1, end: 1 }, Apply::Stage).unwrap();
+    let follow =
+        apply(&dir, &DiffSource::Untracked("new.txt".into()), Pick::Lines { side: Side::New, start: 1, end: 1 }, Apply::Stage).unwrap();
     assert_eq!(follow, Follow::Open(DiffSource::Unstaged("new.txt".into())));
     assert_eq!(git(&dir, &["show", ":new.txt"]), "b\n");
 

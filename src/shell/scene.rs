@@ -64,22 +64,23 @@ pub fn apply_root() {
     });
     set_timeout(Duration::from_millis(1500), move || prefs.open());
     // After the real `gh auth status` has answered.
-    set_timeout(Duration::from_millis(3500), move || {
-        match scene.as_str() {
-            "settings" => prefs.sign_in.set(crate::store::Load::Ready(crate::github::SignIn::Accounts(vec![crate::github::Account {
-                host: "github.com".into(),
-                login: "octocat".into(),
-                valid: true,
-            }]))),
-            "settings-signed-out" => prefs.sign_in.set(crate::store::Load::Ready(crate::github::SignIn::SignedOut)),
-            "settings-fetch-error" => {
-                prefs.update(|s| s.auto_fetch_minutes = Some(5));
-                if let Some(repo) = ws.current() {
-                    repo.store.remote().fetch_note.set(Some("fatal: unable to access 'https://example.com/r.git/': Could not resolve host".into()));
-                }
+    set_timeout(Duration::from_millis(3500), move || match scene.as_str() {
+        "settings" => prefs.sign_in.set(crate::store::Load::Ready(crate::github::SignIn::Accounts(vec![crate::github::Account {
+            host: "github.com".into(),
+            login: "octocat".into(),
+            valid: true,
+        }]))),
+        "settings-signed-out" => prefs.sign_in.set(crate::store::Load::Ready(crate::github::SignIn::SignedOut)),
+        "settings-fetch-error" => {
+            prefs.update(|s| s.auto_fetch_minutes = Some(5));
+            if let Some(repo) = ws.current() {
+                repo.store
+                    .remote()
+                    .fetch_note
+                    .set(Some("fatal: unable to access 'https://example.com/r.git/': Could not resolve host".into()));
             }
-            _ => {}
         }
+        _ => {}
     });
 }
 
@@ -95,9 +96,9 @@ pub fn apply(store: Store) {
             {
                 prefs.update(|s| s.diff.layout = crate::diff_options::Layout::Split);
             }
-            let file = store.snapshot.with_untracked(|s| {
-                s.unstaged.first().map(|f| (f.clone(), false)).or_else(|| s.staged.first().map(|f| (f.clone(), true)))
-            });
+            let file = store
+                .snapshot
+                .with_untracked(|s| s.unstaged.first().map(|f| (f.clone(), false)).or_else(|| s.staged.first().map(|f| (f.clone(), true))));
             match file {
                 Some((f, staged)) => store.open_diff(DiffSource::of_file(&f, staged)),
                 None => {
@@ -117,9 +118,9 @@ pub fn apply(store: Store) {
             check: Some(std::rc::Rc::new(|name: &str| crate::git::RefName::Branch.check(name).err())),
         }),
         "error" => store.error.set(Some("fatal: an example error from git, to see the bar.".into())),
-        "load-error" => store.load_error.set(Some(
-            "fatal: Unable to create '.git/index.lock': File exists. An example error reading the repository.".into(),
-        )),
+        "load-error" => store
+            .load_error
+            .set(Some("fatal: Unable to create '.git/index.lock': File exists. An example error reading the repository.".into())),
         // Left on: no load finishes to turn it off.
         "loading" => {
             store.loading.set(true);

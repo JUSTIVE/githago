@@ -59,12 +59,20 @@ pub enum CommitAction {
     /// Swap the commit with its parent (older).
     MoveDown,
     CreateTag(String),
-    CreateAnnotatedTag { name: String, message: String },
+    CreateAnnotatedTag {
+        name: String,
+        message: String,
+    },
     /// Write the commit as a patch file (`git format-patch`).
     SavePatch(PathBuf),
 }
 
 impl CommitAction {
+    /// Runs the action on commit `id`.
+    ///
+    /// # Errors
+    ///
+    /// git's reason.
     pub fn run(&self, root: &Path, id: &str) -> Result<(), String> {
         let merge = is_merge(root, id);
         match self {

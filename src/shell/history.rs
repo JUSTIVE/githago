@@ -435,7 +435,10 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
 /// What a search lights: the query in a Message search (`Some(text)`),
 /// the sha prefix in a Sha search.
 fn lit(store: Store, scope: Scope) -> Option<String> {
-    store.search().shown.with(|r| r.as_ref().filter(|r| r.query.scope == scope && !r.query.text().is_empty()).map(|r| r.query.text().to_owned()))
+    store
+        .search()
+        .shown
+        .with(|r| r.as_ref().filter(|r| r.query.scope == scope && !r.query.text().is_empty()).map(|r| r.query.text().to_owned()))
 }
 
 /// The row's summary: with its first match lit while a Message search
@@ -444,7 +447,11 @@ fn summary_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
     let query = computed(move || lit(store, Scope::Message));
     dynamic(move || match query.get() {
         None => untracked(|| {
-            Type::Body.apply(text(move || info.with(|i| i.as_ref().map(|i| i.summary.clone()).unwrap_or_default()))).flex_1().min_w(px(0.0)).truncate()
+            Type::Body
+                .apply(text(move || info.with(|i| i.as_ref().map(|i| i.summary.clone()).unwrap_or_default())))
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
         })
         .into_element(),
         Some(q) => dynamic(move || {
@@ -460,8 +467,10 @@ fn summary_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
 fn short_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
     let prefix = computed(move || lit(store, Scope::Sha));
     dynamic(move || match prefix.get() {
-        None => untracked(|| Type::Mono.apply(text(move || info.with(|i| i.as_ref().map(|i| i.short.clone()).unwrap_or_default()))).text_right())
-            .into_element(),
+        None => untracked(|| {
+            Type::Mono.apply(text(move || info.with(|i| i.as_ref().map(|i| i.short.clone()).unwrap_or_default()))).text_right()
+        })
+        .into_element(),
         Some(p) => dynamic(move || {
             let short = info.with(|i| i.as_ref().map(|i| i.short.to_string()).unwrap_or_default());
             let n = p.len().min(short.len());
@@ -593,7 +602,9 @@ fn commit_list(store: Store) -> impl IntoElement {
         // Back taking the keyboard; Space there closes it.
         let source = match store.selected_commit.get_untracked() {
             Some(c) => DiffSource::Commit { id: c.id, parent: c.parents.first().cloned(), path: None },
-            None if store.selected.with_untracked(Option::is_none) && store.change_count_now() > 0 => DiffSource::AgainstWorkTree("HEAD".to_owned()),
+            None if store.selected.with_untracked(Option::is_none) && store.change_count_now() > 0 => {
+                DiffSource::AgainstWorkTree("HEAD".to_owned())
+            }
             None => return,
         };
         store.focus().from_history.replace(true);
@@ -604,7 +615,8 @@ fn commit_list(store: Store) -> impl IntoElement {
     let in_view = signal(None::<(usize, usize)>);
     effect(move || {
         let Some((a, b)) = in_view.get() else { return };
-        let ids = store.with_listed(|c| c.get(a..=b.min(c.len().saturating_sub(1))).map(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()));
+        let ids =
+            store.with_listed(|c| c.get(a..=b.min(c.len().saturating_sub(1))).map(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()));
         if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
             untracked(|| store.want_checks(ids));
         }
@@ -676,12 +688,9 @@ pub fn history() -> impl IntoElement {
     // The wave belongs to the first read only.
     effect(move || {
         if store.loaded.get() {
-            set_timeout(
-                Duration::from_millis((motion::STAGGER * motion::STAGGER_ROWS as f32 + motion::SLOWER) as u64),
-                move || {
-                    store.end_wave();
-                },
-            );
+            set_timeout(Duration::from_millis((motion::STAGGER * motion::STAGGER_ROWS as f32 + motion::SLOWER) as u64), move || {
+                store.end_wave();
+            });
         }
     });
     let search = store.search();
@@ -709,13 +718,10 @@ pub fn history() -> impl IntoElement {
                     Some(controls::button("Try again", Variant::Default, Size::Md, move || store.dismiss_error()).into_element()),
                 )
                 .into_element(),
-                Shows::Empty => empty_state(
-                    "No commits yet",
-                    Type::Title,
-                    "Stage files and write a summary to make the first commit.",
-                    None,
-                )
-                .into_element(),
+                Shows::Empty => {
+                    empty_state("No commits yet", Type::Title, "Stage files and write a summary to make the first commit.", None)
+                        .into_element()
+                }
                 Shows::NoMatch => no_match(store).into_element(),
                 Shows::Commits => commit_list(store).into_element(),
             })
@@ -861,11 +867,16 @@ fn search_band(store: Store) -> impl IntoElement {
         loaded,
         move || {
             let now = search.author.get_untracked();
-            let mut items = vec![MenuItem::new("Anyone").checked(now.is_none()).on_select(move || store.set_search_author(None)), MenuItem::separator()];
+            let mut items = vec![
+                MenuItem::new("Anyone").checked(now.is_none()).on_select(move || store.set_search_author(None)),
+                MenuItem::separator(),
+            ];
             for (name, n) in frequent_authors(store) {
                 let chosen = now.as_deref() == Some(name.as_str());
                 let pick = name.clone();
-                items.push(MenuItem::new(format!("{name} · {n}")).checked(chosen).on_select(move || store.set_search_author(Some(pick.clone()))));
+                items.push(
+                    MenuItem::new(format!("{name} · {n}")).checked(chosen).on_select(move || store.set_search_author(Some(pick.clone()))),
+                );
             }
             items.push(MenuItem::separator());
             items.push(MenuItem::new("Type a name…").on_select(move || {

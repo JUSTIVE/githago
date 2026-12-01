@@ -67,7 +67,9 @@ fn ask_branch_from(store: Store, from: String) {
         title: format!("New branch from {from}"),
         confirm: "Create branch",
         fields: vec![PromptField::line("Branch name", "")],
-        on_confirm: Rc::new(move |v: Vec<String>| store.branch_op(BranchOp::Create { name: v[0].clone(), from: from.clone(), switch: false })),
+        on_confirm: Rc::new(move |v: Vec<String>| {
+            store.branch_op(BranchOp::Create { name: v[0].clone(), from: from.clone(), switch: false });
+        }),
         note: None,
         check: Some(branch_check(store, None)),
     });
@@ -116,7 +118,8 @@ pub fn confirm_delete(store: Store, name: String) {
     });
     spawn(async move {
         let (count_name, count_upstream) = (name.clone(), upstream.clone());
-        let counted = blocking(move || git::merged_at(&root, &count_name, count_upstream.as_deref())).await.unwrap_or_else(|e| Err(e.to_string()));
+        let counted =
+            blocking(move || git::merged_at(&root, &count_name, count_upstream.as_deref())).await.unwrap_or_else(|e| Err(e.to_string()));
         let (merged, tips) = match counted {
             Ok(m) => m,
             Err(e) => {
@@ -141,7 +144,8 @@ pub fn confirm_delete(store: Store, name: String) {
         } else {
             (format!("It has {} that {} not on {on}.{stays}", commits(count), if count == 1 { "is" } else { "are" }), "Continue…")
         };
-        let first = alert_dialog().title(format!("Delete branch {name}?")).description(description).cancel("cancel", "Cancel").action("ok", button);
+        let first =
+            alert_dialog().title(format!("Delete branch {name}?")).description(description).cancel("cancel", "Cancel").action("ok", button);
         if !confirmed(first).await {
             return;
         }
@@ -156,7 +160,9 @@ pub fn confirm_delete(store: Store, name: String) {
         let lost = if count == 1 {
             "This commit is on no other branch. It is left unreachable, and git deletes it in time. Undo can't bring it back.".to_owned()
         } else {
-            format!("These {count} commits are on no other branch. They are left unreachable, and git deletes them in time. Undo can't bring them back.")
+            format!(
+                "These {count} commits are on no other branch. They are left unreachable, and git deletes them in time. Undo can't bring them back."
+            )
         };
         let second = alert_dialog()
             .title(format!("Delete {name} and its {} unmerged {}?", count, if count == 1 { "commit" } else { "commits" }))
@@ -211,7 +217,11 @@ pub fn confirm_merge(store: Store, other: String) {
         if !plan.fast_forward && changed > 0 {
             let refused = alert_dialog()
                 .title("Commit or stash your changes first")
-                .description(format!("A merge that stops on conflicts can't be aborted cleanly over {} uncommitted {}.", changed, if changed == 1 { "file" } else { "files" }))
+                .description(format!(
+                    "A merge that stops on conflicts can't be aborted cleanly over {} uncommitted {}.",
+                    changed,
+                    if changed == 1 { "file" } else { "files" }
+                ))
                 .cancel("cancel", "Cancel")
                 .action("ok", "Stash changes…");
             if confirmed(refused).await {
@@ -228,11 +238,17 @@ pub fn confirm_merge(store: Store, other: String) {
         } else {
             let message = if remote { format!("Merge remote-tracking branch '{other}'") } else { format!("Merge branch '{other}'") };
             (
-                format!("A merge commit joins {other}'s {n} into {head}, with the message “{message}”. If they conflict, you resolve them here, or abort."),
+                format!(
+                    "A merge commit joins {other}'s {n} into {head}, with the message “{message}”. If they conflict, you resolve them here, or abort."
+                ),
                 "Merge",
             )
         };
-        let alert = alert_dialog().title(format!("Merge {other} into {head}?")).description(description).cancel("cancel", "Cancel").action("ok", button);
+        let alert = alert_dialog()
+            .title(format!("Merge {other} into {head}?"))
+            .description(description)
+            .cancel("cancel", "Cancel")
+            .action("ok", button);
         if confirmed(alert).await {
             crate::ui::controls::glide(crate::ui::theme::motion::BASE);
             store.merge(other, plan);

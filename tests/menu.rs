@@ -100,7 +100,7 @@ fn context_menu_actions() -> Result<(), String> {
     app.wait_for_within("Save", WAIT)?;
     // The dialog is the confirm, and says what saving rewrites.
     assert!(app.screen().shows("Saving rewrites this commit: it and the 1 commit after it get new ids."));
-    assert_eq!(app.screen().input_text("id:prompt-field-0")?.as_deref(), Some("Commit two"));
+    assert_eq!(app.screen().input_text("id:prompt-field-0")?, Some("Commit two"));
     app.clear("id:prompt-field-0")?;
     app.type_text("id:prompt-field-0", "Commit TWO")?;
     app.press("Save")?;

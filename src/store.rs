@@ -9,11 +9,11 @@ use crate::ui::controls::glide;
 use crate::actions::CommitAction;
 use crate::diff_options::{DiffOptions, PatchFacts};
 use crate::find;
-use crate::image_diff::ImagePair;
 use crate::git::{self, BranchOp, Commit, CommitDetail, DiffSource, Discard, FileChange, Op, Remote, Snapshot, StashOp};
 use crate::github::{self, Hub};
 use crate::graph::{self, Row};
 use crate::hunks::{Apply, Pick, Take};
+use crate::image_diff::ImagePair;
 use crate::operation::{self, Follow, MergePlan, Operation, PushPlan, RemoteUrl};
 use crate::undo::{History, Kind, Position, Refused, Step};
 
@@ -23,9 +23,9 @@ mod search;
 
 pub use hubbing::Hubbing;
 pub use inspect::{Inspect, Lens};
-pub use search::{Search, commits_text};
 #[cfg(debug_assertions)]
 pub use search::search_hold;
+pub use search::{Search, commits_text};
 
 /// What the changes panel lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -823,103 +823,113 @@ impl Store {
             }
         });
         let owner = self.owner.with(|o| *o);
-        owner.run(|| spawn(async move {
-            let result = blocking(move || {
-                let (snapshot, signature) = Snapshot::load_signed(&dir, limit);
-                #[cfg(debug_assertions)]
-                load_hold::after_read();
-                (snapshot, signature)
-            })
-            .await;
-            let (apply, in_flight, shown_in_flight) =
-                this.loads.with(|l| (l.finish(generation, watcher), l.in_flight(), l.shown_in_flight > 0));
-            // A closed tab's read is dropped (specs/Watcher.tla, `Finish`).
-            let apply = apply && !this.is_closed();
-            batch(|| {
-                if apply {
-                    match result {
-                        Ok((Ok(snapshot), signature)) => {
-                            this.watch_state(|w| w.baseline = signature);
-                            // The selection stays on its commit; one the
-                            // history no longer has is let go.
-                            let gone = this.selected.with_untracked(|id| {
-                                id.as_ref().is_some_and(|id| {
-                                    !snapshot.commits.iter().any(|c| &c.id == id)
-                                        && !this.search().shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.commits.iter().any(|c| &c.id == id)))
-                                })
-                            });
-                            if gone {
-                                this.selected.set(None);
-                            }
-                            // So is a stash no longer on the list.
-                            let stash_gone = this.stash().selected.with_untracked(|id| {
-                                id.as_ref().is_some_and(|id| !snapshot.stashes.iter().any(|s| &s.id == id))
-                            });
-                            if stash_gone {
-                                this.leave_stash();
-                            }
-                            // The user's own stash or branch change: its
-                            // rows glide in or out. Never for the watcher.
-                            if origin == Origin::Glide {
-                                crate::ui::controls::glide(crate::ui::theme::motion::BASE);
-                            }
-                            // A stash that stopped ends with its last
-                            // conflict; the resolutions end with the
-                            // operation. Only a read started after the
-                            // stop says so: one in flight before it read
-                            // the disk before the conflicts were there.
-                            let progress = this.progress();
-                            let after_stop = generation > this.loads.with(|l| l.stash_from);
-                            if after_stop && snapshot.conflicted() == 0 && progress.stash.with_untracked(Option::is_some) {
-                                progress.stash.set(None);
-                            }
-                            if after_stop && snapshot.operation.is_none() && snapshot.conflicted() == 0 && progress.stash.with_untracked(Option::is_none) {
-                                progress.resolved.set(Vec::new());
-                            }
-                            // HEAD or the shown file's change moved: the
-                            // file view's history is read again
-                            // (specs/FileViewRefresh.tla, `LoadApply`).
-                            let file_moved = this.inspect().open.with_untracked(|o| {
-                                o.as_ref().is_some_and(|o| {
-                                    this.snapshot.with_untracked(|old| {
-                                        let tip = |s: &Snapshot| s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone());
-                                        tip(old) != tip(&snapshot)
-                                            || find::change_of(&old.staged, &old.unstaged, &o.path).is_some()
-                                                != find::change_of(&snapshot.staged, &snapshot.unstaged, &o.path).is_some()
+        owner.run(|| {
+            spawn(async move {
+                let result = blocking(move || {
+                    let (snapshot, signature) = Snapshot::load_signed(&dir, limit);
+                    #[cfg(debug_assertions)]
+                    load_hold::after_read();
+                    (snapshot, signature)
+                })
+                .await;
+                let (apply, in_flight, shown_in_flight) =
+                    this.loads.with(|l| (l.finish(generation, watcher), l.in_flight(), l.shown_in_flight > 0));
+                // A closed tab's read is dropped (specs/Watcher.tla, `Finish`).
+                let apply = apply && !this.is_closed();
+                batch(|| {
+                    if apply {
+                        match result {
+                            Ok((Ok(snapshot), signature)) => {
+                                this.watch_state(|w| w.baseline = signature);
+                                // The selection stays on its commit; one the
+                                // history no longer has is let go.
+                                let gone = this.selected.with_untracked(|id| {
+                                    id.as_ref().is_some_and(|id| {
+                                        !snapshot.commits.iter().any(|c| &c.id == id)
+                                            && !this
+                                                .search()
+                                                .shown
+                                                .with_untracked(|r| r.as_ref().is_some_and(|r| r.commits.iter().any(|c| &c.id == id)))
                                     })
-                                })
-                            });
-                            this.snapshot.set(snapshot);
-                            if file_moved {
-                                this.reread_file_log();
+                                });
+                                if gone {
+                                    this.selected.set(None);
+                                }
+                                // So is a stash no longer on the list.
+                                let stash_gone = this
+                                    .stash()
+                                    .selected
+                                    .with_untracked(|id| id.as_ref().is_some_and(|id| !snapshot.stashes.iter().any(|s| &s.id == id)));
+                                if stash_gone {
+                                    this.leave_stash();
+                                }
+                                // The user's own stash or branch change: its
+                                // rows glide in or out. Never for the watcher.
+                                if origin == Origin::Glide {
+                                    crate::ui::controls::glide(crate::ui::theme::motion::BASE);
+                                }
+                                // A stash that stopped ends with its last
+                                // conflict; the resolutions end with the
+                                // operation. Only a read started after the
+                                // stop says so: one in flight before it read
+                                // the disk before the conflicts were there.
+                                let progress = this.progress();
+                                let after_stop = generation > this.loads.with(|l| l.stash_from);
+                                if after_stop && snapshot.conflicted() == 0 && progress.stash.with_untracked(Option::is_some) {
+                                    progress.stash.set(None);
+                                }
+                                if after_stop
+                                    && snapshot.operation.is_none()
+                                    && snapshot.conflicted() == 0
+                                    && progress.stash.with_untracked(Option::is_none)
+                                {
+                                    progress.resolved.set(Vec::new());
+                                }
+                                // HEAD or the shown file's change moved: the
+                                // file view's history is read again
+                                // (specs/FileViewRefresh.tla, `LoadApply`).
+                                let file_moved = this.inspect().open.with_untracked(|o| {
+                                    o.as_ref().is_some_and(|o| {
+                                        this.snapshot.with_untracked(|old| {
+                                            let tip = |s: &Snapshot| s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone());
+                                            tip(old) != tip(&snapshot)
+                                                || find::change_of(&old.staged, &old.unstaged, &o.path).is_some()
+                                                    != find::change_of(&snapshot.staged, &snapshot.unstaged, &o.path).is_some()
+                                        })
+                                    })
+                                });
+                                this.snapshot.set(snapshot);
+                                if file_moved {
+                                    this.reread_file_log();
+                                }
+                                if let Some(focus) = focus {
+                                    this.focus().row.set(Some(focus));
+                                }
+                                this.load_error.set(None);
+                                if !this.loaded.get_untracked() {
+                                    this.marks.with(|m| m.wave = true);
+                                    this.loaded.set(true);
+                                }
+                                // A search shown runs again over the new
+                                // read, its results staying until the rerun's
+                                // land (specs/HistorySearch.tla, `Refresh`).
+                                this.rerun_search();
+                                this.seek_landed();
                             }
-                            if let Some(focus) = focus {
-                                this.focus().row.set(Some(focus));
+                            // A failed read is a baseline too: the watcher reads
+                            // again once something changes, not on every check.
+                            Ok((Err(e), signature)) => {
+                                this.watch_state(|w| w.baseline = signature);
+                                this.load_error.set(Some(e.into()));
                             }
-                            this.load_error.set(None);
-                            if !this.loaded.get_untracked() {
-                                this.marks.with(|m| m.wave = true);
-                                this.loaded.set(true);
-                            }
-                            // A search shown runs again over the new
-                            // read, its results staying until the rerun's
-                            // land (specs/HistorySearch.tla, `Refresh`).
-                            this.rerun_search();
-                            this.seek_landed();
+                            Err(e) => this.load_error.set(Some(e.to_string().into())),
                         }
-                        // A failed read is a baseline too: the watcher reads
-                        // again once something changes, not on every check.
-                        Ok((Err(e), signature)) => {
-                            this.watch_state(|w| w.baseline = signature);
-                            this.load_error.set(Some(e.into()));
-                        }
-                        Err(e) => this.load_error.set(Some(e.to_string().into())),
                     }
-                }
-                this.loading.set(in_flight);
-                this.refreshing.set(shown_in_flight);
-            });
-        }));
+                    this.loading.set(in_flight);
+                    this.refreshing.set(shown_in_flight);
+                });
+            })
+        });
     }
 
     /// Starts the file-system watcher (A2) for as long as the current
@@ -1127,7 +1137,7 @@ impl Store {
         self.refresh();
     }
 
-        /// Asks GitHub for the pull requests and issues again.
+    /// Asks GitHub for the pull requests and issues again.
     pub fn refresh_hub(&self) {
         let this = *self;
         let dir = self.dir.with(|d| d.clone());
@@ -1142,11 +1152,7 @@ impl Store {
 
     /// Runs `work` off the engine thread, then reads the repository again.
     /// `done` runs on success. Ignored while another operation runs.
-    fn run(
-        &self,
-        work: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
-        done: impl FnOnce() + 'static,
-    ) {
+    fn run(&self, work: impl FnOnce(&Path) -> Result<(), String> + Send + 'static, done: impl FnOnce() + 'static) {
         self.run_recorded(None, work, done);
     }
 
@@ -1230,30 +1236,32 @@ impl Store {
         let key = self.repo_key();
         gate(&key, |g| g.ops += 1);
         let owner = self.owner.with(|o| *o);
-        owner.run(|| spawn(async move {
-            // Never beside the watcher's index repair (specs/IndexLock.tla,
-            // `Mutex`): it waits for one running to let go.
-            let result = blocking(move || {
-                let at = root.clone();
-                git::index_writer(&at, || work(&root))
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-            gate(&key, |g| g.ops -= 1);
-            batch(|| {
-                this.busy.set(false);
-                this.remote().running.set(None);
-                match result {
-                    Ok(value) => {
-                        this.error.set(None);
-                        done(this, value);
+        owner.run(|| {
+            spawn(async move {
+                // Never beside the watcher's index repair (specs/IndexLock.tla,
+                // `Mutex`): it waits for one running to let go.
+                let result = blocking(move || {
+                    let at = root.clone();
+                    git::index_writer(&at, || work(&root))
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                gate(&key, |g| g.ops -= 1);
+                batch(|| {
+                    this.busy.set(false);
+                    this.remote().running.set(None);
+                    match result {
+                        Ok(value) => {
+                            this.error.set(None);
+                            done(this, value);
+                        }
+                        Err(e) => this.error.set(Some(e.into())),
                     }
-                    Err(e) => this.error.set(Some(e.into())),
-                }
-            });
-            let (glide, focus) = this.marks.with(|m| (std::mem::take(&mut m.glide_next), m.focus_next.take()));
-            this.refresh_focusing(if glide { Origin::Glide } else { Origin::User }, focus);
-        }));
+                });
+                let (glide, focus) = this.marks.with(|m| (std::mem::take(&mut m.glide_next), m.focus_next.take()));
+                this.refresh_focusing(if glide { Origin::Glide } else { Origin::User }, focus);
+            })
+        });
     }
 
     /// Undoes the last step (toolbar Undo, ⌘Z): moves HEAD back to where
@@ -1309,16 +1317,19 @@ impl Store {
         let this = *self;
         let paths: Vec<String> = discard.files.iter().map(|(p, _)| p.clone()).collect();
         let all = discard.all;
-        self.run(move |root| discard.run(root), move || {
-            let shown = this.diff.with_untracked(|d| match d {
-                Some(DiffSource::Unstaged(p) | DiffSource::Untracked(p)) => all || paths.contains(p),
-                Some(DiffSource::Staged(_)) => all,
-                _ => false,
-            });
-            if shown {
-                this.close_diff();
-            }
-        });
+        self.run(
+            move |root| discard.run(root),
+            move || {
+                let shown = this.diff.with_untracked(|d| match d {
+                    Some(DiffSource::Unstaged(p) | DiffSource::Untracked(p)) => all || paths.contains(p),
+                    Some(DiffSource::Staged(_)) => all,
+                    _ => false,
+                });
+                if shown {
+                    this.close_diff();
+                }
+            },
+        );
     }
 
     pub fn stage(&self, paths: Vec<String>) {
@@ -1384,11 +1395,15 @@ impl Store {
             r.fetch_note.set(None);
         });
         let undo = matches!(remote, Remote::Pull(_)).then(|| ("pull".to_owned(), Kind::Keep));
-        self.run_recorded(undo, move |root| remote.run(root), move || {
-            r.last_fetch.set(Some(nsh_core::time::now()));
-            this.refresh_hub();
-            this.refresh_checks();
-        });
+        self.run_recorded(
+            undo,
+            move |root| remote.run(root),
+            move || {
+                r.last_fetch.set(Some(nsh_core::time::now()));
+                this.refresh_hub();
+                this.refresh_checks();
+            },
+        );
     }
 
     /// When the background fetch counts from: the later of the last fetch
@@ -1653,9 +1668,12 @@ impl Store {
     /// HEAD does not move, and Pop brings the changes back.
     pub fn stash_changes(&self, message: String) {
         let this = *self;
-        self.run(move |root| git::stash_push(root, &message), move || {
-            this.marks.with(|m| m.glide_next = true);
-        });
+        self.run(
+            move |root| git::stash_push(root, &message),
+            move || {
+                this.marks.with(|m| m.glide_next = true);
+            },
+        );
     }
 
     /// Pops, applies or drops stash `id` (its commit), whose place on the
@@ -1684,31 +1702,34 @@ impl Store {
         let run_id = id.clone();
         let (head, clean) = self.snapshot.with_untracked(|s| (s.head.clone(), s.staged.is_empty()));
         let stopped_label = label.clone();
-        self.run_then(move |root| Ok(op.run(root, &run_id, &label)), move |this, outcome: Result<bool, String>| match outcome {
-            // Stopped on conflicts (A11): the banner says so, with the
-            // stash kept; Abort only when the index was clean before.
-            Ok(true) => {
-                // Reads started before now may not clear it.
-                this.loads.with(|l| l.stash_from = l.started);
-                this.progress().stash.set(Some(Operation::stash(head.as_deref(), &stopped_label, clean)));
-                this.marks.with(|m| m.glide_next = true);
-                this.leave_stash();
-            }
-            Ok(false) => {
-                if op != StashOp::Apply {
-                    // Its row leaves: the rows glide, and the pane gives
-                    // way to the changes. The focus goes to the next row.
-                    this.marks.with(|m| {
-                        m.glide_next = true;
-                        m.focus_next = refocus.then_some(RowFocus::Stash(at));
-                    });
-                    if this.stash().selected.with_untracked(|s| s.as_deref() == Some(id.as_str())) {
-                        this.leave_stash();
+        self.run_then(
+            move |root| Ok(op.run(root, &run_id, &label)),
+            move |this, outcome: Result<bool, String>| match outcome {
+                // Stopped on conflicts (A11): the banner says so, with the
+                // stash kept; Abort only when the index was clean before.
+                Ok(true) => {
+                    // Reads started before now may not clear it.
+                    this.loads.with(|l| l.stash_from = l.started);
+                    this.progress().stash.set(Some(Operation::stash(head.as_deref(), &stopped_label, clean)));
+                    this.marks.with(|m| m.glide_next = true);
+                    this.leave_stash();
+                }
+                Ok(false) => {
+                    if op != StashOp::Apply {
+                        // Its row leaves: the rows glide, and the pane gives
+                        // way to the changes. The focus goes to the next row.
+                        this.marks.with(|m| {
+                            m.glide_next = true;
+                            m.focus_next = refocus.then_some(RowFocus::Stash(at));
+                        });
+                        if this.stash().selected.with_untracked(|s| s.as_deref() == Some(id.as_str())) {
+                            this.leave_stash();
+                        }
                     }
                 }
-            }
-            Err(e) => this.error.set(Some(e.into())),
-        });
+                Err(e) => this.error.set(Some(e.into())),
+            },
+        );
     }
 
     /// Runs a branch operation from a row's menu. No undo step: HEAD does
@@ -1726,14 +1747,17 @@ impl Store {
             }
             _ => None,
         };
-        self.run(move |root| op.run(root), move || {
-            if rows {
-                this.marks.with(|m| {
-                    m.glide_next = true;
-                    m.focus_next = focus;
-                });
-            }
-        });
+        self.run(
+            move |root| op.run(root),
+            move || {
+                if rows {
+                    this.marks.with(|m| {
+                        m.glide_next = true;
+                        m.focus_next = focus;
+                    });
+                }
+            },
+        );
     }
 
     /// The toolbar's New branch (⇧⌘N): branch `name` at HEAD, checked out
@@ -1742,9 +1766,13 @@ impl Store {
         let this = *self;
         let undo = Some((format!("new branch “{}”", name.trim()), Kind::Checkout));
         let op = BranchOp::Create { name, from: "HEAD".to_owned(), switch: true };
-        self.run_recorded(undo, move |root| op.run(root), move || {
-            this.marks.with(|m| m.glide_next = true);
-        });
+        self.run_recorded(
+            undo,
+            move |root| op.run(root),
+            move || {
+                this.marks.with(|m| m.glide_next = true);
+            },
+        );
     }
 
     /// Selects the commit at history row `row`.
@@ -1977,9 +2005,8 @@ impl Store {
     /// stopped, else conflicted files with no operation (A11).
     pub fn operation(&self) -> Option<Operation> {
         let stash = self.progress().stash.get();
-        self.snapshot.with(|s| {
-            s.operation.clone().or(stash).or_else(|| (s.conflicted() > 0).then(|| Operation::conflicts(s.head.as_deref())))
-        })
+        self.snapshot
+            .with(|s| s.operation.clone().or(stash).or_else(|| (s.conflicted() > 0).then(|| Operation::conflicts(s.head.as_deref()))))
     }
 
     pub fn operation_untracked(&self) -> Option<Operation> {
@@ -2093,11 +2120,14 @@ impl Store {
         if !op.abortable() {
             return;
         }
-        self.run_then(move |root| operation::abort(root, op.kind), move |this, ()| {
-            this.progress().stash.set(None);
-            this.progress().resolved.set(Vec::new());
-            this.marks.with(|m| m.glide_next = true);
-        });
+        self.run_then(
+            move |root| operation::abort(root, op.kind),
+            move |this, ()| {
+                this.progress().stash.set(None);
+                this.progress().resolved.set(Vec::new());
+                this.marks.with(|m| m.glide_next = true);
+            },
+        );
     }
 
     /// The banner's Skip commit: a rebase (or a sequence, `am`) goes on
@@ -2107,9 +2137,12 @@ impl Store {
         if !op.skippable() {
             return;
         }
-        self.run_then(move |root| operation::skip(root, op.kind), move |this, ()| {
-            this.progress().resolved.set(Vec::new());
-        });
+        self.run_then(
+            move |root| operation::skip(root, op.kind),
+            move |this, ()| {
+                this.progress().resolved.set(Vec::new());
+            },
+        );
     }
 
     /// How many files are in conflict, untracked.
@@ -2183,10 +2216,13 @@ impl Store {
         }
         let this = *self;
         self.remote().running.set(Some(Remote::Push));
-        self.run(move |root| operation::force_push(root, &plan), move || {
-            this.refresh_hub();
-            this.refresh_checks();
-        });
+        self.run(
+            move |root| operation::force_push(root, &plan),
+            move || {
+                this.refresh_hub();
+                this.refresh_checks();
+            },
+        );
     }
 
     /// Reads the repository's remotes (Settings ▸ Repositories).
@@ -2216,19 +2252,25 @@ impl Store {
     /// Adds remote `name` at `url` (checked again as it runs).
     pub fn add_remote(&self, name: String, url: String) {
         let this = *self;
-        self.run(move |root| operation::add_remote(root, &name, &url), move || {
-            this.marks.with(|m| m.glide_next = true);
-            this.read_remotes(true);
-        });
+        self.run(
+            move |root| operation::add_remote(root, &name, &url),
+            move || {
+                this.marks.with(|m| m.glide_next = true);
+                this.read_remotes(true);
+            },
+        );
     }
 
     /// Removes remote `name`: its remote branches leave the sidebar.
     pub fn remove_remote(&self, name: String) {
         let this = *self;
-        self.run(move |root| operation::remove_remote(root, &name), move || {
-            this.marks.with(|m| m.glide_next = true);
-            this.read_remotes(true);
-        });
+        self.run(
+            move |root| operation::remove_remote(root, &name),
+            move || {
+                this.marks.with(|m| m.glide_next = true);
+                this.read_remotes(true);
+            },
+        );
     }
 
     pub fn commit_at(&self, index: usize) -> Option<Commit> {

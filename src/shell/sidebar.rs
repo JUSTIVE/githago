@@ -94,13 +94,7 @@ fn loaded(store: Store, list: impl IntoElement + 'static) -> impl IntoElement {
 /// The refs of one kind that pass the filter. A press selects the commit
 /// a ref points at and scrolls the history to it. REMOTE rows have a menu
 /// (`menu`): Merge into HEAD's branch (A8).
-fn ref_list(
-    store: Store,
-    glyph: Icon,
-    none: &'static str,
-    pick: fn(&crate::git::Snapshot) -> &Vec<Ref>,
-    menu: bool,
-) -> impl IntoElement {
+fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git::Snapshot) -> &Vec<Ref>, menu: bool) -> impl IntoElement {
     let items = computed(move || {
         let filter = store.filter.get();
         store.snapshot.with(|s| pick(s).iter().filter(|r| matches(&filter, &r.name)).cloned().collect::<Vec<_>>())
@@ -357,9 +351,15 @@ pub fn sidebar() -> impl IntoElement {
                                     let folder = w.path.rsplit('/').next().unwrap_or_default().to_owned();
                                     let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
                                     let path = w.path.clone();
-                                    sidebar_row(Icon::Worktree, w.branch.unwrap_or_else(|| "detached".into()), current, || false, move || {
-                                        let _ = reveal_path(std::path::PathBuf::from(path.clone()));
-                                    })
+                                    sidebar_row(
+                                        Icon::Worktree,
+                                        w.branch.unwrap_or_else(|| "detached".into()),
+                                        current,
+                                        || false,
+                                        move || {
+                                            drop(reveal_path(std::path::PathBuf::from(path.clone())));
+                                        },
+                                    )
                                     .child(Type::Meta.apply(text(folder)).truncate().max_w(px(80.0)))
                                 },
                             )),

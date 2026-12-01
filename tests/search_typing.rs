@@ -20,7 +20,19 @@ fn commit(dir: &Path, author: &str, file: &str, message: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, format!("{message}\n")).unwrap();
     git(dir, &["add", "."]);
-    git(dir, &["-c", &format!("user.name={author}"), "-c", &format!("user.email={}@example.com", author.to_lowercase()), "commit", "--quiet", "-m", message]);
+    git(
+        dir,
+        &[
+            "-c",
+            &format!("user.name={author}"),
+            "-c",
+            &format!("user.email={}@example.com", author.to_lowercase()),
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+        ],
+    );
 }
 
 fn repo(name: &str) -> PathBuf {

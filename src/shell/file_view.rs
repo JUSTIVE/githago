@@ -81,13 +81,7 @@ fn header(store: Store, moves: DiffMotion) -> impl IntoElement {
         )
         .child(Type::Meta.apply(text(origin)).truncate().min_w(px(0.0)).flex_shrink(1.0))
         .child(view().flex_1())
-        .child(
-            view()
-                .flex_row()
-                .gap_1()
-                .style_when(move || !history(), Styled::hidden)
-                .child(crate::shell::diff::layout_segments(store)),
-        )
+        .child(view().flex_row().gap_1().style_when(move || !history(), Styled::hidden).child(crate::shell::diff::layout_segments(store)))
         .child(
             view()
                 .flex_row()
@@ -98,9 +92,13 @@ fn header(store: Store, moves: DiffMotion) -> impl IntoElement {
                 .child(segment(Icon::List, "Blame", move || !history(), move || store.set_lens(Lens::Blame))),
         )
         .child(
-            controls::icon_button_bound(Icon::More, move || SharedString::from(format!("More actions for {}", name())), move || {
-                super::file_menu::open_under(store, shown_path(), more);
-            })
+            controls::icon_button_bound(
+                Icon::More,
+                move || SharedString::from(format!("More actions for {}", name())),
+                move || {
+                    super::file_menu::open_under(store, shown_path(), more);
+                },
+            )
             .element_ref(&more),
         )
 }
@@ -182,10 +180,8 @@ fn blame_list(store: Store, blame: Blame) -> impl IntoElement {
     let pressed = signal(None::<usize>);
     let inspect = store.inspect();
     let x = animated_value(0.0);
-    let at_label = untracked(|| inspect.selected()).map_or_else(
-        || "HEAD".to_owned(),
-        |f| if f.is_work_tree() { "the work tree".to_owned() } else { f.commit.short_id().to_owned() },
-    );
+    let at_label = untracked(|| inspect.selected())
+        .map_or_else(|| "HEAD".to_owned(), |f| if f.is_work_tree() { "the work tree".to_owned() } else { f.commit.short_id().to_owned() });
     // The runs' first lines: ↑ ↓ move the keyboard's run among them.
     let starts: std::rc::Rc<Vec<usize>> = std::rc::Rc::new((0..count).filter(|&i| lines.lines[i].first).collect());
     let cursor = signal(None::<usize>);
@@ -260,10 +256,26 @@ fn blame_list(store: Store, blame: Blame) -> impl IntoElement {
             let id = move || commit.with(|c| c.as_ref().map(|c| c.id.clone()).unwrap_or_default());
             let parts = BlameLineParts {
                 sha: move || {
-                    SharedString::from(if uncommitted() { "·······".to_owned() } else { commit.with(|c| c.as_ref().map(|c| c.short_id().to_owned()).unwrap_or_default()) })
+                    SharedString::from(if uncommitted() {
+                        "·······".to_owned()
+                    } else {
+                        commit.with(|c| c.as_ref().map(|c| c.short_id().to_owned()).unwrap_or_default())
+                    })
                 },
-                author: move || SharedString::from(if uncommitted() { "You".to_owned() } else { commit.with(|c| c.as_ref().map(|c| c.author.clone()).unwrap_or_default()) }),
-                age: move || SharedString::from(if uncommitted() { "now".to_owned() } else { commit.with(|c| c.as_ref().map(|c| find::age(now, c.time)).unwrap_or_default()) }),
+                author: move || {
+                    SharedString::from(if uncommitted() {
+                        "You".to_owned()
+                    } else {
+                        commit.with(|c| c.as_ref().map(|c| c.author.clone()).unwrap_or_default())
+                    })
+                },
+                age: move || {
+                    SharedString::from(if uncommitted() {
+                        "now".to_owned()
+                    } else {
+                        commit.with(|c| c.as_ref().map(|c| find::age(now, c.time)).unwrap_or_default())
+                    })
+                },
                 number: move || SharedString::from(line.with(|l| l.as_ref().map(|l| l.number.to_string()).unwrap_or_default())),
                 code: move || SharedString::from(line.with(|l| l.as_ref().map(|l| l.text.replace('\t', "    ")).unwrap_or_default())),
                 first,
@@ -375,12 +387,12 @@ fn blame_body(store: Store) -> impl IntoElement {
 
 /// A pane's failure: git's line in `destructive` Meta and Try again.
 fn failed(store: Store, message: impl Fn() -> SharedString + 'static) -> View {
-    view()
-        .p_4()
-        .gap_2()
-        .items_start()
-        .child(Type::Meta.apply(text(message)).text_color(move || theme().destructive))
-        .child(button("Try again", Variant::Ghost, Size::Sm, move || store.retry_file()))
+    view().p_4().gap_2().items_start().child(Type::Meta.apply(text(message)).text_color(move || theme().destructive)).child(button(
+        "Try again",
+        Variant::Ghost,
+        Size::Sm,
+        move || store.retry_file(),
+    ))
 }
 
 /// The middle pane while a file is shown: its header, then the History
@@ -394,16 +406,12 @@ pub fn file_pane(moves: DiffMotion) -> impl IntoElement {
         &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::TRAVEL)],
     ));
     let lens = computed(move || lens(store));
-    view()
-        .flex_1()
-        .min_w(px(0.0))
-        .bind_motion(&arrive)
-        .bg(move || theme().background)
-        .child(header(store, moves))
-        .child(dynamic(move || match lens.get() {
+    view().flex_1().min_w(px(0.0)).bind_motion(&arrive).bg(move || theme().background).child(header(store, moves)).child(dynamic(
+        move || match lens.get() {
             Lens::History => untracked(|| history_body(store)).into_element(),
             Lens::Blame => untracked(|| blame_body(store)).into_element(),
-        }))
+        },
+    ))
 }
 
 /// One FILE HISTORY row.
@@ -428,7 +436,8 @@ fn history_row(store: Store, list: Memo<Vec<FileCommit>>, at: Position, focused:
         if f.is_work_tree() {
             return "Work in progress, not committed yet".to_owned();
         }
-        let mut l = format!("{}, {}, {}, commit {}", f.commit.summary, f.commit.author, crate::git::date(f.commit.time), f.commit.short_id());
+        let mut l =
+            format!("{}, {}, {}, commit {}", f.commit.summary, f.commit.author, crate::git::date(f.commit.time), f.commit.short_id());
         if let Some(was) = &f.was {
             let _ = write!(l, ", renamed from {was}");
         }

@@ -46,15 +46,18 @@ pub(super) fn state(ws: Workspace, prefs: Prefs) -> MenuState {
         redo: store.and_then(|s| s.redo_label()),
         tabs: ws.repos.with(|r| {
             r.iter()
-                .map(|r| (r.store.dir.with(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), Some(r.id) == active))
+                .map(|r| {
+                    (
+                        r.store.dir.with(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                        Some(r.id) == active,
+                    )
+                })
                 .collect()
         }),
         pull: prefs.get(|s| s.pull),
         changes: store.map_or(0, |s| s.change_count()),
         newest_stash: store.and_then(|s| s.newest_stash()).map(|s| s.label()),
-        upstream: store.is_some_and(|s| {
-            s.snapshot.with(|s| s.local.iter().any(|r| r.is_head && r.upstream.is_some() && !r.track.gone))
-        }),
+        upstream: store.is_some_and(|s| s.snapshot.with(|s| s.local.iter().any(|r| r.is_head && r.upstream.is_some() && !r.track.gone))),
         operation: store.and_then(|s| {
             let op = s.operation()?;
             let name = match op.kind {

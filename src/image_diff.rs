@@ -182,11 +182,7 @@ pub fn read(root: &Path, version: &Version, mime_by_name: Option<&'static str>) 
         }
         Version::Blob(spec) => {
             let size: u64 = crate::git::git(root, &["cat-file", "-s", spec]).ok()?.trim().parse().ok()?;
-            if size >= MAX_BYTES {
-                (Vec::new(), size)
-            } else {
-                (crate::git::git_bytes(root, &["cat-file", "blob", spec], 0).ok()?, size)
-            }
+            if size >= MAX_BYTES { (Vec::new(), size) } else { (crate::git::git_bytes(root, &["cat-file", "blob", spec], 0).ok()?, size) }
         }
     };
     let mime = sniff(&bytes).or(mime_by_name)?;

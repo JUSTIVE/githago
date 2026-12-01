@@ -11,14 +11,14 @@ use std::time::Duration;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::github::SignIn;
 use crate::git::PullStrategy;
+use crate::github::SignIn;
 use crate::prefs::{Prefs, prefs};
 use crate::settings::{AUTO_FETCH_MINUTES, Appearance, Page};
 use crate::store::Load;
 use crate::ui::controls::{
-    Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, page_list, radio, remote_row, repository_row,
-    setting, settings_page as page, swatch, switch, tool_button, with_hint,
+    Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, page_list, radio, remote_row, repository_row, setting,
+    settings_page as page, swatch, switch, tool_button, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, typography::Type};
@@ -67,13 +67,8 @@ pub fn settings_page() -> impl IntoElement {
         .px_3()
         .window_drag(true)
         .child(with_hint(tool_button(Icon::Close, "Close settings", move || prefs.close()), "Close settings (Esc)"));
-    let list = view()
-        .w(px(PAGES_W))
-        .flex_shrink_0()
-        .px_3()
-        .pt_2()
-        .child(Type::Eyebrow.apply(text("SETTINGS")).px_2().pb_2())
-        .child(page_list(
+    let list =
+        view().w(px(PAGES_W)).flex_shrink_0().px_3().pt_2().child(Type::Eyebrow.apply(text("SETTINGS")).px_2().pb_2()).child(page_list(
             "Settings pages",
             Page::ALL.into_iter().map(|p| (glyph(p), p.title())).collect(),
             move || prefs.page.get().index(),
@@ -152,18 +147,12 @@ fn appearance(prefs: Prefs) -> View {
         None,
     );
     let accent = move || prefs.get(|s| s.accent);
-    let swatches = nsh_base::radio_group()
-        .accessibility_label("Accent")
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .self_start()
-        .children(
-            t::Accent::ALL
-                .into_iter()
-                .map(|a| swatch(a, move || accent() == a, move || prefs.update(|s| s.accent = a)).into_element())
-                .collect::<Vec<_>>(),
-        );
+    let swatches = nsh_base::radio_group().accessibility_label("Accent").flex_row().items_center().gap_3().self_start().children(
+        t::Accent::ALL
+            .into_iter()
+            .map(|a| swatch(a, move || accent() == a, move || prefs.update(|s| s.accent = a)).into_element())
+            .collect::<Vec<_>>(),
+    );
     let name = Type::Meta.apply(text(move || accent().name()));
     page("Appearance", note(prefs), [view().child(looks), setting("Accent", None, view().gap_2().child(swatches).child(name))])
 }
@@ -177,10 +166,14 @@ fn repositories(prefs: Prefs, ws: Workspace) -> View {
     let open_ref = element_ref();
     let owner = Owner::current();
     let list = view()
-        .child(each(ws.repos, |r: &Repo| r.id, move |r, _| {
-            let repo = r.get_untracked();
-            repo_row(ws, repo.id, repo.store, removes, open_ref, owner)
-        }))
+        .child(each(
+            ws.repos,
+            |r: &Repo| r.id,
+            move |r, _| {
+                let repo = r.get_untracked();
+                repo_row(ws, repo.id, repo.store, removes, open_ref, owner)
+            },
+        ))
         .child(when(empty, || Type::Meta.apply(text("No repositories open."))));
     let open = button("Open repository…", Variant::Default, Size::Md, move || ws.pick()).element_ref(&open_ref).self_start();
     let reopen = switch(
@@ -254,35 +247,39 @@ fn remotes(ws: Workspace) -> impl IntoElement {
             None => add_ref.focus(),
         });
     });
-    let list = view().gap_1().child(each(rows, |r: &(u64, String, String)| r.clone(), move |r, _| {
-        let (_, remote, url) = r.get_untracked();
-        let arrive = motion().entering(motion::rise());
-        let me = element_ref();
-        removes.with(|m| m.insert(remote.clone(), me));
-        let gone = remote.clone();
-        let mine = remote.clone();
-        cleanup(move || {
-            removes.with(|m| {
-                if m.get(&mine).is_some_and(|r| *r == me) {
-                    m.remove(&mine);
-                }
+    let list = view().gap_1().child(each(
+        rows,
+        |r: &(u64, String, String)| r.clone(),
+        move |r, _| {
+            let (_, remote, url) = r.get_untracked();
+            let arrive = motion().entering(motion::rise());
+            let me = element_ref();
+            removes.with(|m| m.insert(remote.clone(), me));
+            let gone = remote.clone();
+            let mine = remote.clone();
+            cleanup(move || {
+                removes.with(|m| {
+                    if m.get(&mine).is_some_and(|r| *r == me) {
+                        m.remove(&mine);
+                    }
+                });
             });
-        });
-        let remove_button = button("Remove", Variant::Ghost, Size::Sm, move || {
-            let Some(store) = store() else { return };
-            let names: Vec<String> = untracked(rows).into_iter().map(|(_, n, _)| n).collect();
-            let at = names.iter().position(|n| *n == gone);
-            let next = at.and_then(|at| names.get(at + 1).or_else(|| at.checked_sub(1).and_then(|i| names.get(i)))).cloned();
-            let gone = gone.clone();
-            confirm_remove_remote(store, gone.clone(), move || {
-                pending.replace(Some(RemoteFocus::Removed { gone: gone.clone(), next: next.clone() }));
-            });
-        })
-        .accessibility_label(format!("Remove {remote}"))
-        .disabled(move || store().is_none_or(|s| s.busy.get()))
-        .element_ref(&me);
-        remote_row(&remote, &url, vec![remove_button]).bind_motion(&arrive)
-    }));
+            let remove_button = button("Remove", Variant::Ghost, Size::Sm, move || {
+                let Some(store) = store() else { return };
+                let names: Vec<String> = untracked(rows).into_iter().map(|(_, n, _)| n).collect();
+                let at = names.iter().position(|n| *n == gone);
+                let next = at.and_then(|at| names.get(at + 1).or_else(|| at.checked_sub(1).and_then(|i| names.get(i)))).cloned();
+                let gone = gone.clone();
+                confirm_remove_remote(store, gone.clone(), move || {
+                    pending.replace(Some(RemoteFocus::Removed { gone: gone.clone(), next: next.clone() }));
+                });
+            })
+            .accessibility_label(format!("Remove {remote}"))
+            .disabled(move || store().is_none_or(|s| s.busy.get()))
+            .element_ref(&me);
+            remote_row(&remote, &url, vec![remove_button]).bind_motion(&arrive)
+        },
+    ));
     let status = computed(move || -> Option<Load<()>> {
         let s = store()?;
         s.remote().urls.with(|u| match u {
@@ -316,7 +313,12 @@ fn remotes(ws: Workspace) -> impl IntoElement {
         .child(of)
         .child(list)
         .child(note)
-        .child(Type::Meta.apply(text(move || error().unwrap_or_default())).text_color(move || theme().destructive).style_when(move || error().is_none(), Styled::hidden))
+        .child(
+            Type::Meta
+                .apply(text(move || error().unwrap_or_default()))
+                .text_color(move || theme().destructive)
+                .style_when(move || error().is_none(), Styled::hidden),
+        )
         .child(add)
 }
 
@@ -340,7 +342,8 @@ fn ask_add_remote(store: crate::store::Store, adding: impl Fn(String) + 'static)
     let name = store.snapshot.with_untracked(|s| s.name.clone());
     let initial = if taken.is_empty() { "origin" } else { "" };
     let check_name: crate::store::Check = std::rc::Rc::new(move |n: &str| crate::operation::check_remote_name(n, &taken));
-    let check_url: crate::store::FieldCheck = std::rc::Rc::new(|u: &str| crate::operation::check_remote_url(u).map(|n| n.map(str::to_owned)));
+    let check_url: crate::store::FieldCheck =
+        std::rc::Rc::new(|u: &str| crate::operation::check_remote_url(u).map(|n| n.map(str::to_owned)));
     store.ask(crate::store::Prompt {
         title: format!("Add a remote to {name}"),
         confirm: "Add remote",
@@ -367,7 +370,8 @@ fn confirm_remove_remote(store: crate::store::Store, remote: String, removing: i
     let prefix = format!("{remote}/");
     let (branches, tracking) = store.snapshot.with_untracked(|s| {
         let branches = s.remote.iter().filter(|r| r.name.starts_with(&prefix)).count();
-        let tracking: Vec<String> = s.local.iter().filter(|r| r.upstream.as_deref().is_some_and(|u| u.starts_with(&prefix))).map(|r| r.name.clone()).collect();
+        let tracking: Vec<String> =
+            s.local.iter().filter(|r| r.upstream.as_deref().is_some_and(|u| u.starts_with(&prefix))).map(|r| r.name.clone()).collect();
         (branches, tracking)
     });
     let mut description = match branches {
@@ -385,7 +389,11 @@ fn confirm_remove_remote(store: crate::store::Store, remote: String, removing: i
     }
     description.push_str("Nothing on the server changes.");
     spawn(async move {
-        let alert = nsh_base::alert_dialog().title(format!("Remove remote {remote}?")).description(description).cancel("cancel", "Cancel").action("ok", "Remove");
+        let alert = nsh_base::alert_dialog()
+            .title(format!("Remove remote {remote}?"))
+            .description(description)
+            .cancel("cancel", "Cancel")
+            .action("ok", "Remove");
         if matches!(alert.show().await, Ok(r) if r.action.as_deref() == Some("ok")) {
             removing();
             store.remove_remote(remote);
@@ -531,9 +539,8 @@ fn sentence(line: &str) -> String {
 }
 
 fn github(prefs: Prefs) -> View {
-    let again = move || {
-        button("Check again", Variant::Ghost, Size::Sm, move || prefs.check_sign_in()).disabled(move || prefs.checking.get())
-    };
+    let again =
+        move || button("Check again", Variant::Ghost, Size::Sm, move || prefs.check_sign_in()).disabled(move || prefs.checking.get());
     let ask = move |command: &'static str| view().flex_row().items_center().gap_2().child(command_line(command)).child(again());
     let body = dynamic(move || {
         let arrive = motion().entering(motion::fade());
@@ -569,11 +576,9 @@ fn github(prefs: Prefs) -> View {
             Load::Ready(SignIn::SignedOut) | Load::Failed(_) => view()
                 .gap_2()
                 .label("Not signed in to GitHub")
-                .child(
-                    view().gap_1().child(Type::Body.apply(text("Not signed in"))).child(Type::Meta.apply(text(
-                        "Pull requests and issues come from the GitHub CLI. Run this in Terminal, then check again.",
-                    ))),
-                )
+                .child(view().gap_1().child(Type::Body.apply(text("Not signed in"))).child(
+                    Type::Meta.apply(text("Pull requests and issues come from the GitHub CLI. Run this in Terminal, then check again.")),
+                ))
                 .child(ask("gh auth login")),
         };
         content.bind_motion(&arrive).into_element()
@@ -585,7 +590,11 @@ fn github(prefs: Prefs) -> View {
         [setting(
             "Account",
             None,
-            view().transition_opacity().duration(motion::FAST).opacity(move || if prefs.checking.get() { 0.55_f32 } else { 1.0 }).child(body),
+            view()
+                .transition_opacity()
+                .duration(motion::FAST)
+                .opacity(move || if prefs.checking.get() { 0.55_f32 } else { 1.0 })
+                .child(body),
         )],
     )
 }

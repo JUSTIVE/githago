@@ -35,7 +35,7 @@ pub fn open(store: Store, commit: Commit, at: Point<Points>) {
         })
         .await;
         let Ok(facts) = facts else { return };
-        let _ = popup_menu_at(items(store, &commit, &facts), at);
+        popup_menu_at(items(store, &commit, &facts), at).await;
     });
 }
 
@@ -104,9 +104,7 @@ pub(super) fn checkout(store: Store, id: String, target: String, action: CommitA
         store,
         id,
         format!("Check out {target} with uncommitted changes?"),
-        format!(
-            "Your {files} come along to {target}. If {target} changes any of them too, git refuses the checkout and nothing changes."
-        ),
+        format!("Your {files} come along to {target}. If {target} changes any of them too, git refuses the checkout and nothing changes."),
         "Check out",
         Risk::Guarded,
         action,
@@ -119,9 +117,9 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
     let is_head = commit.refs.iter().any(|r| r.starts_with("HEAD"));
     let is_root = commit.parents.is_empty();
     let branch = head.clone().unwrap_or_else(|| "HEAD".to_owned());
-    let local_here: Vec<String> = store.snapshot.with_untracked(|s| {
-        s.local.iter().filter(|r| r.target == id && Some(&r.name) != head.as_ref()).map(|r| r.name.clone()).collect()
-    });
+    let local_here: Vec<String> = store
+        .snapshot
+        .with_untracked(|s| s.local.iter().filter(|r| r.target == id && Some(&r.name) != head.as_ref()).map(|r| r.name.clone()).collect());
     let act = move |action: CommitAction| {
         let id = id.clone();
         move || store.act(id.clone(), action.clone())
@@ -289,24 +287,21 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
             );
         }
     };
-    menu.push(
-        MenuItem::new("Move commit up")
-            .disabled(!facts.rewritable || is_head || busy_op)
-            .on_select(mover(CommitAction::MoveUp, "up", "the commit after it", rewritten(after))),
-    );
-    menu.push(
-        MenuItem::new("Move commit down")
-            .disabled(!facts.rewritable || is_root || busy_op)
-            .on_select(mover(
-                CommitAction::MoveDown,
-                "down",
-                "its parent",
-                match after {
-                    0 => "both get new ids".to_owned(),
-                    n => format!("both and the {} after it get new ids", commits(n)),
-                },
-            )),
-    );
+    menu.push(MenuItem::new("Move commit up").disabled(!facts.rewritable || is_head || busy_op).on_select(mover(
+        CommitAction::MoveUp,
+        "up",
+        "the commit after it",
+        rewritten(after),
+    )));
+    menu.push(MenuItem::new("Move commit down").disabled(!facts.rewritable || is_root || busy_op).on_select(mover(
+        CommitAction::MoveDown,
+        "down",
+        "its parent",
+        match after {
+            0 => "both get new ids".to_owned(),
+            n => format!("both and the {} after it get new ids", commits(n)),
+        },
+    )));
     menu.push(MenuItem::separator());
 
     menu.push(MenuItem::new("Copy commit sha").on_select({
@@ -349,7 +344,10 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
     }));
     menu.push(MenuItem::new("Create annotated tag here…").on_select(move || {
         let id = id.clone();
-        let fields = vec![field("Tag name"), PromptField { placeholder: "Message", initial: String::new(), multiline: true, optional: false, check: None }];
+        let fields = vec![
+            field("Tag name"),
+            PromptField { placeholder: "Message", initial: String::new(), multiline: true, optional: false, check: None },
+        ];
         ask(store, format!("New annotated tag at {}", short(&id)), "Create tag", fields, RefName::Tag, move |v| {
             store.act(id.clone(), CommitAction::CreateAnnotatedTag { name: v[0].clone(), message: v[1].clone() });
         });
@@ -359,12 +357,8 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
 
 /// A file-name-safe form of a commit summary, as `git format-patch` makes.
 fn slug(summary: &str) -> String {
-    let words: Vec<String> = summary
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .take(8)
-        .map(str::to_lowercase)
-        .collect();
+    let words: Vec<String> =
+        summary.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(8).map(str::to_lowercase).collect();
     words.join("-")
 }
 
