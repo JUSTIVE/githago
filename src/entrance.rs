@@ -51,6 +51,21 @@ pub fn rows_in_view(height: Option<f32>, row_h: f32, fallback: usize, listed: us
     fit.min(listed + lead)
 }
 
+/// The height the rows in view are counted in: the history's, once
+/// measured; before that the window's (`window`, 0 while it has none),
+/// which is taller than the history, so no row in view is left out.
+pub fn counted_height(measured: Option<f32>, window: f32) -> Option<f32> {
+    measured.or((window > 0.0).then_some(window))
+}
+
+/// Whether a row's cell, made for row `first`, drops its part in the
+/// entrance now that it shows row `now`: its steps are `first`'s, so a
+/// cell the list recycled (or that rows coming in above moved) shows its
+/// row whole.
+pub fn drops(first: usize, now: usize) -> bool {
+    first != now
+}
+
 /// Debug builds only, for tests: the entrances played, by repository.
 #[cfg(debug_assertions)]
 pub mod probe {
@@ -160,5 +175,24 @@ mod tests {
         assert_eq!(rows_in_view(Some(810.0), 32.0, 30, 500, 1), 26);
         assert_eq!(rows_in_view(Some(800.0), 32.0, 30, 3, 1), 4);
         assert_eq!(rows_in_view(None, 32.0, 30, 500, 0), 30);
+    }
+
+    #[test]
+    fn before_the_history_is_measured_the_window_counts() {
+        assert_eq!(counted_height(Some(700.0), 900.0), Some(700.0), "the history's, once measured");
+        assert_eq!(counted_height(None, 900.0), Some(900.0), "the window's before");
+        assert_eq!(counted_height(None, 0.0), None, "the fallback with neither");
+        // The window's covers at least the rows the history shows.
+        let window = rows_in_view(counted_height(None, 900.0), 32.0, 30, 500, 1);
+        let history = rows_in_view(counted_height(Some(760.0), 900.0), 32.0, 30, 500, 1);
+        assert!(window >= history, "{window} < {history}");
+        assert_ne!(window, 30, "not the fallback");
+    }
+
+    #[test]
+    fn a_recycled_cell_drops_its_part() {
+        assert!(!drops(3, 3), "the row it was made for");
+        assert!(drops(3, 40), "recycled for another row");
+        assert!(drops(0, 1), "moved by a row coming in above");
     }
 }

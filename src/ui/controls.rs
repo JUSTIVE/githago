@@ -1373,6 +1373,43 @@ const FAN_MAX: usize = 6;
 /// How much later than the card before it each card of a fanned column
 /// sets out (ms).
 const FAN_STAGGER: f32 = 12.0;
+/// Between a row's edge and the plate of a fanned column's cards past it:
+/// the row's inset focus ring (2 pt inside the edge) stays whole.
+const FAN_RING_CLEAR: f32 = 1.0;
+
+/// How much further than its pitch the first card above or below the
+/// row of a fanned column (its top card on the row's middle, `row_h`
+/// tall) sits, so the plate under the cards past the row starts
+/// [`FAN_RING_CLEAR`] outside the row's edge (its focus ring) instead of
+/// across it.
+fn fan_clear(row_h: f32) -> f32 {
+    // The first card below's top, from the row's top, at its pitch.
+    let pitched = row_h / 2.0 + size::CHIP / 2.0 + FAN_GAP;
+    (row_h + FAN_RING_CLEAR + FAN_PAD - pitched).max(0.0)
+}
+
+/// Where a card at `slot` sits, from the top card's top: its pitches, and
+/// `clear` more past the row.
+fn fan_y(slot: i32, clear: f32) -> f32 {
+    slot as f32 * (size::CHIP + FAN_GAP) + slot.signum() as f32 * clear
+}
+
+/// The plates of a fanned column whose slots run `lo..=hi`, as (top,
+/// height) from the column's top: one for the cards above the row, one
+/// for the top card, one for the cards below it; each the cards' extent
+/// and [`FAN_PAD`] round it, so none crosses the row's edges.
+fn fan_plates(lo: i32, hi: i32, clear: f32) -> Vec<(f32, f32)> {
+    let span = |a: i32, b: i32| (fan_y(a, clear) - fan_y(lo, clear), fan_y(b, clear) - fan_y(a, clear) + size::CHIP + 2.0 * FAN_PAD);
+    let mut plates = Vec::with_capacity(3);
+    if lo < 0 {
+        plates.push(span(lo, -1));
+    }
+    plates.push(span(0, 0));
+    if hi > 0 {
+        plates.push(span(1, hi));
+    }
+    plates
+}
 
 /// Where the `cards` past the top one go in a fanned column, each in card
 /// pitches from the top card (negative: above it), when `above` slots fit
@@ -1471,6 +1508,8 @@ pub fn ref_stack(
     // the collapsed top card it starts (x, y), set when the fan opens.
     let pitch = size::CHIP + FAN_GAP;
     let slots = signal(vec![0_i32; items]);
+    // The room the cards past the row keep from its edges (`fan_clear`).
+    let clear = signal(0.0_f32);
     let from_x: Vec<AnimatedValue> = (0..items).map(|_| animated_value(0.0)).collect();
     let from_y: Vec<AnimatedValue> = (0..items).map(|_| animated_value(0.0)).collect();
     // The collapsed pile is centred on the row: its top card is up half
@@ -1517,11 +1556,14 @@ pub fn ref_stack(
                 if !inside {
                     return;
                 }
+                // The stack is its row's height: the cards past the row
+                // keep clear of its edges.
+                let gap = stack.map_or(0.0, |s| fan_clear(s.frame.size.height.0));
                 // The slots above and below the top card inside the list
                 // (unbounded when either is not laid out).
                 let (above, below) = stack.zip(viewport).map_or((usize::MAX, usize::MAX), |(stack, l)| {
                     let mid = stack.page.y.0 + stack.frame.size.height.0 / 2.0;
-                    let fit = |d: f32| ((d - size::CHIP / 2.0 - FAN_PAD) / pitch).floor().max(0.0) as usize;
+                    let fit = |d: f32| ((d - size::CHIP / 2.0 - FAN_PAD - gap) / pitch).floor().max(0.0) as usize;
                     (fit(mid - l.page.y.0), fit(l.page.y.0 + l.frame.size.height.0 - mid))
                 });
                 let mut at = vec![0];
@@ -1529,8 +1571,9 @@ pub fn ref_stack(
                 let stack_w = stack.map_or(0.0, |s| s.frame.size.width.0);
                 for i in 0..items {
                     from_x[i].set((stack_w - FAN_PAD - untracked(|| width(i))).max(0.0));
-                    from_y[i].set(-(at[i] as f32) * pitch - lift);
+                    from_y[i].set(-fan_y(at[i], gap) - lift);
                 }
+                clear.set(gap);
                 slots.set(at);
                 shown.set(true);
                 if instant {
@@ -1624,17 +1667,37 @@ pub fn ref_stack(
                 let width = width.clone();
                 move || (0..items).map(&width).fold(0.0, f32::max)
             };
-            let plate = view()
-                .absolute()
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .rounded(radius::sm())
-                .border_1()
-                .border_color(move || theme().border)
-                .bg(move || theme().background)
-                .bind_opacity(&p);
+            // A plate above the row, one on it and one below it (each
+            // shown while it has cards), none across the row's edges.
+            let plates = computed(move || {
+                let (lo, hi) = (lo(), hi());
+                let mut shown: [Option<(f32, f32)>; 3] = [None; 3];
+                let plates = fan_plates(lo, hi, clear.get());
+                let mut plates = plates.into_iter();
+                if lo < 0 {
+                    shown[0] = plates.next();
+                }
+                shown[1] = plates.next();
+                if hi > 0 {
+                    shown[2] = plates.next();
+                }
+                shown
+            });
+            let plate = move |k: usize| {
+                let at = move || plates.with(|p| p[k]);
+                view()
+                    .absolute()
+                    .top(move || px(at().map_or(0.0, |(top, _)| top)))
+                    .h(move || px(at().map_or(0.0, |(_, h)| h)))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .rounded(radius::sm())
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().background)
+                    .bind_opacity(&p)
+                    .style_when(move || at().is_none(), Styled::hidden)
+            };
             let mut cards = Vec::with_capacity(items);
             for i in (0..items).rev() {
                 let width = width.clone();
@@ -1656,7 +1719,7 @@ pub fn ref_stack(
                 let card = body
                     .absolute()
                     .left(px(FAN_PAD))
-                    .top(move || px(FAN_PAD + (slots.with(|s| s[i]) - lo()) as f32 * pitch))
+                    .top(move || px(FAN_PAD + fan_y(slots.with(|s| s[i]), clear.get()) - fan_y(lo(), clear.get())))
                     .w(move || px(width(i)))
                     .bind_translate_x(&out.mul(&from_x[i]))
                     .bind_translate_y(&out.mul(&from_y[i]));
@@ -1670,10 +1733,10 @@ pub fn ref_stack(
                 view()
                     .relative()
                     .w(move || px(widest() + 2.0 * FAN_PAD))
-                    .h(move || px((hi() - lo()) as f32 * pitch + size::CHIP + 2.0 * FAN_PAD))
+                    .h(move || px(fan_y(hi(), clear.get()) - fan_y(lo(), clear.get()) + size::CHIP + 2.0 * FAN_PAD))
                     .accessibility_elements_hidden(true)
                     .test_id("ref-fan")
-                    .child(plate)
+                    .children((0..3).map(plate))
                     .children(cards),
             )
         }
@@ -3244,7 +3307,30 @@ pub fn pane_divider(label: &'static str, divider: Divider) -> View {
 
 #[cfg(test)]
 mod tests {
-    use super::fan_slots;
+    use super::{FAN_PAD, FAN_RING_CLEAR, fan_clear, fan_plates, fan_slots, fan_y};
+    use crate::ui::theme::size;
+
+    #[test]
+    fn the_plates_keep_clear_of_the_rows_focus_ring() {
+        // The history's row; its focus ring is 2 pt inside its edges.
+        let (row_h, ring) = (32.0, 2.0);
+        let clear = fan_clear(row_h);
+        assert!(clear > 0.0, "a 2 pt gap would put the next card across the row's edge");
+        for (lo, hi) in [(0, 0), (0, 3), (-3, 0), (-2, 3)] {
+            // The column's top, from the row's: the top card on the row's
+            // middle, FAN_PAD above it, and the cards above it higher.
+            let origin = row_h / 2.0 - size::CHIP / 2.0 - FAN_PAD + fan_y(lo, clear);
+            let plates = fan_plates(lo, hi, clear);
+            assert_eq!(plates.len(), 1 + usize::from(lo < 0) + usize::from(hi > 0), "{lo}..={hi}");
+            for (top, h) in plates {
+                let (a, b) = (origin + top, origin + top + h);
+                let above = b <= -FAN_RING_CLEAR;
+                let on = a >= ring + FAN_RING_CLEAR - 0.01 && b <= row_h - ring - FAN_RING_CLEAR + 0.01;
+                let below = a >= row_h + FAN_RING_CLEAR;
+                assert!(above || on || below, "{lo}..={hi}: a plate at {a}..{b} crosses the row's ring");
+            }
+        }
+    }
 
     #[test]
     fn with_room_on_both_sides_the_cards_alternate_below_and_above() {
