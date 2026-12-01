@@ -1,14 +1,29 @@
 //! The sidebar's GitHub groups: open pull requests and issues, through
-//! `gh`. A row opens its page in the browser.
+//! `gh`. A pull request's row opens the PR pane (B2); an issue's opens its
+//! page in the browser.
 
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::github::{Issue, PullRequest};
+use crate::github::{CheckState, Issue, PullRequest};
 use crate::store::{Load, Store};
-use crate::ui::controls::{Size, Variant, empty_row, focus_ring, glyph_button, icon_button, section};
-use crate::ui::icons::{Icon, icon};
-use crate::ui::theme::{motion, radius, size, typography::Type};
+use crate::ui::controls::{Size, Status, Variant, empty_row, glyph_button, icon_button, item_row, section};
+use crate::ui::icons::Icon;
+use crate::ui::theme::size;
+
+/// A check state as the `ui` layer marks it, and what a screen reader
+/// hears for a commit's mark ("Checks passed").
+pub(super) fn status_of(state: CheckState) -> (Status, SharedString) {
+    let status = match state {
+        CheckState::Success => Status::Passed,
+        CheckState::Failure => Status::Failed,
+        CheckState::Pending => Status::Running,
+        CheckState::Neutral => Status::Neutral,
+    };
+    let spoken = state.spoken();
+    let mut spoken_cap = spoken[..1].to_ascii_uppercase();
+    spoken_cap.push_str(&spoken[1..]);
+    (status, spoken_cap.into())
+}
 
 /// Why a group is empty, or `None` once its list is in.
 fn notice(store: Store) -> impl Fn() -> Option<SharedString> + Copy {
@@ -21,37 +36,6 @@ fn notice(store: Store) -> impl Fn() -> Option<SharedString> + Copy {
 
 fn notice_row(message: impl Fn() -> Option<SharedString> + Copy + 'static) -> impl IntoElement {
     empty_row(move || message().unwrap_or_default()).style_when(move || message().is_none(), Styled::hidden)
-}
-
-/// A row with a number, a title and a line under it; a press opens `url`.
-fn item_row(glyph: Icon, number: u64, title: String, meta: String, url: String) -> nsh_base::ButtonElement {
-    nsh_base::button()
-        .group()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .h(px(44.0))
-        .mx(px(6.0))
-        .px(px(6.0))
-        .rounded(radius::md())
-        .role(AccessibilityRole::Link)
-        .accessibility_label(format!("#{number} {title}"))
-        .on_press(move || {
-            let _ = open_url(url.clone());
-        })
-        .transition_colors()
-        .duration(motion::INSTANT)
-        .hover(|s| s.bg(move || theme().secondary))
-        .focus_visible(focus_ring)
-        .child(icon(glyph, size::GLYPH_SM).text_color(move || theme().muted_foreground))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(2.0))
-                .child(Type::Body.apply(text(format!("#{number} {title}"))).truncate())
-                .child(Type::Meta.apply(text(meta)).truncate()),
-        )
 }
 
 pub fn pull_requests(store: Store) -> impl IntoElement {
@@ -86,7 +70,15 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
                     let p = p.get_untracked();
                     let meta = format!("{}{} · {}", if p.is_draft { "Draft · " } else { "" }, p.head_ref_name, p.author.login);
                     let number = p.number;
-                    item_row(Icon::PullRequest, p.number, p.title, meta, p.url).child(
+                    item_row(
+                        Icon::PullRequest,
+                        format!("#{number} {}", p.title),
+                        meta,
+                        AccessibilityRole::Button,
+                        move || store.hubbing().pull.get() == Some(number),
+                        move || store.select_pull(Some(number)),
+                    )
+                    .child(
                         icon_button(Icon::Branch, "Check out", move || store.checkout_pull_request(number))
                             .opacity(0.0)
                             .group_hover(|s| s.opacity(1.0))
@@ -112,7 +104,10 @@ pub fn issues(store: Store) -> impl IntoElement {
             |i: &Issue| i.number,
             |i, _| {
                 let i = i.get_untracked();
-                item_row(Icon::Issue, i.number, i.title, i.author.login, i.url)
+                let url = i.url;
+                item_row(Icon::Issue, format!("#{} {}", i.number, i.title), i.author.login, AccessibilityRole::Link, || false, move || {
+                    drop(open_url(url.clone()));
+                })
             },
         )),
     )

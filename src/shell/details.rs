@@ -8,7 +8,9 @@ use nsh_core::prelude::*;
 use crate::git::{Change, Commit, DiffSource, FileChange};
 use crate::shell::history::format_date;
 use crate::store::{Load, Store, store};
-use crate::ui::controls::{Size, Tone, Variant, avatar, button, file_row_bound, icon_button, skeleton, skeleton_bar};
+use crate::ui::controls::{
+    Size, Tone, Variant, avatar, button, check_row, fact_line, file_row_bound, icon_button, skeleton, skeleton_bar, status_glyph, status_tone,
+};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, size, typography::Type};
 
@@ -240,6 +242,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                             )
                             .child(parents(store, &commit)),
                     )
+                    .child(commit_checks(store, commit.id.clone()))
                     .child(
                         pane_header(false)
                             .label(move || SharedString::from(format!("Changed files ({})", files.with(Vec::len))))
@@ -257,6 +260,37 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                     ),
             ),
     )
+}
+
+/// The commit's checks on GitHub (B3), once asked: a CHECKS header with
+/// their state together, then a row per check, which opens its page.
+/// Nothing while there are none, or GitHub cannot be asked.
+fn commit_checks(store: Store, id: String) -> impl IntoElement {
+    store.want_checks_of(id.clone());
+    let checks = computed(move || store.hubbing().checks_of(&id));
+    dynamic(move || match checks.get() {
+        Some(c) => untracked(|| checks_list(&c)).into_element(),
+        None => view().into_element(),
+    })
+}
+
+/// A header and a row per check, for the details and the PR pane.
+pub(super) fn checks_list(c: &crate::github::CommitChecks) -> View {
+    let (status, spoken) = super::github::status_of(c.state);
+    view()
+        .child(
+            pane_header(false)
+                .label(format!("Checks ({}), {spoken}", c.checks.len()))
+                .gap(px(6.0))
+                .child(Type::Eyebrow.apply(text("CHECKS")))
+                .child(Type::Meta.apply(text(c.checks.len().to_string())).tabular_nums())
+                .child(view().flex_1())
+                .child(fact_line(status_glyph(status), status_tone(status), spoken.clone())),
+        )
+        .child(view().pb_2().children(c.checks.iter().map(|ch| {
+            let (s, _) = super::github::status_of(ch.state);
+            check_row(s, &ch.name, ch.state.word(), ch.url.clone())
+        })))
 }
 
 /// `Parents`, then each parent's short id as a button that selects it.

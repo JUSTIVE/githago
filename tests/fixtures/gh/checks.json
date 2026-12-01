@@ -1,0 +1,71 @@
+{
+  "data": {
+    "repository": {
+      "c0": {
+        "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+            "nodes": [
+              {
+                "__typename": "CheckRun",
+                "name": "build",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "detailsUrl": "https://github.com/octo/demo/actions/runs/1/job/11"
+              },
+              {
+                "__typename": "StatusContext",
+                "context": "ci/lint",
+                "state": "SUCCESS",
+                "targetUrl": "https://ci.example.com/lint/1"
+              }
+            ]
+          }
+        }
+      },
+      "c1": {
+        "statusCheckRollup": {
+          "state": "FAILURE",
+          "contexts": {
+            "nodes": [
+              {
+                "__typename": "CheckRun",
+                "name": "build",
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "detailsUrl": "https://github.com/octo/demo/actions/runs/2/job/21"
+              },
+              {
+                "__typename": "CheckRun",
+                "name": "docs",
+                "status": "COMPLETED",
+                "conclusion": "SKIPPED",
+                "detailsUrl": ""
+              }
+            ]
+          }
+        }
+      },
+      "c2": {
+        "statusCheckRollup": {
+          "state": "PENDING",
+          "contexts": {
+            "nodes": [
+              {
+                "__typename": "CheckRun",
+                "name": "build",
+                "status": "IN_PROGRESS",
+                "conclusion": null,
+                "detailsUrl": "https://github.com/octo/demo/actions/runs/3/job/31"
+              }
+            ]
+          }
+        }
+      },
+      "c3": {
+        "statusCheckRollup": null
+      },
+      "c4": null
+    }
+  }
+}

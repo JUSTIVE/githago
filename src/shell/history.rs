@@ -23,7 +23,9 @@ use crate::ui::theme::{self as t, graph as g, motion, size, typography::Type};
 const AVATAR: f32 = 20.0;
 const AUTHOR_W: f32 = 28.0;
 const DATE_W: f32 = 80.0;
-const ID_W: f32 = 64.0;
+/// The id and, before it, its checks' mark (B3).
+const ID_W: f32 = 64.0 + size::GLYPH_SM + MARK_GAP;
+const MARK_GAP: f32 = 6.0;
 /// Between the message, author, date and id columns.
 const GAP: f32 = 12.0;
 /// Between the chips and the summary (`gap_2`).
@@ -338,6 +340,19 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
         }
     });
 
+    // The commit's checks, once GitHub has answered for it (B3).
+    let checks = computed(move || {
+        let id = info.with(|i| i.as_ref().map(|i| i.id.clone()))?;
+        store.hubbing().state_of(&id)
+    });
+    let label = move || {
+        let label = info.with(|i| i.as_ref().map(|i| i.label.clone()).unwrap_or_default());
+        match checks.get() {
+            Some(c) => SharedString::from(format!("{label}, {}", c.spoken())),
+            None => label,
+        }
+    };
+
     view()
         .h(px(t::ROW_H))
         .flex_row()
@@ -345,7 +360,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
         .pr(px(GAP))
         .bind_motion(&arrive)
         .role(AccessibilityRole::Button)
-        .label(field(|i| i.label.clone()))
+        .label(label)
         .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
         .focusable(false)
         .on_press(move || {
@@ -403,7 +418,18 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
                 .mr(px((AUTHOR_W - AVATAR) / 2.0)),
         )
         .child(Type::Meta.apply(text(field(|i| i.date.clone()))).tabular_nums().text_right().w(px(DATE_W)).ml(px(GAP)).flex_shrink_0())
-        .child(view().w(px(ID_W)).ml(px(GAP)).flex_shrink_0().items_end().child(short_view(store, info)))
+        .child(
+            view()
+                .w(px(ID_W))
+                .ml(px(GAP))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(px(MARK_GAP))
+                .child(controls::status_mark_bound(move || checks.get().map(super::github::status_of)))
+                .child(short_view(store, info)),
+        )
 }
 
 /// What a search lights: the query in a Message search (`Some(text)`),
@@ -573,6 +599,16 @@ fn commit_list(store: Store) -> impl IntoElement {
         store.focus().from_history.replace(true);
         store.open_diff(source);
     });
+    // The rows in view ask GitHub for their checks (B3): as they scroll in
+    // and as the rows under them change; the store asks each id once.
+    let in_view = signal(None::<(usize, usize)>);
+    effect(move || {
+        let Some((a, b)) = in_view.get() else { return };
+        let ids = store.with_listed(|c| c.get(a..=b.min(c.len().saturating_sub(1))).map(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()));
+        if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
+            untracked(|| store.want_checks(ids));
+        }
+    });
     let viewability = Viewability { item_visible_threshold: Some(Percentage(1.0)), ..Viewability::default() };
     let label = move || {
         let search = store.search();
@@ -599,6 +635,9 @@ fn commit_list(store: Store) -> impl IntoElement {
                 .viewability(viewability)
                 .on_viewable_items_change(move |v: &ViewableItems| {
                     visible.replace(v.viewable);
+                    if in_view.get_untracked() != v.viewable {
+                        in_view.set(v.viewable);
+                    }
                 })
                 // Near the end of a history (or results) cut at its page:
                 // the next page.

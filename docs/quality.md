@@ -36,9 +36,9 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 
 | ID | Item | Check | Status | Evidence |
 |---|---|---|---|---|
-| B1 | Pull requests | list, open, check out, create | ✅ | `gh pr list`; rows open the PR, hover checks out, Create runs `gh pr create --web`. Gap: Create opens the browser, not an in-app form. |
-| B2 | PR detail | description, checks, review comments, diff | ❌ | PullRequest holds number, title, url, head, draft, author; a press opens the browser. Gap: No in-app description, checks, comments or diff. |
-| B3 | Commit status | CI result beside each commit | ❌ | No status or checks query anywhere. Gap: No CI result beside commits. |
+| B1 | Pull requests | list, open, check out, create | ✅ | `gh pr list`; rows open the PR pane (B2), hover checks out, Create runs `gh pr create --web`. Gap: Create opens the browser, not an in-app form. |
+| B2 | PR detail | description, checks, review comments, diff | 🟡 | A pull request pressed in the sidebar opens the PR pane in the right pane (`src/shell/pull.rs`, `gh pr view --json`): title, number, state, author, base ← head, mergeable, review decision, checks summary and list, the description, the commits (a press reveals one in the history), Open on GitHub and Check out; Escape closes it. Parsing on tests/fixtures/gh; tests/github_checks.rs with a fake `gh`. Gap: No review comments or diff. |
+| B3 | Commit status | CI result beside each commit | ✅ | The history's rows in view ask their checks (`gh api graphql`, up to 50 commits a request, one at a time, kept by id; `src/store/hubbing.rs`), asked again after a fetch, pull or push; a passed / failed / running mark sits before the id, named for screen readers, and the commit's details list its checks with links. Quiet without `gh`, signed out or off GitHub. tests/github_checks.rs. Gap: not checked on screen. |
 | B4 | Issues | list and open | ✅ | `gh issue list`; rows open the issue; disabled issues fall back. |
 | B5 | Sign-in | through `gh`; the app holds no token; a clear state when not signed in | ✅ | All through `gh` with prompts off; no token held; unavailable state shown; tested. Gap: Not-signed-in shows gh's raw line, no `gh auth login` guidance. |
 
