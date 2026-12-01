@@ -33,6 +33,16 @@ impl Range {
     }
 
     /// How many days back, or `None` for all of the history.
+    /// The range in a sentence: "in the last year", "in the last 90 days".
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Range::All => "at all",
+            Range::Year => "in the last year",
+            Range::Days90 => "in the last 90 days",
+            Range::Days30 => "in the last 30 days",
+        }
+    }
+
     pub fn days(self) -> Option<i64> {
         match self {
             Range::All => None,
@@ -324,7 +334,7 @@ impl Stats {
     /// The heatmap in a sentence.
     pub fn heat_summary(&self) -> String {
         match self.busiest_hour() {
-            Some((d, h, n)) => format!("Most commits are made on {}s at {h}:00, {} in all.", WEEKDAYS[d], commits_text(n)),
+            Some((d, h, n)) => format!("Most commits are made on {}s at {h}:00 ({} in that hour).", WEEKDAYS[d], commits_text(n)),
             None => "No commits.".to_owned(),
         }
     }
@@ -508,7 +518,7 @@ mod tests {
         assert_eq!(s.heat_max(), 2);
         assert_eq!(s.day_total(0), 2);
         assert_eq!(s.busiest_hour(), Some((0, 9, 2)));
-        assert_eq!(s.heat_summary(), "Most commits are made on Mondays at 9:00, 2 commits in all.");
+        assert_eq!(s.heat_summary(), "Most commits are made on Mondays at 9:00 (2 commits in that hour).");
         // A line git did not write as asked is skipped.
         assert_eq!(aggregate("garbage\nA\x1fa\x1f1\x1f2025-01-06 9 25\n", None, 0).commits, 0);
     }

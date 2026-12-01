@@ -118,7 +118,7 @@ fn body(store: Store, load: Load<Rc<Stats>>, grow: AnimatedValue) -> AnyElement 
             let (title, hint) = if none {
                 ("No commits yet".to_owned(), "Statistics show once the repository has a commit.".to_owned())
             } else {
-                (format!("No commits in the last {}", range.label()), "Choose a longer range to see more.".to_owned())
+                (format!("No commits {}", range.phrase()), "Choose a longer range to see more.".to_owned())
             };
             empty_state(title, Type::Title, hint, None).min_h(px(320.0)).into_element()
         }
