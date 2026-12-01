@@ -1,14 +1,17 @@
 //! The open repository's actions, in a floating dock at the bottom centre
 //! of the window (docs/design/dock.md): `[Undo Redo] [Fetch Pull Push]
-//! [Branch Stash Pop] [Terminal GitHub] [Refresh]`, the toolbar the title
-//! bar held before.
+//! [Refresh More]`, Pull and Push counting the commits behind and ahead.
+//! New branch, Stash, Pop and Open on GitHub are in More's menu.
 
 use nsh_core::prelude::*;
 
 use crate::git::Remote;
+use crate::git::Track;
 use crate::prefs::prefs;
 use crate::store::{Store, store};
-use crate::ui::controls::{IconSize, busy_icon_button, dock_bar, dock_separator, hint_bound, tool_button, tool_button_why, with_hint};
+use crate::ui::controls::{
+    IconSize, busy_icon_button, dock_action, dock_bar, dock_group as group, dock_icon_button, hint_bound, tool_button_why, with_hint,
+};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{dock as d, motion};
 
@@ -74,16 +77,36 @@ pub fn pane_clearance(rest: f32) -> impl Fn() -> Points + Copy + 'static {
     move || px(if place.is_some_and(|p| p.get().over_pane()) { d::CLEARANCE } else { rest })
 }
 
-/// A group of the dock's actions, 4 pt apart.
-fn group(items: impl IntoIterator<Item = View>) -> View {
-    view().flex_row().items_center().gap_1().children(items)
-}
-
 /// Whether HEAD's branch has an upstream (a force push needs one).
 fn has_upstream(store: Store) -> bool {
     store.snapshot.with(|s| {
         let head = s.head.as_deref();
         s.local.iter().any(|r| Some(r.name.as_str()) == head && r.upstream.is_some() && !r.track.gone)
+    })
+}
+
+/// How far HEAD's branch is from its upstream (tracked): none with no
+/// upstream, a gone one, or a detached HEAD.
+fn head_track(store: Store) -> Option<Track> {
+    store.snapshot.with(|s| {
+        let head = s.head.as_deref()?;
+        s.local.iter().find(|r| r.name == head && r.upstream.is_some() && !r.track.gone).map(|r| r.track)
+    })
+}
+
+/// "3 commits", "1 commit".
+fn commits(n: usize) -> String {
+    if n == 1 { "1 commit".to_owned() } else { format!("{n} commits") }
+}
+
+/// What screen readers hear for a sync action: `word`, the running
+/// `Remote::label` while it runs, else `word` with its count ("Pull, 3
+/// commits behind").
+fn sync_name(word: &str, running: Option<&str>, count: usize, side: &str) -> SharedString {
+    SharedString::from(match (running, count) {
+        (Some(running), _) => running.to_owned(),
+        (None, 0) => word.to_owned(),
+        (None, n) => format!("{word}, {} {side}", commits(n)),
     })
 }
 
@@ -195,8 +218,62 @@ pub fn dock(refresh: ElementRef, placement: Placement) -> impl IntoElement {
         }))
 }
 
-/// The dock's pill: the actions in their groups, the toolbar "Repository
-/// actions" for screen readers.
+/// The More button's menu (a press, ⌃↩, a right-click): New Branch…,
+/// Stash, Pop, and Open on GitHub. A menu item has no tooltip, so a
+/// disabled one's reason is in its words.
+fn more_menu(store: Store, at: Point<Points>) {
+    use nsh_core::element::desktop::{MenuItem, popup_menu_at};
+    let busy = store.busy.get_untracked() || !store.loaded.get_untracked();
+    let waits = store.operation_untracked().map(|o| format!(" · finish or abort the {} first", o.noun()));
+    let blocked = busy || waits.is_some();
+    let waits = waits.unwrap_or_default();
+    let changes = untracked(|| store.change_count());
+    let stash = match changes {
+        0 => "Nothing to Stash".to_owned(),
+        1 => format!("Stash 1 Change…{waits}"),
+        n => format!("Stash {n} Changes…{waits}"),
+    };
+    let newest = untracked(|| store.newest_stash()).map(|s| s.label());
+    let pop = match &newest {
+        Some(m) => format!("Pop “{m}”{waits}"),
+        None => "No Stashes".to_owned(),
+    };
+    let items = vec![
+        MenuItem::new(format!("New Branch…{waits}")).shortcut("mod+shift+n").disabled(blocked).on_select(move || {
+            super::branch_menu::ask_new_branch(store);
+        }),
+        MenuItem::new(stash).shortcut("mod+alt+s").disabled(blocked || changes == 0).on_select(move || super::stash::ask_stash(store)),
+        MenuItem::new(pop)
+            .shortcut("mod+alt+shift+s")
+            .disabled(blocked || newest.is_none())
+            .on_select(move || super::stash::pop_newest(store)),
+        MenuItem::separator(),
+        MenuItem::new("Open on GitHub").on_select(move || store.browse_github()),
+    ];
+    let menu = popup_menu_at(items, at);
+    spawn(async move {
+        menu.await;
+    });
+}
+
+/// Opens `menu` under the element `at` is on (its bottom-left).
+fn menu_below(at: ElementRef, menu: impl FnOnce(Point<Points>) + 'static) {
+    spawn(async move {
+        if let Some(place) = at.measure().await {
+            menu(Point::new(place.page.x, place.page.y + place.frame.size.height));
+        }
+    });
+}
+
+/// Whether `e` is ⌃↩ alone: the key that opens a control's menu.
+fn menu_key(e: &KeyEvent) -> bool {
+    let m = e.modifiers;
+    e.key == "Enter" && m.ctrl && !m.cmd && !m.alt && !m.shift
+}
+
+/// The dock's pill: Undo and Redo, the sync actions as words with their
+/// counts, then Refresh and More; the toolbar "Repository actions" for
+/// screen readers.
 fn actions(refresh: ElementRef) -> View {
     let store = store();
     let prefs = prefs();
@@ -209,15 +286,17 @@ fn actions(refresh: ElementRef) -> View {
     let rebasing = move || store.operation().is_some_and(|o| o.kind == crate::operation::Kind::Rebase);
     // Their tooltips say why while one is: "· finish or abort the merge first".
     let waits = move || store.operation().map(|o| format!("finish or abort the {} first", o.noun()));
-    // Actions with no handler yet are disabled, not presses that do nothing.
-    let later = |glyph: Icon, label: &'static str| with_hint(tool_button(glyph, label, || {}).disabled(true), label);
-    let tool = |glyph: Icon, label: &'static str, tip: &'static str, f: Box<dyn Fn()>, busy: Box<dyn Fn() -> bool>| {
-        with_hint(tool_button(glyph, label, f).disabled(busy), tip)
-    };
     let do_refresh = move || {
         store.refresh();
         store.refresh_hub();
     };
+    // The remote command in flight, and HEAD's distance from its upstream.
+    let running = move || store.remote().running.get();
+    let fetching = move || matches!(running(), Some(Remote::Fetch));
+    let pulling = move || matches!(running(), Some(Remote::Pull(_)));
+    let pushing = move || matches!(running(), Some(Remote::Push));
+    let behind = move || head_track(store).map(|t| t.behind);
+    let ahead = move || head_track(store).map(|t| t.ahead);
     // ⌘R, ⌘Z and ⇧⌘Z are the menu bar's (shell::menu_bar).
     let pull = move || prefs.get(|s| s.pull);
     let pull_tip = move || {
@@ -244,6 +323,25 @@ fn actions(refresh: ElementRef) -> View {
         move || busy() || in_progress() || store.redo_label().is_none(),
         move || store.redo(),
     );
+    let fetch = with_hint(
+        dock_action(
+            "Fetch",
+            move || sync_name("Fetch", fetching().then(|| Remote::Fetch.label()), 0, ""),
+            || None,
+            fetching,
+            busy,
+            move || store.sync(Remote::Fetch),
+        ),
+        "Fetch (⇧⌘F)",
+    );
+    let pull = view().tooltip(hint_bound(pull_tip)).child(dock_action(
+        "Pull",
+        move || sync_name("Pull", running().filter(|_| pulling()).map(Remote::label), behind().unwrap_or(0), "behind"),
+        behind,
+        pulling,
+        move || busy() || in_progress(),
+        move || store.sync(Remote::Pull(untracked(pull))),
+    ));
     // Push, with its menu on a right-click or ⌃↩.
     let push_at = element_ref();
     let push_tip = move || {
@@ -260,78 +358,63 @@ fn actions(refresh: ElementRef) -> View {
         .element_ref(&push_at)
         .tooltip(hint_bound(push_tip))
         .on_key_down(move |e: &KeyEvent| {
-            let m = e.modifiers;
-            if e.key == "Enter" && m.ctrl && !m.cmd && !m.alt && !m.shift {
-                spawn(async move {
-                    if let Some(place) = push_at.measure().await {
-                        push_menu(store, Point::new(place.page.x, place.page.y + place.frame.size.height));
-                    }
-                });
+            if menu_key(e) {
+                menu_below(push_at, move |at| push_menu(store, at));
             }
         })
         .child(
-            tool_button(Icon::Push, "Push", move || store.sync(Remote::Push))
-                .disabled(move || busy() || rebasing())
-                .on_context_menu(move |e: &ContextMenuEvent| push_menu(store, e.page_position)),
+            dock_action(
+                "Push",
+                move || sync_name("Push", pushing().then(|| Remote::Push.label()), ahead().unwrap_or(0), "ahead"),
+                ahead,
+                pushing,
+                move || busy() || rebasing(),
+                move || store.sync(Remote::Push),
+            )
+            .on_context_menu(move |e: &ContextMenuEvent| push_menu(store, e.page_position)),
         );
+    // More: what is done now and then, in a menu (press, ⌃↩, right-click).
+    let more_at = element_ref();
+    let more = view()
+        .element_ref(&more_at)
+        .tooltip(hint_bound(|| SharedString::from("More actions")))
+        .on_key_down(move |e: &KeyEvent| {
+            if menu_key(e) {
+                menu_below(more_at, move |at| more_menu(store, at));
+            }
+        })
+        .child(
+            dock_icon_button(Icon::More, "More actions", move || menu_below(more_at, move |at| more_menu(store, at)))
+                .on_context_menu(move |e: &ContextMenuEvent| more_menu(store, e.page_position)),
+        );
+    // A badge coming or going: the pill glides to its new width (and stays
+    // centred) rather than jump; at once under reduced motion.
+    let bar = element_ref();
+    let shown = std::rc::Rc::new(std::cell::Cell::new(None::<(bool, bool)>));
+    effect(move || {
+        let now = (behind().is_some_and(|n| n > 0), ahead().is_some_and(|n| n > 0));
+        if shown.replace(Some(now)).is_some_and(|was| was != now) && !reduce_motion() {
+            bar.animate_layout(nsh_core::LayoutTransition::new(nsh_core::LayoutCurve::EaseInEaseOut, motion::BASE));
+        }
+    });
     dock_bar(
         "Repository actions",
         [
             group([undo, redo]),
-            dock_separator(),
+            group([fetch, pull, push]),
             group([
-                tool(Icon::Fetch, "Fetch", "Fetch (⇧⌘F)", Box::new(move || store.sync(Remote::Fetch)), Box::new(busy)),
-                view().tooltip(hint_bound(pull_tip)).child(
-                    tool_button(Icon::Pull, "Pull", move || store.sync(Remote::Pull(untracked(pull))))
-                        .disabled(move || busy() || in_progress()),
+                // Turns while a read the user or an operation started is in
+                // flight (`Store.refreshing`): a watcher read plays nothing (A2).
+                with_hint(
+                    busy_icon_button(Icon::Fetch, "Refresh", "Refreshing", IconSize::Dock, move || store.refreshing.get(), do_refresh)
+                        .element_ref(&refresh),
+                    "Refresh (⌘R)",
                 ),
-                push,
+                more,
             ]),
-            dock_separator(),
-            group([
-                // ⇧⌘N, ⌥⌘S and ⇧⌥⌘S are the menu bar's (shell::menu_bar).
-                tool_button_why(
-                    Icon::Branch,
-                    || SharedString::from("New branch"),
-                    "⇧⌘N",
-                    waits,
-                    move || busy() || in_progress(),
-                    move || {
-                        super::branch_menu::ask_new_branch(store);
-                    },
-                ),
-                tool_button_why(
-                    Icon::Stash,
-                    move || super::stash::stash_label(store),
-                    "⌥⌘S",
-                    waits,
-                    move || busy() || in_progress() || store.change_count() == 0,
-                    move || super::stash::ask_stash(store),
-                ),
-                tool_button_why(
-                    Icon::Pop,
-                    move || super::stash::pop_label(store),
-                    "⇧⌥⌘S",
-                    waits,
-                    move || busy() || in_progress() || store.newest_stash().is_none(),
-                    move || super::stash::pop_newest(store),
-                ),
-            ]),
-            dock_separator(),
-            group([
-                later(Icon::Terminal, "Terminal"),
-                tool(Icon::Github, "GitHub", "GitHub", Box::new(move || store.browse_github()), Box::new(|| false)),
-            ]),
-            dock_separator(),
-            // Turns while a read the user or an operation started is in
-            // flight (`Store.refreshing`): a watcher read plays nothing (A2).
-            group([with_hint(
-                busy_icon_button(Icon::Fetch, "Refresh", "Refreshing", IconSize::Md, move || store.refreshing.get(), do_refresh)
-                    .element_ref(&refresh),
-                "Refresh (⌘R)",
-            )]),
         ],
     )
+    .element_ref(&bar)
 }
 
 #[cfg(test)]

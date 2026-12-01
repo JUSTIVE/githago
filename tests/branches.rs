@@ -172,8 +172,8 @@ fn branches_rename_delete_and_track() -> Result<(), String> {
     }
     assert!(!app.screen().matches("role:alert")?, "no error bar");
 
-    // The toolbar's New branch: checked out, one undo step.
-    app.press("label:New branch")?;
+    // The dock's New Branch (in More): checked out, one undo step.
+    menu(&mut app, "label:More actions", "New Branch…")?;
     app.wait_for_within("New branch from main", WAIT)?;
     app.type_text("id:prompt-field-0", "next")?;
     app.press("role:button[Create branch]")?;

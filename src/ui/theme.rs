@@ -91,9 +91,14 @@ fn themed(accent: Accent) -> Result<String, String> {
     serde_json::to_string(&theme).map_err(|e| e.to_string())
 }
 
-/// A custom token, or `fallback` (which should look wrong) when missing.
+/// A custom token, or the neutral `muted_foreground` when the theme has
+/// none by that name. `set_tokens` takes effect after the pass that calls
+/// it, so a token read once while the first view is built (not inside a
+/// closure) is nsh's default theme's, which has none of these: read them
+/// inside the closure that styles (`.bg(move || t::rail())`). The
+/// fallback is never red, so such a slip reads as grey, not as an error.
 fn token(name: &str) -> AdaptiveColor {
-    theme().color(name).unwrap_or(theme().destructive)
+    theme().color(name).unwrap_or_else(|| theme().muted_foreground)
 }
 
 pub fn added() -> AdaptiveColor {
@@ -148,13 +153,6 @@ pub const LANE_TINT: f32 = 0.16;
 /// A skeleton's bars while content is genuinely loading.
 pub fn skeleton() -> AdaptiveColor {
     token("skeleton")
-}
-
-/// The one elevation: the soft shadow under the floating dock, the only
-/// surface that floats over content (docs/design/dock.md). Its alpha is
-/// the shadow's.
-pub fn elevation() -> AdaptiveColor {
-    token("elevation")
 }
 
 /// Radius tiers (the theme's `radius-sm`, `radius` and `radius-lg`):
@@ -260,16 +258,27 @@ pub const RAIL_W: f32 = 184.0;
 pub const SIDEBAR_W: f32 = 236.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
-/// The floating dock of the repository's actions (docs/design/dock.md):
-/// its padding round the buttons, its distance from the window's bottom
-/// edge (and from the side pane's divider), its height (an MD button, the
-/// padding and the 1 pt hairline above and below), and the room the panes
-/// under it leave at the end of their scroll, so their last rows rise
-/// above it.
+/// The floating dock of the repository's actions (docs/design/dock.md).
+/// The pill: `PAD` round its `BUTTON`-tall buttons inside a 1 pt hairline
+/// (so `H` is 42), `GAP` between the items of a group and `GROUP_GAP`
+/// between groups. A text action (Fetch, Pull, Push) is at least
+/// `ACTION_MIN_W` wide with `ACTION_PX` side padding; its count badge is
+/// `COUNT_GAP` after the word, `COUNT_H` tall and round, `COUNT_PX` inside.
+/// `MARGIN` is its distance from the window's bottom edge (and from the
+/// side pane's divider), and `CLEARANCE` the room the panes under it leave
+/// at the end of their scroll, so their last rows rise above it.
 pub mod dock {
-    pub const PAD: f32 = 6.0;
+    pub const PAD: f32 = 4.0;
+    pub const BUTTON: f32 = super::size::LG;
+    pub const GAP: f32 = 2.0;
+    pub const GROUP_GAP: f32 = 12.0;
+    pub const ACTION_MIN_W: f32 = 64.0;
+    pub const ACTION_PX: f32 = 14.0;
+    pub const COUNT_GAP: f32 = 6.0;
+    pub const COUNT_H: f32 = 18.0;
+    pub const COUNT_PX: f32 = 5.0;
     pub const MARGIN: f32 = 16.0;
-    pub const H: f32 = super::size::MD + 2.0 * PAD + 2.0;
+    pub const H: f32 = BUTTON + 2.0 * PAD + 2.0;
     pub const CLEARANCE: f32 = H + MARGIN;
 }
 

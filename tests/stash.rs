@@ -1,4 +1,4 @@
-//! Stashes (A12), headless: Stash with a message from the toolbar, the
+//! Stashes (A12), headless: Stash with a message from the dock's More menu, the
 //! stash's pane and diff, a Pop that conflicts (the stash is kept, and the
 //! in-progress banner says so), then Drop after a red confirm (a cancel
 //! keeps it).
@@ -38,6 +38,25 @@ fn stashes(dir: &Path) -> Vec<String> {
 
 const WAIT: Duration = Duration::from_secs(8);
 
+/// The dock's More menu, opened: its items and whether each is enabled.
+fn more(app: &mut Headless) -> Result<Vec<(String, bool)>, String> {
+    app.right_click("label:More actions")?;
+    for _ in 0..50 {
+        if app.menu().is_some() {
+            break;
+        }
+        app.wait(Duration::from_millis(50))?;
+    }
+    Ok(app.menu().ok_or("More opens its menu")?.into_iter().map(|e| (e.label, !e.disabled)).collect())
+}
+
+/// Whether More's menu holds `item`, enabled or not; closes it.
+fn more_has(app: &mut Headless, item: &str, enabled: bool) -> Result<bool, String> {
+    let items = more(app)?;
+    app.close_menu()?;
+    Ok(items.iter().any(|(label, on)| label == item && *on == enabled))
+}
+
 #[test]
 fn stash_pop_with_a_conflict_and_drop() -> Result<(), String> {
     let dir = repo();
@@ -50,10 +69,11 @@ fn stash_pop_with_a_conflict_and_drop() -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
     app.wait_for_within("label:Unstaged files (2)", WAIT)?;
-    assert!(!app.screen().enabled("label:No stashes")?, "Pop: nothing to pop");
+    assert!(more_has(&mut app, "No Stashes", false)?, "Pop: nothing to pop");
 
     // Stash, with a message: the working copy is clean.
-    app.press("label:Stash 2 changes")?;
+    more(&mut app)?;
+    app.choose_menu_item("Stash 2 Changes…")?;
     app.wait_for_within("Message (optional)", WAIT)?;
     assert!(app.screen().enabled("role:button[Stash]")?, "the message is optional");
     app.type_text("id:prompt-field-0", "try the cache")?;
@@ -61,8 +81,8 @@ fn stash_pop_with_a_conflict_and_drop() -> Result<(), String> {
     app.wait_for_within("Working tree clean", WAIT)?;
     assert_eq!(stashes(&dir), ["On main: try the cache"]);
     assert_eq!(git(&dir, &["status", "--porcelain"]), "");
-    assert!(app.screen().enabled("label:Pop “try the cache”")?, "the toolbar pops the newest");
-    assert!(!app.screen().enabled("label:Nothing to stash")?);
+    assert!(more_has(&mut app, "Pop “try the cache”", true)?, "the dock pops the newest");
+    assert!(more_has(&mut app, "Nothing to Stash", false)?);
 
     // The stash, selected: its pane, and its whole diff.
     app.press("label:Stashes (1)")?;
@@ -75,7 +95,7 @@ fn stash_pop_with_a_conflict_and_drop() -> Result<(), String> {
     std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
     git(&dir, &["commit", "--quiet", "-am", "Other"]);
     // (Pop runs on the disk as it is, read by the watcher or not.)
-    app.press("label:Pop “try the cache” >> nth=1")?;
+    app.press("label:Pop “try the cache”")?;
     // Stopped on the conflict: the banner says so (A11), not the error bar.
     app.wait_for_within("label:Applying stash “try the cache”, 1 file conflicted · the stash is kept", WAIT)?;
     assert!(!app.screen().matches("label:/^Error:/")?, "no error bar");
