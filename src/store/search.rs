@@ -160,6 +160,18 @@ impl Store {
         self.run_search();
     }
 
+    /// Opens the band listing `author`'s commits on `branches`, whatever
+    /// the field holds (the Insights page's contributors).
+    pub fn search_by_author(&self, author: String, branches: Branches) {
+        self.open_search();
+        let s = self.search();
+        batch(|| {
+            s.branches.set(branches);
+            s.author.set(Some(author));
+        });
+        self.run_search();
+    }
+
     /// Closes the band: the query cleared, the chips back to their
     /// defaults, the full history back with the selected commit revealed
     /// and the keyboard in it.

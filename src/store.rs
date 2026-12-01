@@ -18,10 +18,14 @@ use crate::operation::{self, Follow, MergePlan, Operation, PushPlan, RemoteUrl};
 use crate::undo::{History, Kind, Position, Refused, Step};
 
 mod hubbing;
+mod insights;
 mod inspect;
 mod search;
 
 pub use hubbing::Hubbing;
+pub use insights::Insights;
+#[cfg(debug_assertions)]
+pub use insights::insights_hold;
 pub use inspect::{Inspect, Lens};
 #[cfg(debug_assertions)]
 pub use search::search_hold;
@@ -404,7 +408,7 @@ pub struct Store {
     /// ([`Progress`]): one handle, so `Store` stays small to copy.
     /// The history search and the file view (docs/design/finding-things.md)
     /// share it too, and the checks and the PR pane ([`Hubbing`]).
-    handles: Stored<(Focusing, Progress, Search, Inspect, Hubbing, Listing)>,
+    handles: Stored<(Focusing, Progress, Search, Inspect, Hubbing, Listing, Insights)>,
     /// What Undo and Redo can move HEAD back and forth over.
     pub history: Signal<History>,
     /// The repository loads `refresh` has started and applied, and the
@@ -643,6 +647,7 @@ impl Store {
                     closed: signal(std::collections::HashSet::new()),
                     prefs,
                 },
+                Insights::new(),
             )),
             history: signal(History::default()),
             loads: stored(Loads::default()),
@@ -654,6 +659,7 @@ impl Store {
         this.follow_stash();
         this.follow_pages();
         this.follow_file();
+        this.follow_insights();
         this
     }
 
@@ -665,6 +671,11 @@ impl Store {
     /// The file view: a file's history and blame.
     pub fn inspect(&self) -> Inspect {
         self.handles.with(|h| h.3)
+    }
+
+    /// The Insights page: the repository's commit statistics.
+    pub fn insights(&self) -> Insights {
+        self.handles.with(|h| h.6)
     }
 
     /// `f` of the commits the history lists now (tracked): the search's
@@ -1982,7 +1993,7 @@ impl Store {
         self.snapshot.with_untracked(|s| s.staged.len() + s.unstaged.len())
     }
 
-    /// Escape: closes the dialog, else lets go of the diff's line
+    /// Escape: closes the dialog, else the Insights page, else lets go of the diff's line
     /// selection, then its focused hunk, then closes the diff, else the
     /// file view, else clears the search's query, then closes its band,
     /// else brings the keyboard back from the details to the history, else
@@ -1996,6 +2007,8 @@ impl Store {
         let file_view = self.inspect().open.with_untracked(Option::is_some);
         if self.prompt.with_untracked(Option::is_some) {
             close_prompt();
+        } else if self.insights().open.get_untracked() {
+            self.close_insights();
         } else if self.diff.with_untracked(Option::is_some) && progress.lines.with_untracked(Option::is_some) {
             // The line selection first, then the focused hunk (A4).
             progress.lines.set(None);
@@ -2024,6 +2037,8 @@ impl Store {
 
     /// Shows `source` in the diff viewer.
     pub fn open_diff(&self, source: DiffSource) {
+        // A diff takes the history's place, and so the Insights page's.
+        self.insights().open.set(false);
         self.diff_opens.update(|n| *n += 1);
         if self.diff.get_untracked().as_ref() == Some(&source) {
             return;

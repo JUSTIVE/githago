@@ -11,6 +11,7 @@ mod file_menu;
 mod file_view;
 mod github;
 mod history;
+mod insights;
 mod menu_bar;
 mod palette;
 mod prompt;
@@ -486,6 +487,8 @@ fn repository() -> impl IntoElement {
     let banner_refocus = stored(false);
     let file_open = computed(move || store.inspect().open.with(Option::is_some));
     let file_open = move || file_open.get();
+    let insights_open = computed(move || store.insights().open.get());
+    let insights_open = move || insights_open.get();
     effect(move || {
         if !in_progress.get() && banner_refocus.replace(false) {
             set_timeout(Duration::ZERO, move || {
@@ -526,17 +529,18 @@ fn repository() -> impl IntoElement {
                 })
                 .child(sidebar::sidebar())
                 .child(
-                    // The history stays mounted under a diff or the file
-                    // view, keeping its scroll.
+                    // The history stays mounted under a diff, the file
+                    // view or Insights, keeping its scroll.
                     view()
                         .flex_1()
                         .min_w(px(0.0))
                         .bind_motion(&diff_moves.history)
-                        .style_when(move || store.diff.with(Option::is_some) || file_open(), Styled::hidden)
+                        .style_when(move || store.diff.with(Option::is_some) || file_open() || insights_open(), Styled::hidden)
                         .child(history::history()),
                 )
                 .child(when(move || store.diff.with(Option::is_some) && !file_open(), move || diff::diff_pane(diff_moves)))
                 .child(when(file_open, move || file_view::file_pane(diff_moves)))
+                .child(when(insights_open, insights::insights_pane))
                 .child(side_pane(room, pane_w, move || {
                     // The file's history, a pull request, the stash
                     // pane, a commit's details, or the changes.

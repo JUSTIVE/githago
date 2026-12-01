@@ -2,7 +2,7 @@
 //! a toolbar named "Repository actions" at the bottom centre of the area
 //! right of the rail, clear of the side pane's divider, holding Undo, Redo,
 //! Fetch, Pull, Push, Refresh and More (whose menu holds New Branch, Stash,
-//! Pop and Open on GitHub); the top bar no longer holds the actions; its
+//! Pop, Insights and Open on GitHub); the top bar no longer holds the actions; its
 //! Fetch fetches from a local bare remote, after which Pull counts the
 //! commit behind, and a commit made in the app is counted on Push and taken
 //! back by its Undo; Settings hides it; the history's last row scrolls
@@ -96,6 +96,7 @@ fn the_dock_holds_the_actions_over_the_content() -> Result<(), String> {
             ("New Branch…".to_owned(), false),
             ("Stash 1 Change…".to_owned(), false),
             ("No Stashes".to_owned(), true),
+            ("Insights".to_owned(), false),
             ("Open on GitHub".to_owned(), false),
         ]
     );

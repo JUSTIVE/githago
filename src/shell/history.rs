@@ -949,7 +949,12 @@ pub fn history() -> impl IntoElement {
             store.end_wave();
             return;
         }
-        if let Some(at) = super::scene::entrance_at() {
+        // A scene's shot holds the entrance part-way (debug builds only).
+        #[cfg(debug_assertions)]
+        let held = super::scene::entrance_at();
+        #[cfg(not(debug_assertions))]
+        let held: Option<f32> = None;
+        if let Some(at) = held {
             entrance.t.set(at);
             return;
         }

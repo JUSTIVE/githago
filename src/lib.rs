@@ -15,6 +15,7 @@ mod palette;
 mod prefs;
 mod settings;
 mod shell;
+pub mod stats;
 mod store;
 pub mod tree;
 #[cfg(debug_assertions)]
@@ -26,6 +27,9 @@ pub use find::fault;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use git::probe;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use store::insights_hold;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use store::load_hold;

@@ -144,6 +144,13 @@ pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
                 s.open_file(file.path, lens);
             }
         }
+        Command::Insights => store.into_iter().for_each(|s| {
+            if s.insights().open.get_untracked() {
+                s.close_insights();
+            } else {
+                s.open_insights();
+            }
+        }),
         Command::GitDocs => drop(open_url(commands::GIT_DOCS)),
         Command::GhManual => drop(open_url(commands::GH_MANUAL)),
     }
