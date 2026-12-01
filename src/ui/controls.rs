@@ -65,12 +65,14 @@ pub fn hint_bound(label: impl Fn() -> SharedString + 'static) -> impl IntoToolti
 }
 
 /// The size of an icon button: SM (24, 14 pt glyph) in rows and pane
-/// headers, MD (28, 16 pt glyph) in the toolbar.
+/// headers, MD (28, 16 pt glyph) in pane toolbars, Dock (32, 16 pt glyph,
+/// round) on the dock's `secondary` pill, where it washes `input`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum IconSize {
     #[default]
     Sm,
     Md,
+    Dock,
 }
 
 impl IconSize {
@@ -78,33 +80,43 @@ impl IconSize {
         match self {
             IconSize::Sm => size::SM,
             IconSize::Md => size::MD,
+            IconSize::Dock => t::dock::BUTTON,
         }
     }
     fn glyph(self) -> f32 {
         match self {
             IconSize::Sm => size::GLYPH_SM,
-            IconSize::Md => size::GLYPH_TOOL,
+            IconSize::Md | IconSize::Dock => size::GLYPH_TOOL,
         }
     }
 }
 
+/// The scale a press settles to: `scale`, or none under reduced motion
+/// (the wash alone says it).
+fn press(scale: f32) -> f32 {
+    if reduce_motion() { 1.0 } else { scale }
+}
+
 /// The frame every icon button shares: a square that washes `secondary`
-/// under the pointer and settles smaller while pressed.
+/// under the pointer and settles smaller while pressed. On the dock it is
+/// a circle that washes `input` (`secondary` is the pill's own fill) and
+/// dims to 0.4 while disabled.
 fn icon_frame(label: SharedString, sz: IconSize) -> nsh_base::ButtonElement {
+    let dock = sz == IconSize::Dock;
+    let wash = move || if dock { theme().input } else { theme().secondary };
     base_button()
         .accessibility_label(label)
         .items_center()
         .justify_center()
         .size(px(sz.box_size()))
         .flex_shrink_0()
-        .rounded(radius::md())
+        .rounded(if dock { px(t::dock::BUTTON / 2.0) } else { radius::md() })
         .text_color(move || theme().muted_foreground)
-        .transition_colors()
-        .duration(motion::INSTANT)
-        .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
-        .active(|s| s.bg(move || theme().secondary).scale(motion::PRESS_ICON))
+        .map(|b| if dock { b.transition().duration(motion::INSTANT).ease_out() } else { b.transition_colors().duration(motion::INSTANT) })
+        .hover(move |s| s.bg(wash).text_color(move || theme().foreground))
+        .active(move |s| s.bg(wash).scale(press(motion::PRESS_ICON)))
         .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.35).bg(move || theme().background.opacity(0.0)))
+        .disabled_style(move |s| s.opacity(if dock { 0.4 } else { 0.35 }).bg(move || theme().background.opacity(0.0)))
 }
 
 /// A small square button holding one glyph (SM).
@@ -140,31 +152,132 @@ pub fn tool_button(glyph: Icon, label: &'static str, on_press: impl Fn() + 'stat
     icon_button_sized(glyph, label, IconSize::Md, on_press)
 }
 
-/// A floating bar of actions (the repository's dock): a pill on the
-/// `popover` surface with a 1 pt hairline and no shadow (flat, like
-/// everything else), `dock::PAD` round its MD icon buttons; screen readers hear a toolbar
-/// named `label`. Its items are groups of [`tool_button`]s with a
-/// [`dock_separator`] between them.
-pub fn dock_bar(label: &'static str, items: impl IntoIterator<Item = View>) -> View {
+/// A floating bar of actions (the repository's dock, docs/design/dock.md):
+/// a round pill, flat `secondary` with a 1 pt `input` hairline and no
+/// shadow, `dock::PAD` round its buttons; screen readers hear a toolbar
+/// named `label`. Its items are [`dock_group`]s, `dock::GROUP_GAP` apart:
+/// space, not rules, groups them.
+pub fn dock_bar(label: &'static str, groups: impl IntoIterator<Item = View>) -> View {
     view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(px(t::dock::GROUP_GAP))
         .h(px(t::dock::H))
         .px(px(t::dock::PAD))
         .rounded(px(t::dock::H / 2.0))
-        .bg(move || theme().popover)
+        .bg(move || theme().secondary)
         .border_1()
-        .border_color(move || theme().border)
+        .border_color(move || theme().input)
         .role(AccessibilityRole::Toolbar)
         .label(label)
-        .children(items)
+        .children(groups)
 }
 
-/// The thin rule between two groups of a [`dock_bar`]: 1 pt by 16, 4 pt
-/// clear of each group (8 with the bar's gap), unseen by screen readers.
-pub fn dock_separator() -> View {
-    view().w(px(1.0)).h(px(16.0)).mx_1().flex_shrink_0().bg(move || theme().border).accessibility_elements_hidden(true)
+/// One group of a [`dock_bar`]: its items in a row, `dock::GAP` apart.
+pub fn dock_group(items: impl IntoIterator<Item = View>) -> View {
+    view().flex_row().items_center().gap(px(t::dock::GAP)).children(items)
+}
+
+/// A dock action with one glyph: a 32 pt circle, muted at rest.
+pub fn dock_icon_button(glyph: Icon, label: impl Into<SharedString>, on_press: impl Fn() + 'static) -> nsh_base::ButtonElement {
+    icon_button_sized(glyph, label, IconSize::Dock, on_press)
+}
+
+/// A text action on the dock (Fetch, Pull, Push): `label` in Body,
+/// `foreground`, in a 32 pt pill at least `dock::ACTION_MIN_W` wide, then
+/// `count`'s badge while it is above 0. Screen readers hear `name` ("Pull,
+/// 3 commits behind"). While `disabled` it dims to 0.4. While `running`
+/// (this action is the one in flight) it takes the accent's tint and its
+/// word breathes; it takes no press then, but is not dimmed.
+pub fn dock_action(
+    label: &'static str,
+    name: impl Fn() -> SharedString + 'static,
+    count: impl Fn() -> Option<usize> + Copy + 'static,
+    running: impl Fn() -> bool + Copy + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let breath = motion();
+    let still = breath.value(MotionChannel::Opacity);
+    effect(move || {
+        if running() && !reduce_motion() {
+            breath.play(motion::breath());
+        } else {
+            breath.stop();
+            drop(still.timing(1.0, if reduce_motion() { 0.0 } else { motion::FAST }, Easing::EaseOut));
+        }
+    });
+    let fill = move || if running() { theme().accent } else { theme().accent.opacity(0.0) };
+    base_button()
+        .accessibility_label(move || Some(name()))
+        .on_press(on_press)
+        .disabled(move || disabled() || running())
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(t::dock::COUNT_GAP))
+        .h(px(t::dock::BUTTON))
+        .min_w(px(t::dock::ACTION_MIN_W))
+        .px(px(t::dock::ACTION_PX))
+        .flex_shrink_0()
+        .rounded(px(t::dock::BUTTON / 2.0))
+        .text_color(move || theme().foreground)
+        .bg(fill)
+        .transition()
+        .duration(motion::FAST)
+        .ease_out()
+        .hover(|s| s.bg(move || theme().input))
+        .active(|s| s.bg(move || theme().input).scale(press(motion::PRESS)))
+        .focus_visible(focus_ring)
+        .disabled_style(move |s| s.bg(fill).opacity(move || if running() { 1.0_f32 } else { 0.4 }))
+        .child(view().bind_motion(&breath).child(Type::Body.apply(text(label)).number_of_lines(1)))
+        .child(when(move || count().is_some_and(|n| n > 0), move || count_badge(count)))
+}
+
+/// A dock action's count: a round `primary` badge with its number in
+/// medium `primary_foreground`, tabular, `999+` past 999. It fades in
+/// from a little smaller, and its number rises in again as it changes.
+fn count_badge(count: impl Fn() -> Option<usize> + Copy + 'static) -> View {
+    let arrive = motion().entering(motion::enter(
+        motion::FAST,
+        Easing::EaseOut,
+        &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER)],
+    ));
+    let number = motion();
+    let last = std::rc::Rc::new(std::cell::Cell::new(None::<usize>));
+    effect(move || {
+        let now = count();
+        if last.replace(now).is_some_and(|was| Some(was) != now) {
+            number.play(motion::rise());
+        }
+    });
+    view()
+        .bind_motion(&arrive)
+        .accessibility_elements_hidden(true)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(t::dock::COUNT_H))
+        .min_w(px(t::dock::COUNT_H))
+        .px(px(t::dock::COUNT_PX))
+        .flex_shrink_0()
+        .rounded(px(t::dock::COUNT_H / 2.0))
+        .bg(move || theme().primary)
+        .child(
+            view().bind_motion(&number).child(
+                text(move || {
+                    SharedString::from(match count().unwrap_or(0) {
+                        n if n > 999 => "999+".to_owned(),
+                        n => n.to_string(),
+                    })
+                })
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(move || theme().primary_foreground),
+            ),
+        )
 }
 
 /// `control` with a tooltip saying `tip` (its label, a shortcut).
@@ -172,7 +285,7 @@ pub fn with_hint(control: impl IntoElement, tip: impl Into<SharedString>) -> Vie
     view().tooltip(hint(tip)).child(control)
 }
 
-/// A toolbar action whose label follows `label` (what it would do now),
+/// A dock action whose label follows `label` (what it would do now),
 /// read by screen readers and shown as its tooltip with `shortcut`;
 /// disabled while `disabled` holds.
 /// Its tooltip also says why it is disabled now (`Undo commit “Fix it”
@@ -185,7 +298,7 @@ pub fn tool_button_why(
     disabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
-    let button = icon_button_sized(glyph, label(), IconSize::Md, on_press).accessibility_label(move || Some(label())).disabled(disabled);
+    let button = icon_button_sized(glyph, label(), IconSize::Dock, on_press).accessibility_label(move || Some(label())).disabled(disabled);
     view()
         .tooltip(hint_bound(move || {
             SharedString::from(match why() {

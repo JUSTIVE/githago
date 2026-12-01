@@ -69,7 +69,8 @@ fn force_with_lease_refuses_when_remote_moved() -> Result<(), String> {
     });
     app.wait_for_within("text:X", WAIT)?;
 
-    app.right_click("label:Push")?;
+    // One commit ahead (and one behind): the dock's Push counts it.
+    app.right_click("label:Push, 1 commit ahead")?;
     for _ in 0..50 {
         if app.menu().is_some() {
             break;

@@ -20,6 +20,8 @@
 //! | `settings-signed-out` | Settings on its GitHub page, gh answering "not signed in" |
 //! | `settings-fetch-error` | Settings on its Git page, a failed background fetch recorded (the toolbar's note too, once closed) |
 //! | `settings-empty` | Settings on its Repositories page, no repository open |
+//! | `dock-counts` | HEAD on `main`, 2 ahead of its upstream and 3 behind: the dock's count badges |
+//! | `dock-running` | `dock-counts` with a Fetch in flight: Fetch on the accent tint, Pull and Push dimmed |
 
 use std::time::Duration;
 
@@ -127,6 +129,19 @@ pub fn apply(store: Store) {
             store.refreshing.set(true);
         }
         "wip" => store.select(None),
+        "dock-counts" | "dock-running" => {
+            store.snapshot.update(|s| {
+                s.head = Some("main".to_owned());
+                if let Some(main) = s.local.iter_mut().find(|r| r.name == "main") {
+                    main.upstream.get_or_insert_with(|| "origin/main".to_owned());
+                    main.track = crate::git::Track { ahead: 2, behind: 3, gone: false };
+                }
+            });
+            if scene == "dock-running" {
+                store.busy.set(true);
+                store.remote().running.set(Some(crate::git::Remote::Fetch));
+            }
+        }
         _ => {}
     });
 }

@@ -185,16 +185,27 @@ pub const RAIL_W: f32 = 184.0;
 pub const SIDEBAR_W: f32 = 236.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
-/// The floating dock of the repository's actions (docs/design/dock.md):
-/// its padding round the buttons, its distance from the window's bottom
-/// edge (and from the side pane's divider), its height (an MD button, the
-/// padding and the 1 pt hairline above and below), and the room the panes
-/// under it leave at the end of their scroll, so their last rows rise
-/// above it.
+/// The floating dock of the repository's actions (docs/design/dock.md).
+/// The pill: `PAD` round its `BUTTON`-tall buttons inside a 1 pt hairline
+/// (so `H` is 42), `GAP` between the items of a group and `GROUP_GAP`
+/// between groups. A text action (Fetch, Pull, Push) is at least
+/// `ACTION_MIN_W` wide with `ACTION_PX` side padding; its count badge is
+/// `COUNT_GAP` after the word, `COUNT_H` tall and round, `COUNT_PX` inside.
+/// `MARGIN` is its distance from the window's bottom edge (and from the
+/// side pane's divider), and `CLEARANCE` the room the panes under it leave
+/// at the end of their scroll, so their last rows rise above it.
 pub mod dock {
-    pub const PAD: f32 = 6.0;
+    pub const PAD: f32 = 4.0;
+    pub const BUTTON: f32 = super::size::LG;
+    pub const GAP: f32 = 2.0;
+    pub const GROUP_GAP: f32 = 12.0;
+    pub const ACTION_MIN_W: f32 = 64.0;
+    pub const ACTION_PX: f32 = 14.0;
+    pub const COUNT_GAP: f32 = 6.0;
+    pub const COUNT_H: f32 = 18.0;
+    pub const COUNT_PX: f32 = 5.0;
     pub const MARGIN: f32 = 16.0;
-    pub const H: f32 = super::size::MD + 2.0 * PAD + 2.0;
+    pub const H: f32 = BUTTON + 2.0 * PAD + 2.0;
     pub const CLEARANCE: f32 = H + MARGIN;
 }
 

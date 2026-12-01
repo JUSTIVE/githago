@@ -1,6 +1,6 @@
 //! Stashes (A12, docs/design/everyday-git-1.md): the right pane while one
 //! is selected (its message, branch and age, Pop / Apply / Drop, its
-//! files), and the dialogs the toolbar, the menu bar and the sidebar share.
+//! files), and the dialogs the dock, the menu bar and the sidebar share.
 
 use std::rc::Rc;
 
@@ -24,23 +24,7 @@ fn changes(n: usize) -> String {
     if n == 1 { "1 change".to_owned() } else { format!("{n} changes") }
 }
 
-/// The toolbar's Stash label: what it would stash now.
-pub fn stash_label(store: Store) -> SharedString {
-    match store.change_count() {
-        0 => "Nothing to stash".into(),
-        n => format!("Stash {}", changes(n)).into(),
-    }
-}
-
-/// The toolbar's Pop label: the newest stash, by its message.
-pub fn pop_label(store: Store) -> SharedString {
-    match store.newest_stash() {
-        Some(s) => format!("Pop “{}”", s.label()).into(),
-        None => "No stashes".into(),
-    }
-}
-
-/// Stash (toolbar, ⌥⌘S): a dialog with an optional message, then every
+/// Stash (the dock's More menu, ⌥⌘S): a dialog with an optional message, then every
 /// change goes on the stash list.
 pub fn ask_stash(store: Store) {
     let n = store.snapshot.with_untracked(|s| s.staged.len() + s.unstaged.len());
@@ -64,7 +48,7 @@ pub fn ask_stash(store: Store) {
     });
 }
 
-/// Pop (toolbar, ⇧⌥⌘S): the newest stash, at once (git keeps it on a
+/// Pop (the dock's More menu, ⇧⌥⌘S): the newest stash, at once (git keeps it on a
 /// conflict).
 pub fn pop_newest(store: Store) {
     store.pop_newest_stash();

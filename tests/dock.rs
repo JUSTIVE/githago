@@ -1,9 +1,12 @@
 //! The floating dock of the repository's actions, headless as macOS: it is
 //! a toolbar named "Repository actions" at the bottom centre of the area
-//! right of the rail, clear of the side pane's divider; the top bar no
-//! longer holds the actions; its Fetch fetches from a local bare remote
-//! and its Undo takes back a commit made in the app; Settings hides it;
-//! the history's last row scrolls above it.
+//! right of the rail, clear of the side pane's divider, holding Undo, Redo,
+//! Fetch, Pull, Push, Refresh and More (whose menu holds New Branch, Stash,
+//! Pop and Open on GitHub); the top bar no longer holds the actions; its
+//! Fetch fetches from a local bare remote, after which Pull counts the
+//! commit behind, and a commit made in the app is counted on Push and taken
+//! back by its Undo; Settings hides it; the history's last row scrolls
+//! above it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -67,13 +70,36 @@ fn the_dock_holds_the_actions_over_the_content() -> Result<(), String> {
     app.wait_for_within("text:Step 40 >> nth=0", WAIT)?;
     app.wait_for_within(DOCK, WAIT)?;
 
-    // Every action is in the dock, once: the top bar keeps only Search.
-    for label in ["Fetch", "Pull", "Push", "New branch", "Terminal", "GitHub", "Refresh"] {
+    // Seven actions in the dock, once each: the top bar keeps only Search.
+    for label in ["Nothing to undo", "Nothing to redo", "Fetch", "Pull", "Push", "Refresh", "More actions"] {
         assert!(app.screen().matches(&format!("{DOCK} >> label:{label}"))?, "{label} in the dock");
         assert_eq!(app.screen().count(&format!("label:{label}"))?, 1, "{label} once");
     }
+    for gone in ["New branch", "Terminal", "GitHub", "Nothing to stash", "No stashes"] {
+        assert!(!app.screen().matches(&format!("{DOCK} >> label:{gone}"))?, "{gone} is not in the dock");
+    }
     assert!(app.screen().matches("label:Search history")?, "Search stays in the top bar");
     assert!(!app.screen().matches(&format!("{DOCK} >> label:Search history"))?);
+
+    // More's menu holds the occasional actions, a disabled one saying why.
+    app.press(&format!("{DOCK} >> label:More actions"))?;
+    for _ in 0..50 {
+        if app.menu().is_some() {
+            break;
+        }
+        app.wait(Duration::from_millis(50))?;
+    }
+    let menu: Vec<(String, bool)> = app.menu().ok_or("More opens its menu")?.into_iter().map(|e| (e.label, e.disabled)).collect();
+    assert_eq!(
+        menu,
+        [
+            ("New Branch…".to_owned(), false),
+            ("Stash 1 Change…".to_owned(), false),
+            ("No Stashes".to_owned(), true),
+            ("Open on GitHub".to_owned(), false),
+        ]
+    );
+    app.close_menu()?;
 
     // At the bottom centre of the 1256 pt right of the rail (x 812), 16 pt up,
     // clear of the side pane (its divider at 1440 − 360).
@@ -100,6 +126,9 @@ fn the_dock_holds_the_actions_over_the_content() -> Result<(), String> {
     app.press(&format!("{DOCK} >> label:Fetch"))?;
     app.wait_for_within("text:Theirs >> nth=0", WAIT)?;
     assert_eq!(git(&mine, &["log", "-1", "--format=%s", "origin/main"]), "Theirs");
+    // Their commit is waiting: Pull counts it (VoiceOver hears the count).
+    app.wait_for_within(&format!("{DOCK} >> label:Pull, 1 commit behind"), WAIT)?;
+    assert!(app.screen().matches(&format!("{DOCK} >> label:Push"))?, "nothing to push yet");
 
     // A commit made in the app, then the dock's Undo takes it back.
     app.press("Stage all")?;
@@ -108,11 +137,13 @@ fn the_dock_holds_the_actions_over_the_content() -> Result<(), String> {
     app.press("Commit 1 file")?;
     app.wait_for_within("Working tree clean", WAIT)?;
     assert_eq!(git(&mine, &["log", "-1", "--format=%s"]), "Docked");
+    app.wait_for_within(&format!("{DOCK} >> label:Push, 1 commit ahead"), WAIT)?;
     let undo = format!("{DOCK} >> label:Undo commit “Docked”");
     app.wait_for_within(&undo, WAIT)?;
     app.press(&undo)?;
     app.wait_until("HEAD back at Step 40", WAIT, |_| git(&mine, &["log", "-1", "--format=%s"]) == "Step 40")?;
     app.wait_for_within("label:Staged files (1)", WAIT)?;
+    app.wait_for_within(&format!("{DOCK} >> label:Push"), WAIT)?;
 
     // Settings covers the repository and its dock; leaving brings it back.
     app.press_key("mod+,")?;
