@@ -57,7 +57,7 @@ share one edge), its end clear of the floating dock.
 6. **ACTIVITY**, a Meta line ("By weekday and hour, in each author's
    local time"), then a 7 × 24 heatmap: 16 pt cells 3 apart, Mon…Sun in
    Meta before the rows, 0:00 6:00 12:00 18:00 in Meta under them.
-7. A Meta footnote: authors are merged by the repository's `.mailmap`.
+7. A Meta footnote: authors are merged by e-mail, after the repository's `.mailmap`.
 
 Spacing: 36 between sections, 12 inside a section, 20 between the rows
 of figures.
@@ -124,19 +124,24 @@ the limited ranges 24–31 ms. The budget is 300 ms.
 ## 7. Keyboard and accessibility
 
 - ⇧⌘I toggles; Escape closes; Close has the keyboard as the page opens.
-- Tab: Close, the range segments, the scope segments, then each
-  contributor row; Space or Return presses.
+- Tab: Close, the range segments, the scope segments, the bar chart,
+  then each contributor row; Space or Return presses. In the bar chart ←
+  and → (Home, End) step the readout from bar to bar.
 - Each chooser is a radio group whose segments say their selected state.
 - Figures are read as one ("Commits, 8,123").
 - The bar chart is an image named by its sentence ("Commits over time.
   …"), with one element per bar over it naming its week or month and
   count; the heatmap is an image named by its sentence ("Activity by
   weekday and hour. Most commits are made on Tuesdays at 14:00, …"), each
-  day's label naming that day's commits and busiest hour.
+  day's label naming that day's commits, its busiest hour, then each hour
+  with commits and its count ("Mon: 12 commits, most at 9:00 (4). 9:00 4,
+  10:00 3, …").
 - A contributor row is a button: "Ann Lee, 120 commits, 14 percent. Show
   their commits". Pressing it closes the page and opens the history's
   search with the author chip set to them (and the branch chip to the
-  page's scope).
+  page's scope). The chip shows their name and matches their e-mail, the
+  identity the page merged them by, so the history counts as many commits
+  as the row.
 
 ## 8. Motion inventory
 

@@ -10,7 +10,7 @@ use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::prelude::*;
 
 use crate::entrance;
-use crate::find::{self, Branches, Scope};
+use crate::find::{self, Author, Branches, Scope};
 use crate::git::{Change, DiffSource, RefKind};
 use crate::graph::{self, Row, Seg};
 use crate::store::{Store, commits_text, store};
@@ -1213,7 +1213,7 @@ fn search_band(store: Store) -> impl IntoElement {
         },
     )
     .element_ref(&branch_at);
-    let author_name = move || search.author.get().unwrap_or_else(|| "Anyone".to_owned());
+    let author_name = move || search.author.with(|a| a.as_ref().map_or_else(|| "Anyone".to_owned(), |a| a.name.clone()));
     let author_chip = filter_chip(
         move || SharedString::from(author_name()),
         move || SharedString::from(format!("Author: {}", author_name())),
@@ -1227,10 +1227,12 @@ fn search_band(store: Store) -> impl IntoElement {
                 MenuItem::separator(),
             ];
             for (name, n) in frequent_authors(store) {
-                let chosen = now.as_deref() == Some(name.as_str());
+                let chosen = now.as_ref() == Some(&Author::named(name.as_str()));
                 let pick = name.clone();
                 items.push(
-                    MenuItem::new(format!("{name} · {n}")).checked(chosen).on_select(move || store.set_search_author(Some(pick.clone()))),
+                    MenuItem::new(format!("{name} · {n}"))
+                        .checked(chosen)
+                        .on_select(move || store.set_search_author(Some(Author::named(pick.as_str())))),
                 );
             }
             items.push(MenuItem::separator());

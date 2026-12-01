@@ -150,14 +150,15 @@ impl Store {
     }
 
     /// An author pressed on the page: the page closes and the history's
-    /// search lists their commits, on the page's branches.
-    pub fn show_author(&self, name: String) {
+    /// search lists their commits, on the page's branches: every commit
+    /// by their e-mail, the identity the page merged them by.
+    pub fn show_author(&self, name: String, email: &str) {
         let branches = match self.insights().reach.get_untracked() {
             Reach::Current => crate::find::Branches::Current,
             Reach::All => crate::find::Branches::All,
         };
         self.close_insights();
-        self.search_by_author(name, branches);
+        self.search_by_author(crate::find::Author::by_email(name, email), branches);
     }
 
     /// The page follows what it is of: while it shows, a change of range,

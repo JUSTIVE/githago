@@ -197,8 +197,8 @@ fn content(store: Store, s: Rc<Stats>, grow: AnimatedValue) -> View {
         let pct = (share * 100.0).round() as usize;
         let count = stats::grouped(a.commits);
         let spoken = format!("{}, {}, {pct} percent. Show their commits", a.name, stats::commits_text(a.commits));
-        let name = a.name.clone();
-        person_row(&a.name, &a.email, &count, share, spoken.into(), move || store.show_author(name.clone()))
+        let (name, email) = (a.name.clone(), a.email.clone());
+        person_row(&a.name, &a.email, &count, share, spoken.into(), move || store.show_author(name.clone(), &email))
     }));
     let contributors = section("TOP CONTRIBUTORS", people_line, rows);
 
@@ -206,7 +206,11 @@ fn content(store: Store, s: Rc<Stats>, grow: AnimatedValue) -> View {
     let rows: [SharedString; 7] = std::array::from_fn(|d| {
         let busiest = s.heat[d].iter().enumerate().max_by_key(|(h, n)| (**n, std::cmp::Reverse(*h))).filter(|(_, n)| **n > 0);
         SharedString::from(match busiest {
-            Some((h, n)) => format!("{}: {}, most at {h}:00 ({n})", stats::WEEKDAYS[d], stats::commits_text(s.day_total(d))),
+            Some((h, n)) => {
+                let hours: Vec<String> =
+                    s.heat[d].iter().enumerate().filter(|(_, n)| **n > 0).map(|(h, n)| format!("{h}:00 {n}")).collect();
+                format!("{}: {}, most at {h}:00 ({n}). {}", stats::WEEKDAYS[d], stats::commits_text(s.day_total(d)), hours.join(", "))
+            }
             None => format!("{}: no commits", stats::WEEKDAYS[d]),
         })
     });
@@ -217,11 +221,9 @@ fn content(store: Store, s: Rc<Stats>, grow: AnimatedValue) -> View {
         heatmap(&s.heat, days, rows, SharedString::from(format!("Activity by weekday and hour. {}", s.heat_summary()))),
     );
 
-    view()
-        .gap(px(36.0))
-        .child(totals)
-        .child(chart)
-        .child(contributors)
-        .child(activity.mb_2())
-        .child(Type::Meta.apply(text("Authors are merged by the repository's .mailmap.")).text_color(move || theme().muted_foreground))
+    view().gap(px(36.0)).child(totals).child(chart).child(contributors).child(activity.mb_2()).child(
+        Type::Meta
+            .apply(text("Authors are merged by e-mail, after the repository's .mailmap."))
+            .text_color(move || theme().muted_foreground),
+    )
 }

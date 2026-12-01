@@ -7,6 +7,7 @@ use std::rc::Rc;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use super::controls::focus_ring;
 use super::theme::{self as t, motion, radius, typography::Type};
 
 /// The series' colour: the first lane's.
@@ -17,9 +18,10 @@ fn series() -> AdaptiveColor {
 /// A bar chart `height` tall across its parent: one bar per count, the
 /// tallest at full height, on a hairline baseline. `grow` (0 to 1) raises
 /// the bars from the baseline; the bar under the pointer is `hovered`,
-/// the others fade back while one is. `spoken` names each bar for screen
-/// readers (one element per bar over the canvas), and `summary` is the
-/// chart's own name.
+/// the others fade back while one is. ← and → (Home, End) step it from
+/// the keyboard once the chart has focus. `spoken` names each bar for
+/// screen readers (one element per bar over the canvas), and `summary` is
+/// the chart's own name.
 pub fn bar_chart(
     counts: Rc<[usize]>,
     spoken: Rc<[SharedString]>,
@@ -53,6 +55,18 @@ pub fn bar_chart(
             }
         })
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(None))
+        .focusable(n > 0)
+        .focus_visible(focus_ring)
+        .on_key_down(move |e: &KeyEvent| {
+            let m = e.modifiers;
+            if n == 0 || m.cmd || m.ctrl || m.alt {
+                return;
+            }
+            if let Some(at) = step_bar(hovered.get_untracked(), n, &e.key) {
+                hovered.set(Some(at));
+            }
+        })
+        .on_blur(move || hovered.set(None))
         .child(
             canvas(move || paint_bars(&drawn, max, width.get(), height, hovered.get(), &grow))
                 .absolute()
@@ -72,6 +86,19 @@ pub fn bar_chart(
                 .flex_row()
                 .children(spoken.iter().map(|s| view().flex_1().role(AccessibilityRole::Text).label(s.clone()))),
         )
+}
+
+/// The bar a key moves to from `now` (none yet: → starts at the first,
+/// ← at the last), among `n`.
+fn step_bar(now: Option<usize>, n: usize, key: &str) -> Option<usize> {
+    let last = n.checked_sub(1)?;
+    Some(match (key, now) {
+        ("ArrowRight", Some(i)) => (i + 1).min(last),
+        ("ArrowRight", None) | ("Home", _) => 0,
+        ("ArrowLeft", Some(i)) => i.saturating_sub(1),
+        ("ArrowLeft", None) | ("End", _) => last,
+        _ => return None,
+    })
 }
 
 fn paint_bars(counts: &[usize], max: usize, width: f32, height: f32, hovered: Option<usize>, grow: &AnimatedValue) -> Painter {
@@ -193,5 +220,23 @@ pub fn grow_bars(grow: AnimatedValue) {
         grow.set(1.0);
     } else {
         drop(grow.timing(1.0, motion::SLOW, Easing::EaseOut));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_bar;
+
+    #[test]
+    fn the_keys_step_the_bars_and_stop_at_the_ends() {
+        assert_eq!(step_bar(None, 5, "ArrowRight"), Some(0));
+        assert_eq!(step_bar(None, 5, "ArrowLeft"), Some(4));
+        assert_eq!(step_bar(Some(2), 5, "ArrowRight"), Some(3));
+        assert_eq!(step_bar(Some(4), 5, "ArrowRight"), Some(4));
+        assert_eq!(step_bar(Some(0), 5, "ArrowLeft"), Some(0));
+        assert_eq!(step_bar(Some(2), 5, "Home"), Some(0));
+        assert_eq!(step_bar(Some(2), 5, "End"), Some(4));
+        assert_eq!(step_bar(Some(2), 5, "a"), None);
+        assert_eq!(step_bar(None, 0, "ArrowRight"), None);
     }
 }

@@ -110,7 +110,29 @@ pub struct Query {
     pub scope: Scope,
     pub text: String,
     pub branches: Branches,
-    pub author: Option<String>,
+    pub author: Option<Author>,
+}
+
+/// The author chip: the name it shows, and what git matches (`--author`,
+/// a fixed string against the commit's `Name <email>`, any case).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Author {
+    pub name: String,
+    pub pattern: String,
+}
+
+impl Author {
+    /// Every commit whose author's name holds `name`.
+    pub fn named(name: impl Into<String>) -> Self {
+        let name = name.into();
+        Self { pattern: name.clone(), name }
+    }
+
+    /// Every commit by `email` (whatever name it went under), shown as
+    /// `name`: the Insights page's contributors, merged by e-mail.
+    pub fn by_email(name: impl Into<String>, email: &str) -> Self {
+        Self { name: name.into(), pattern: format!("<{email}>") }
+    }
 }
 
 /// Why a Sha query cannot be searched yet.
@@ -161,7 +183,7 @@ impl Query {
             }
         }
         if let Some(author) = &self.author {
-            args.push(format!("--author={author}"));
+            args.push(format!("--author={}", author.pattern));
         }
         args.extend(self.branches.revs().iter().map(|s| (*s).to_owned()));
         args.push("--".to_owned());
@@ -176,7 +198,7 @@ impl Query {
     pub fn nothing(&self) -> String {
         let text = self.text();
         let quoted = if text.chars().count() > 40 { format!("{}…", text.chars().take(40).collect::<String>()) } else { text.to_owned() };
-        let by = self.author.as_ref().map(|a| format!(" by {a}")).unwrap_or_default();
+        let by = self.author.as_ref().map(|a| format!(" by {}", a.name)).unwrap_or_default();
         if text.is_empty() {
             format!("No commits{by} {}.", self.branches.where_())
         } else {
@@ -547,11 +569,22 @@ mod tests {
     }
 
     #[test]
+    fn an_author_by_email_matches_the_email_and_shows_the_name() {
+        let author = Author::by_email("Ann Lee", "ann@example.com");
+        let q = Query { author: Some(author), ..Query::default() };
+        assert_eq!(
+            q.args(),
+            ["--regexp-ignore-case", "--fixed-strings", "--author=<ann@example.com>", "--branches", "--remotes", "--tags", "HEAD", "--"]
+        );
+        assert_eq!(q.nothing(), format!("No commits by Ann Lee {}.", Branches::All.where_()));
+    }
+
+    #[test]
     fn limited_active_and_invalid() {
         assert!(!Query::default().active());
         assert!(Query { branches: Branches::Current, ..Query::default() }.active());
         assert!(!Query { branches: Branches::Current, ..Query::default() }.limited());
-        assert!(Query { author: Some("A".into()), ..Query::default() }.limited());
+        assert!(Query { author: Some(Author::named("A")), ..Query::default() }.limited());
         assert_eq!(Query { scope: Scope::Sha, text: "xyz".into(), ..Query::default() }.invalid(), Some(SHA_HINT));
         assert_eq!(Query { scope: Scope::Sha, text: "abcd".into(), ..Query::default() }.invalid(), None);
         assert_eq!(Query { scope: Scope::Sha, text: String::new(), ..Query::default() }.invalid(), None);
