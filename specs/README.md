@@ -5,7 +5,8 @@ TLA+ models of githago's concurrent and stateful logic, checked with
 model checker (no Java). The rigor reviewer (`.claude/agents/rigor-reviewer.md`)
 writes and runs these; anyone changing the modelled code reruns them.
 `scripts/specs.sh` runs every `everystate` line below and checks each exit
-against the one its comment names (`exit 12`, `exit 13`; none named: 0), so
+against the one its comment names (`must exit 12`, `must exit 13`; none named: 0;
+any other mention of an exit, such as `exits 12` in passing, is not read), so
 keep that wording in the comment of a line you add. CI runs it on every push.
 
 ```sh
@@ -22,11 +23,11 @@ everystate BusyGlyph.tla
 everystate -config BusyGlyphReduced.cfg BusyGlyph.tla
 everystate -config BusyGlyphUnchecked.cfg BusyGlyph.tla                     # mutation: must exit 12
 everystate PromptClose.tla                                                  # a suggested fix
-everystate -config PromptCloseAsWritten.cfg PromptClose.tla                 # the code: exits 12 (open finding)
-everystate -config PromptCloseAsWrittenTwice.cfg PromptClose.tla            # the code: exits 12 (open finding)
+everystate -config PromptCloseAsWritten.cfg PromptClose.tla                 # the code: must exit 12 (open finding)
+everystate -config PromptCloseAsWrittenTwice.cfg PromptClose.tla            # the code: must exit 12 (open finding)
 everystate DiffClose.tla                                                    # a suggested fix
-everystate -config DiffCloseAsWritten.cfg DiffClose.tla                     # the code: exits 12 (open finding)
-everystate -config DiffCloseAsWrittenFaded.cfg DiffClose.tla                # the code: exits 12 (open finding)
+everystate -config DiffCloseAsWritten.cfg DiffClose.tla                     # the code: must exit 12 (open finding)
+everystate -config DiffCloseAsWrittenFaded.cfg DiffClose.tla                # the code: must exit 12 (open finding)
 everystate PromptDismiss.tla                                                # the code (after the dialog fix)
 everystate -config PromptDismissNoGuard.cfg PromptDismiss.tla               # mutation: must exit 12
 everystate -config PromptDismissClearAlways.cfg PromptDismiss.tla           # mutation: must exit 12
@@ -46,7 +47,7 @@ everystate -config UndoRunUnchecked.cfg UndoRun.tla                         # mu
 everystate SelectionById.tla                                                # the code (selection keyed by commit id)
 everystate -config SelectionByIdIndex.cfg SelectionById.tla                 # the code before (a row index): must exit 12
 everystate -config SelectionByIdNoClear.cfg SelectionById.tla               # mutation (a gone commit stays selected): must exit 12
-everystate -config UndoGo.cfg UndoGo.tla                                    # the code (Step::go: check, then move): exits 12 (open finding)
+everystate -config UndoGo.cfg UndoGo.tla                                    # the code (Step::go: check, then move): must exit 12 (open finding)
 everystate -config UndoGoAtomic.cfg UndoGo.tla                              # a suggested fix (compare-and-swap move): passes
 everystate SelectionDetail.tla                                              # the code (follow_selection cancels the older load)
 everystate -config SelectionDetailNoCancel.cfg SelectionDetail.tla          # mutation (no cancel on rerun): must exit 12
@@ -104,11 +105,11 @@ everystate -config WatcherNoCloseStop.cfg Watcher.tla                      # mut
 everystate -config WatcherNoDebounce.cfg Watcher.tla                       # mutation (one read per write): must exit 12 (OneForBurst)
 everystate -config WatcherFirstReadSignFirst.cfg WatcherFirstRead.tla    # the code (every load signs before reading, Snapshot::load_signed): passes
 everystate -config WatcherFirstRead.cfg WatcherFirstRead.tla             # mutation (the first version: a load before the first apply signs after reading): must exit 12 (Fresh)
-everystate -config StashById.cfg StashById.tla                           # the code (stash@{n} looked up, then a second git acts on it): exits 12 (Right, open finding)
+everystate -config StashById.cfg StashById.tla                           # the code (stash@{n} looked up, then a second git acts on it): must exit 12 (Right, open finding)
 everystate -config StashByIdCommit.cfg StashById.tla                     # a suggested fix (act by the commit / re-check in the same step): passes
 everystate -config IndexLockRepair.cfg IndexLock.tla                     # the code (no load takes index.lock; the idle watcher's repair does, under index_writer): passes
 everystate -config IndexLockRepairNoMutex.cfg IndexLock.tla              # mutation (the repair without the per-repository lock): must exit 12 (OwnReadNeverFailsOp)
-everystate -config IndexLockRepairTerminal.cfg IndexLock.tla             # the code, a terminal's git: exits 12 (TerminalUnharmed; the accepted residual: only a stale index is repaired, at most every 10 s)
+everystate -config IndexLockRepairTerminal.cfg IndexLock.tla             # the code, a terminal's git: must exit 12 (TerminalUnharmed; the accepted residual: only a stale index is repaired, at most every 10 s)
 everystate -config IndexLockOptional.cfg IndexLock.tla                   # loads alone (GIT_OPTIONAL_LOCKS=0 on every read, no refresh, no repair): passes
 everystate -config IndexLock.cfg IndexLock.tla                           # mutation (the first fix round: every load's update-index --refresh takes index.lock): must exit 12 (OwnReadNeverFailsOp)
 everystate -config IndexLockTerminal.cfg IndexLock.tla                   # mutation (the same), a terminal's git: must exit 12 (TerminalUnharmed)
@@ -117,7 +118,7 @@ everystate -config BranchDeleteRecheck.cfg BranchDelete.tla              # the c
 everystate -config BranchDelete.cfg BranchDelete.tla                     # mutation (the first version: counted before the alerts, -D after): must exit 12 (ForceNamed)
 everystate IndexMutex.tla                                                  # the code (repair_index's try_lock against index_writer, each step apart): passes
 everystate -config IndexMutexNoTryLock.cfg IndexMutex.tla                 # mutation (the repair trusts the tick's busy gate, no try_lock): must exit 12 (OwnNeverFailsOp)
-everystate BranchDeleteWindow.tla                                          # the code (Tips::read, worktree list, then update-ref -d on the tip alone): exits 12 (ForceNamed; open finding)
+everystate BranchDeleteWindow.tla                                          # the code (Tips::read, worktree list, then update-ref -d on the tip alone): must exit 12 (ForceNamed; open finding)
 everystate -config BranchDeleteWindowAtomic.cfg BranchDeleteWindow.tla    # a suggested fix (one update-ref --stdin transaction verifying HEAD and the upstream): passes
 everystate -config InProgress.cfg InProgress.tla                           # the code (an operation that stops stays in progress; Continue rechecks in its operation): passes
 everystate -config InProgressAutoAbort.cfg InProgress.tla                  # mutation (the code before: abort on stop): must exit 12 (NoAutoAbort)
@@ -135,7 +136,7 @@ everystate -config TakeFile.cfg TakeFile.tla                               # mut
 everystate -config TakeConfirmStages.cfg TakeConfirm.tla                  # the code (edited_since_stop: compare with the conflict git writes from the index stages), the stop made while the tab was hidden: passes
 everystate -config TakeConfirm.cfg TakeConfirm.tla                        # mutation (the code before: a hash remembered at the first applied read), the stop made while the tab was hidden or githago closed: must exit 12 (NoSilentReplace)
 everystate -config TakeConfirmShown.cfg TakeConfirm.tla                   # the same mutation, githago showing the repository before the stop and edits only after it lists the conflict: passes
-everystate -config TakeConfirmWindow.cfg TakeConfirmWindow.tla            # the code (edited_since_stop at the click, take_file later in run, nothing ties them): exits 12 (NoSilentReplace; open finding)
+everystate -config TakeConfirmWindow.cfg TakeConfirmWindow.tla            # the code (edited_since_stop at the click, take_file later in run, nothing ties them): must exit 12 (NoSilentReplace; open finding)
 everystate -config TakeConfirmWindowRecheck.cfg TakeConfirmWindow.tla     # a suggested fix (take_file re-hashes in the work closure, refuses when the blob differs from the one checked): passes
 ```
 

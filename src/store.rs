@@ -764,15 +764,18 @@ impl Store {
     /// The diff options' git arguments (D3) count too: a new layout
     /// alone reads nothing. With the patch, off the engine thread, come
     /// its size (a large one waits for Show anyway) and, for an image,
-    /// both its versions (D4).
+    /// both its versions (D4). A load that finishes after the source or
+    /// the options changed is dropped ([`crate::diff_options::still_asked`]):
+    /// an older read landing last would show the diff of before.
     fn follow_diff(&self) {
         let this = *self;
-        let options = computed(move || this.diff_options().with(|o| o.git_args()));
+        let args = computed(move || this.diff_options().with(|o| o.git_args()));
         effect(move || {
             this.snapshot.with(|_| ());
             let Some(source) = this.diff.get() else { return };
-            let options = options.get();
+            let options = args.get();
             let root = this.root();
+            let asked = (source.clone(), options.clone());
             spawn(async move {
                 let result = blocking(move || {
                     let patch = source.load_with(&root, &options)?;
@@ -782,6 +785,10 @@ impl Store {
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
+                let now = args.get_untracked();
+                if !this.diff.with_untracked(|d| crate::diff_options::still_asked(&asked, (d.as_ref(), &now))) {
+                    return;
+                }
                 batch(|| match result {
                     Ok((patch, facts, images)) => {
                         this.patch_extra.update(|e| {
@@ -813,6 +820,8 @@ impl Store {
     /// in flight for good (specs/StoreRefreshCancel.tla).
     pub fn refresh(&self) {
         self.refresh_as(Origin::User);
+        // Checks gone quiet after a `gh` failure are asked again.
+        self.wake_checks();
     }
 
     /// [`Store::refresh`], started by `origin`. The `.git` signature is
@@ -1141,7 +1150,7 @@ impl Store {
             return;
         }
         self.loads.with(|l| l.limit = len + git::HISTORY_PAGE);
-        self.refresh();
+        self.refresh_as(Origin::User);
     }
 
     /// The error bar's Dismiss: clears both errors, then reads the
@@ -1156,8 +1165,16 @@ impl Store {
         self.refresh();
     }
 
-    /// Asks GitHub for the pull requests and issues again.
+    /// Asks GitHub for the pull requests and issues again (the user's
+    /// refresh): checks gone quiet after a failure are asked again too.
     pub fn refresh_hub(&self) {
+        self.load_hub();
+        self.wake_checks();
+    }
+
+    /// [`Store::refresh_hub`] without waking the checks: after a fetch,
+    /// pull or push, which asks them all again anyway.
+    fn load_hub(&self) {
         let this = *self;
         let dir = self.dir.with(|d| d.clone());
         spawn(async move {
@@ -1452,7 +1469,7 @@ impl Store {
             move |root| remote.run(root),
             move || {
                 r.last_fetch.set(Some(nsh_core::time::now()));
-                this.refresh_hub();
+                this.load_hub();
                 this.refresh_checks();
             },
         );
@@ -2271,7 +2288,7 @@ impl Store {
         self.run(
             move |root| operation::force_push(root, &plan),
             move || {
-                this.refresh_hub();
+                this.load_hub();
                 this.refresh_checks();
             },
         );

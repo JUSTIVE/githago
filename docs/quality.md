@@ -57,7 +57,7 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 
 | ID | Item | Check | Status | Evidence |
 |---|---|---|---|---|
-| D1 | Unified and split | switchable, remembered | ✅ | Unified/Split segments write `Settings.diff.layout` (diff and file history). Words changed within a line pair highlighted by DiffView (rows in view only); off for a patch with a changed line over 500 characters (`PatchFacts`, read with the patch off the engine thread). |
+| D1 | Unified and split | switchable, remembered | ✅ | Unified/Split segments write `Settings.diff.layout` (diff and file history). Words changed within a line pair highlighted by DiffView (rows in view only); off only for a pair with a line over 10,000 bytes (nsh's own cap, per pair; the rest of the patch keeps its highlight). |
 | D2 | Syntax highlighting and word diff | | ✅ | DiffView defaults: syntax colours by path, word-level inline diff. Gap: No control over inline mode. |
 | D3 | Whitespace and context options | ignore whitespace, context lines | ✅ | Diff header's options menu: whitespace (show / at end of line / amount / all) and context (3 / 0 / 10 / whole file), kept in `Settings.diff`, given to git (`DiffOptions::git_args`). Hunk and line actions are off, with a hint, unless both are git's defaults (tests/diff_options.rs). |
 | D4 | Images, binaries, large files | image side by side, binary notice, huge files don't freeze | ✅ | png, jpg, gif, webp, svg (by name or sniffed when git says binary): before and after side by side with size and dimensions (`image_diff`). A patch over 2 MB or 20,000 lines waits behind a notice with Show anyway, unparsed. Gap: a whole commit's or stash's images still read as binary. |

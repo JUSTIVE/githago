@@ -15,8 +15,12 @@ use crate::github::{self, CHECKS_BATCH, CommitChecks, PullDetail, Slug};
 #[derive(Clone, Copy)]
 pub struct Hubbing {
     /// Each asked commit's checks by id (`None`: it has none, or GitHub
-    /// does not have it). A refresh keeps them shown until the new answer.
+    /// does not have it), for the commits listed (and the one selected)
+    /// only. A refresh keeps them shown until the new answer.
     pub checks: Signal<HashMap<String, Option<CommitChecks>>>,
+    /// The repository is on GitHub (its remote names a slug), once looked
+    /// up: the history's id column holds the checks' mark then.
+    pub on_github: Signal<bool>,
     /// The pull request the PR pane shows, by number.
     pub pull: Signal<Option<u64>>,
     /// Its detail.
@@ -38,7 +42,9 @@ struct Asking {
     /// it is not on GitHub.
     slug: Option<Slug>,
     looked: bool,
-    /// `gh` could not answer: nothing more is asked until a refresh.
+    /// `gh` could not answer: nothing more is asked until a refresh (a
+    /// fetch, pull or push, GitHub's lists refreshed, the repository read
+    /// again by the user).
     quiet: bool,
     /// Bumped by a refresh: an answer from before it is dropped.
     generation: u64,
@@ -46,9 +52,111 @@ struct Asking {
     in_view: Vec<String>,
 }
 
+/// Where the repository is on GitHub, as far as a batch knows.
+#[derive(Debug, Clone, PartialEq)]
+enum Lookup {
+    /// Not looked up yet (the batch looks it up).
+    Unknown,
+    /// Looked up: `None` when it is not on GitHub.
+    Known(Option<Slug>),
+}
+
+/// How a batch of checks ended.
+enum Answer {
+    /// GitHub answered; the slug was looked up for it.
+    Answered(Option<Slug>),
+    /// Not on GitHub, no `gh`, signed out, or a failed request (the slug,
+    /// when it was looked up).
+    Failed(Lookup),
+}
+
+impl Asking {
+    /// `ids` are wanted (the rows in view, with `in_view`): those not
+    /// asked yet wait. Whether a batch should start now.
+    fn want(&mut self, ids: Vec<String>, in_view: bool) -> bool {
+        if in_view {
+            self.in_view.clone_from(&ids);
+        }
+        if self.quiet {
+            return false;
+        }
+        for id in ids {
+            if self.asked.insert(id.clone()) {
+                self.waiting.push(id);
+            }
+        }
+        !self.waiting.is_empty() && !self.running
+    }
+
+    /// Everything is asked again, the ids in view first; quiet no more.
+    /// Whether a batch should start now.
+    fn refresh(&mut self) -> bool {
+        self.generation += 1;
+        self.asked.clear();
+        self.waiting.clear();
+        self.quiet = false;
+        self.slug = None;
+        self.looked = false;
+        for id in self.in_view.clone() {
+            if self.asked.insert(id.clone()) {
+                self.waiting.push(id);
+            }
+        }
+        !self.waiting.is_empty() && !self.running
+    }
+
+    /// The next batch: its ids, the slug if looked up, its generation.
+    fn take(&mut self) -> (Vec<String>, Lookup, u64) {
+        self.running = true;
+        let n = self.waiting.len().min(CHECKS_BATCH);
+        let lookup = if self.looked { Lookup::Known(self.slug.clone()) } else { Lookup::Unknown };
+        (self.waiting.drain(..n).collect(), lookup, self.generation)
+    }
+
+    /// The batch of `generation` ended with `answer`: whether it counts
+    /// (not from before a refresh), and whether another batch should
+    /// start (what waits, unless gone quiet).
+    fn finish(&mut self, generation: u64, answer: Answer) -> (bool, bool) {
+        self.running = false;
+        let current = self.generation == generation;
+        if current {
+            match answer {
+                Answer::Answered(slug) => (self.slug, self.looked) = (slug, true),
+                Answer::Failed(slug) => {
+                    if let Lookup::Known(slug) = slug {
+                        (self.slug, self.looked) = (slug, true);
+                    }
+                    self.quiet = true;
+                    self.waiting.clear();
+                }
+            }
+        }
+        // An answer from before a refresh is dropped; what the refresh
+        // queued is asked now.
+        (current, !self.quiet && !self.waiting.is_empty())
+    }
+
+    /// Only the ids in `keep` stay asked: one evicted is asked again
+    /// when it is wanted.
+    fn keep(&mut self, keep: &HashSet<String>) {
+        self.asked.retain(|id| keep.contains(id));
+    }
+}
+
+/// Only the ids in `keep` stay in `checks`.
+fn evict(checks: &mut HashMap<String, Option<CommitChecks>>, keep: &HashSet<String>) {
+    checks.retain(|id, _| keep.contains(id));
+}
+
 impl Hubbing {
     pub(super) fn new() -> Self {
-        Self { checks: signal(HashMap::new()), pull: signal(None), pull_detail: signal(Load::Loading), asking: stored(Asking::default()) }
+        Self {
+            checks: signal(HashMap::new()),
+            on_github: signal(false),
+            pull: signal(None),
+            pull_detail: signal(Load::Loading),
+            asking: stored(Asking::default()),
+        }
     }
 
     /// Commit `id`'s checks together, once asked (tracked).
@@ -81,22 +189,11 @@ impl Store {
     }
 
     fn ask_for(&self, ids: Vec<String>, in_view: bool) {
-        let h = self.hubbing();
-        let go = h.asking.with(|a| {
-            if in_view {
-                a.in_view.clone_from(&ids);
-            }
-            if a.quiet {
-                return false;
-            }
-            for id in ids {
-                if a.asked.insert(id.clone()) {
-                    a.waiting.push(id);
-                }
-            }
-            !a.waiting.is_empty() && !a.running
-        });
-        if go {
+        // No repository yet: nothing is marked asked that could not be.
+        if self.root().as_os_str().is_empty() {
+            return;
+        }
+        if self.hubbing().asking.with(|a| a.want(ids, in_view)) {
             self.ask_checks();
         }
     }
@@ -104,24 +201,24 @@ impl Store {
     /// After a fetch or a push: the checks are asked again, those in view
     /// first; the marks shown stay until the answer.
     pub fn refresh_checks(&self) {
-        let h = self.hubbing();
-        let go = h.asking.with(|a| {
-            a.generation += 1;
-            a.asked.clear();
-            a.waiting.clear();
-            a.quiet = false;
-            a.slug = None;
-            a.looked = false;
-            for id in a.in_view.clone() {
-                if a.asked.insert(id.clone()) {
-                    a.waiting.push(id);
-                }
-            }
-            !a.waiting.is_empty() && !a.running
-        });
-        if go {
+        if self.hubbing().asking.with(Asking::refresh) {
             self.ask_checks();
         }
+    }
+
+    /// GitHub's lists refreshed, or the repository read again by the
+    /// user: checks gone quiet after a failure are asked again.
+    pub(super) fn wake_checks(&self) {
+        if self.hubbing().asking.with(|a| a.quiet) {
+            self.refresh_checks();
+        }
+    }
+
+    /// The ids whose checks are kept: those listed, and the one selected.
+    fn kept_checks(&self) -> HashSet<String> {
+        let mut keep: HashSet<String> = self.with_listed_untracked(|c| c.iter().map(|c| c.id.clone()).collect());
+        keep.extend(self.selected.get_untracked());
+        keep
     }
 
     /// Asks the next batch, under the store's owner (a row's callback
@@ -132,55 +229,49 @@ impl Store {
         if root.as_os_str().is_empty() {
             return;
         }
-        let (shas, slug, generation) = h.asking.with(|a| {
-            a.running = true;
-            let n = a.waiting.len().min(CHECKS_BATCH);
-            (a.waiting.drain(..n).collect::<Vec<_>>(), a.looked.then(|| a.slug.clone()), a.generation)
-        });
+        let (shas, slug, generation) = h.asking.with(Asking::take);
         let this = *self;
         let owner = self.owner.with(|o| *o);
         owner.run(|| {
             spawn(async move {
                 let asked = shas.clone();
+                let looked = slug != Lookup::Unknown;
                 let result = blocking(move || {
-                    let slug = slug.unwrap_or_else(|| Slug::of_repository(&root));
+                    let slug = match slug {
+                        Lookup::Known(slug) => slug,
+                        Lookup::Unknown => Slug::of_repository(&root),
+                    };
                     let answer = slug.as_ref().map(|s| github::commit_checks(&root, s, &shas));
                     (slug, answer)
                 })
                 .await;
-                let mut found = None;
-                let again = h.asking.with(|a| {
-                    a.running = false;
-                    if a.generation == generation {
-                        match result {
-                            Ok((slug, Some(Ok(map)))) => {
-                                (a.slug, a.looked) = (slug, true);
-                                found = Some(map);
-                            }
-                            // Not on GitHub, no `gh`, signed out, or a
-                            // failed request: quiet until a refresh.
-                            Ok((slug, _)) => {
-                                (a.slug, a.looked) = (slug, true);
-                                a.quiet = true;
-                                a.waiting.clear();
-                            }
-                            Err(_) => {
-                                a.quiet = true;
-                                a.waiting.clear();
-                            }
-                        }
+                let (answer, found) = match result {
+                    Ok((slug, Some(Ok(map)))) => (Answer::Answered(slug), Some(map)),
+                    Ok((slug, _)) => (Answer::Failed(Lookup::Known(slug)), None),
+                    Err(_) => (Answer::Failed(Lookup::Unknown), None),
+                };
+                let on_github = match &answer {
+                    Answer::Answered(slug) | Answer::Failed(Lookup::Known(slug)) if !looked => Some(slug.is_some()),
+                    _ => None,
+                };
+                let (current, again) = h.asking.with(|a| a.finish(generation, answer));
+                if current {
+                    if let Some(on) = on_github
+                        && h.on_github.get_untracked() != on
+                    {
+                        h.on_github.set(on);
                     }
-                    // An answer from before a refresh is dropped; what the
-                    // refresh queued is asked now.
-                    !a.quiet && !a.waiting.is_empty()
-                });
-                if let Some(map) = found {
-                    h.checks.update(|c| {
-                        for id in asked {
-                            let checks = map.get(&id).cloned().flatten();
-                            c.insert(id, checks);
-                        }
-                    });
+                    if let Some(map) = found {
+                        let keep = this.kept_checks();
+                        h.asking.with(|a| a.keep(&keep));
+                        h.checks.update(|c| {
+                            for id in asked {
+                                let checks = map.get(&id).cloned().flatten();
+                                c.insert(id, checks);
+                            }
+                            evict(c, &keep);
+                        });
+                    }
                 }
                 if again {
                     this.ask_checks();
@@ -222,5 +313,65 @@ impl Store {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_failure_goes_quiet_until_a_refresh() {
+        let mut a = Asking::default();
+        assert!(a.want(ids(&["c0", "c1"]), true));
+        let (shas, slug, generation) = a.take();
+        assert_eq!((shas, slug), (ids(&["c0", "c1"]), Lookup::Unknown));
+        // `gh` fails: quiet, nothing more asked.
+        assert_eq!(a.finish(generation, Answer::Failed(Lookup::Known(None))), (true, false));
+        assert!(!a.want(ids(&["c2"]), true), "quiet: the rows scrolled in are not asked");
+        assert_eq!(a.waiting, Vec::<String>::new());
+        // The hub's refresh (or the user's) wakes it: the rows in view are
+        // asked again, in a new generation.
+        assert!(a.quiet);
+        assert!(a.refresh());
+        assert!(!a.quiet && !a.looked);
+        let (shas, slug, again) = a.take();
+        assert_eq!((shas, slug), (ids(&["c2"]), Lookup::Unknown));
+        assert_eq!(again, generation + 1);
+        assert_eq!(a.finish(again, Answer::Answered(None)), (true, false));
+        assert!(a.looked);
+    }
+
+    #[test]
+    fn an_answer_from_before_a_refresh_is_dropped() {
+        let mut a = Asking::default();
+        a.want(ids(&["c0"]), true);
+        let (_, _, old) = a.take();
+        // A refresh while the batch is in flight queues the rows again,
+        // but waits for the batch.
+        assert!(!a.refresh());
+        assert_eq!(a.finish(old, Answer::Failed(Lookup::Known(None))), (false, true), "dropped; the refresh's batch goes next");
+        assert!(!a.quiet, "an old failure does not quiet the new generation");
+    }
+
+    #[test]
+    fn checks_are_capped_to_the_listed_ids() {
+        let mut a = Asking::default();
+        a.want(ids(&["c0", "c1", "c2"]), true);
+        let keep: HashSet<String> = ids(&["c1"]).into_iter().collect();
+        let mut checks: HashMap<String, Option<CommitChecks>> = ids(&["c0", "c1", "c2"]).into_iter().map(|id| (id, None)).collect();
+        evict(&mut checks, &keep);
+        a.keep(&keep);
+        assert_eq!(checks.keys().collect::<Vec<_>>(), ["c1"]);
+        assert_eq!(a.asked, keep);
+        // One evicted is asked again when it comes back.
+        let (_, _, g) = a.take();
+        a.finish(g, Answer::Answered(None));
+        assert!(a.want(ids(&["c0", "c1"]), true));
+        assert_eq!(a.waiting, ids(&["c0"]));
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs every `everystate` line in specs/README.md from specs/ and checks its exit
-# status against the one its comment expects: "exit 12" / "exits 12" / "must exit 13"
-# in the comment names it; a line whose comment names no exit status must pass (0).
+# status against the one its comment expects: "must exit 13" in the comment names
+# it; a line whose comment says no "must exit N" must pass (0), whatever other
+# exit it mentions in passing ("the code before exits 12, now ...").
 #
 #   scripts/specs.sh            # every line
 #   scripts/specs.sh Watcher    # only the lines that mention "Watcher"
@@ -39,7 +40,7 @@ while IFS= read -r line; do
         comment="${line#*#}"
     fi
     expected=0
-    if [[ "$comment" =~ exits?\ ([0-9]+) ]]; then
+    if [[ "$comment" =~ must\ exit\ ([0-9]+) ]]; then
         expected="${BASH_REMATCH[1]}"
     fi
     # Split on whitespace only: the README lines hold no quoting or shell syntax.

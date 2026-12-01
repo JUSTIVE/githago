@@ -881,11 +881,12 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
         }
         _ => None,
     };
-    // The words changed within a pair of lines (D1), but not when a
-    // changed line is longer than `INLINE_MAX_CHARS` (a minified file),
-    // read with the patch off the engine thread. nsh pairs and diffs the
-    // lines of the rows in view only, as they scroll in.
-    let inline = move || if store.patch_extra.with(|e| e.facts.highlights_words()) { DiffInline::WordAlt } else { DiffInline::None };
+    // The words changed within a pair of lines (D1). nsh pairs and diffs
+    // the lines of the rows in view only, as they scroll in, and skips a
+    // pair with a line too long to be worth it (over 10,000 bytes: a
+    // minified file), that pair only: the rest of the patch keeps its
+    // highlight.
+    let inline = || DiffInline::WordAlt;
     // In from the trailing edge; and again when a diff is asked for while
     // the exit plays, so the pane never rests faded out.
     let first = stored(true);
@@ -973,8 +974,8 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
 /// An image's old and new versions side by side, each with its size and
 /// dimensions (D4): before on the leading side, after on the trailing one.
 fn image_versions(store: Store) -> View {
-    // Each side once per patch: (its `data:` URI, its caption), `None`
-    // when the file has no such side.
+    // Each side: (its `data:` URI, built once when the image was read, its
+    // caption), `None` when the file has no such side.
     type Shown = Option<(Option<SharedString>, SharedString)>;
     let sides = computed(move || -> (Shown, Shown) {
         let of = |s: Option<&crate::image_diff::Side>| s.map(|s| (s.data_uri().map(SharedString::from), SharedString::from(s.caption())));

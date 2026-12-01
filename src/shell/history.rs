@@ -19,7 +19,7 @@ use crate::ui::controls::{
     matched_text, ref_chip, ref_stack, search_field, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
-use crate::ui::theme::row_fit::{AUTHOR_W, DATE_W, GAP, ID_W, MARK_GAP};
+use crate::ui::theme::row_fit::{AUTHOR_W, DATE_W, GAP, MARK_GAP};
 use crate::ui::theme::{self as t, RowFit, graph as g, motion, row_fit, size, typography::Type};
 
 const AVATAR: f32 = 20.0;
@@ -628,14 +628,18 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         .child(
             text_part(view(), enter)
                 .style_when(move || !fit.get().id, Styled::hidden)
-                .w(px(ID_W))
+                .w(move || px(fit.get().id_w()))
                 .ml(px(GAP))
                 .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .justify_end()
                 .gap(px(MARK_GAP))
-                .child(controls::status_mark_bound(move || checks.get().map(super::github::status_of)))
+                // The mark's slot, once the repository is on GitHub (B3).
+                .child(
+                    controls::status_mark_bound(move || checks.get().map(super::github::status_of))
+                        .style_when(move || fit.get().mark == 0.0, Styled::hidden),
+                )
                 .child(short_view(store, info)),
         )
 }
@@ -735,7 +739,7 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
                     .style_when(move || !fit.get().date, Styled::hidden)
                     .child(skeleton_bar(px(64.0))),
             )
-            .child(view().w(px(ID_W)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().id, Styled::hidden))
+            .child(view().w(move || px(fit.get().id_w())).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().id, Styled::hidden))
     })))
 }
 
@@ -973,8 +977,10 @@ pub fn history() -> impl IntoElement {
     // never slides a row.
     let width = signal(None::<f32>);
     let refs = computed(move || listed_refs_width(store));
-    let fit = computed(move || t::row_fit(width.get(), refs.get(), g::width(store.lanes.get())));
-    let skeleton_fit = computed(move || t::row_fit(width.get(), row_fit::REFS_MIN, g::width(1)));
+    // The id column holds the checks' mark once the repository is on GitHub.
+    let mark = move || store.hubbing().on_github.get();
+    let fit = computed(move || t::row_fit(width.get(), refs.get(), g::width(store.lanes.get()), mark()));
+    let skeleton_fit = computed(move || t::row_fit(width.get(), row_fit::REFS_MIN, g::width(1), mark()));
     let shows = computed(move || match (store.loaded.get(), store.load_error.with(Option::is_some)) {
         (false, false) => Shows::Loading,
         (false, true) => Shows::Failed,

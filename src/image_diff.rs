@@ -138,8 +138,9 @@ pub enum Version {
 /// One side of an image's diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Side {
-    /// Its bytes; empty when it is too big to read ([`MAX_BYTES`]).
-    pub bytes: std::sync::Arc<Vec<u8>>,
+    /// The `data:` URI an image element shows it by, built once as it is
+    /// read; `None` when it is too big to read ([`MAX_BYTES`]).
+    uri: Option<std::sync::Arc<str>>,
     pub mime: &'static str,
     /// Its size on disk, in bytes.
     pub size: u64,
@@ -147,6 +148,13 @@ pub struct Side {
 }
 
 impl Side {
+    /// The side of `bytes` (empty: too big to read) of type `mime`, `size`
+    /// bytes on disk.
+    pub fn new(bytes: &[u8], mime: &'static str, size: u64) -> Self {
+        let uri = (!bytes.is_empty()).then(|| format!("data:{mime};base64,{}", base64(bytes)).into());
+        Self { uri, mime, size, dimensions: dimensions(bytes) }
+    }
+
     /// `1.2 KB · 640 × 480`.
     pub fn caption(&self) -> String {
         let size = crate::diff_options::byte_size(self.size);
@@ -157,9 +165,9 @@ impl Side {
     }
 
     /// The `data:` URI an image element shows it by; `None` for one too big
-    /// to read.
-    pub fn data_uri(&self) -> Option<String> {
-        (!self.bytes.is_empty()).then(|| format!("data:{};base64,{}", self.mime, base64(&self.bytes)))
+    /// to read. Shared, not built again.
+    pub fn data_uri(&self) -> Option<std::sync::Arc<str>> {
+        self.uri.clone()
     }
 }
 
@@ -186,8 +194,7 @@ pub fn read(root: &Path, version: &Version, mime_by_name: Option<&'static str>) 
         }
     };
     let mime = sniff(&bytes).or(mime_by_name)?;
-    let dimensions = dimensions(&bytes);
-    Some(Side { bytes: std::sync::Arc::new(bytes), mime, size, dimensions })
+    Some(Side::new(&bytes, mime, size))
 }
 
 /// Standard base64, padded.
@@ -269,10 +276,12 @@ pub(crate) mod tests {
 
     #[test]
     fn sides_say_their_size_and_dimensions() {
-        let side = Side { bytes: std::sync::Arc::new(png(640, 480)), mime: "image/png", size: 1536, dimensions: Some((640, 480)) };
+        let side = Side::new(&png(640, 480), "image/png", 1536);
         assert_eq!(side.caption(), "1.5 KB · 640 × 480");
         assert!(side.data_uri().unwrap().starts_with("data:image/png;base64,iVBORw0KGgo"));
-        let big = Side { bytes: std::sync::Arc::new(Vec::new()), mime: "image/png", size: MAX_BYTES, dimensions: None };
+        // Built once: every read shares it.
+        assert!(std::sync::Arc::ptr_eq(&side.data_uri().unwrap(), &side.clone().data_uri().unwrap()));
+        let big = Side::new(&[], "image/png", MAX_BYTES);
         assert_eq!(big.caption(), "32.0 MB");
         assert_eq!(big.data_uri(), None);
     }
