@@ -1,96 +1,213 @@
 //! The repository tabs: a vertical strip down the window's left edge, one
 //! tab per open repository (its mark, name and branch), and a button to
 //! open another. The window's controls sit at its top. One fill marks the
-//! shown tab and slides to the next one shown.
+//! shown tab and slides to the next one shown. The strip folds to the
+//! tabs' marks (docs/design/rail.md), and Open repository first offers the
+//! repositories opened recently.
 
-use nsh_base::{button, theme};
+use std::rc::Rc;
+use std::time::Duration;
+
+use nsh_base::{CommandItem, button, theme};
 use nsh_core::{element::desktop::title_bar, prelude::*};
 
 use crate::prefs::{Prefs, prefs};
 use crate::store::Store;
-use crate::ui::controls::{focus_ring, icon_button, monogram, rail_item};
+use crate::ui::controls::{
+    PaletteGlyph, PaletteRow, PaletteRows, RailFold, focus_ring, fold_toggle, glide, hint_if, icon_button, monogram, rail_item,
+    recents_card, tilde,
+};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
-use crate::workspace::{Repo, Workspace, workspace};
+use crate::workspace::{Recent, Repo, Workspace, workspace};
 
 /// A tab's height, and the gap between tabs.
 const TAB_H: f32 = 44.0;
 const TAB_GAP: f32 = 2.0;
 
-fn tab(ws: Workspace, prefs: Prefs, id: u64, store: Store) -> impl IntoElement {
+/// The rail's fold, following Settings' `rail_collapsed`: folding, the
+/// words fade out (`FAST`), then the rail narrows (a `BASE` glide of the
+/// window's layout, the toolbar and panes reflowing with it); unfolding,
+/// it widens, then the words fade in. At once under reduced motion.
+pub fn fold(prefs: Prefs) -> RailFold {
+    let want = computed(move || prefs.get(|s| s.rail_collapsed));
+    let start = untracked(|| want.get());
+    let fold = RailFold { narrow: signal(start), labels: signal(!start) };
+    // Each change of mind; a step still waiting for an older one lets go.
+    let step = stored(0_u64);
+    effect(move || {
+        let collapsed = want.get();
+        untracked(|| {
+            let n = step.with(|s| {
+                *s += 1;
+                *s
+            });
+            if fold.narrow.get() == collapsed && fold.labels.get() != collapsed {
+                return;
+            }
+            let current = move || step.with(|s| *s) == n;
+            if reduce_motion() {
+                batch(|| {
+                    fold.narrow.set(collapsed);
+                    fold.labels.set(!collapsed);
+                });
+            } else if collapsed {
+                fold.labels.set(false);
+                set_timeout(Duration::from_millis(motion::FAST as u64), move || {
+                    if current() {
+                        glide(motion::BASE);
+                        fold.narrow.set(true);
+                    }
+                });
+            } else {
+                if fold.narrow.get() {
+                    glide(motion::BASE);
+                    fold.narrow.set(false);
+                }
+                set_timeout(Duration::from_millis(motion::BASE as u64), move || {
+                    if current() {
+                        fold.labels.set(true);
+                    }
+                });
+            }
+        });
+    });
+    fold
+}
+
+/// The rail's width now: the tabs' marks alone while folded.
+pub fn width(fold: RailFold) -> f32 {
+    if fold.narrow.get() { t::RAIL_COLLAPSED_W } else { t::RAIL_W }
+}
+
+/// Where the toolbar's content may start, from the rail's trailing edge:
+/// past the window's controls, which sit over the rail's top and, while
+/// it is folded, over the toolbar's leading end (tracked).
+pub fn toolbar_lead(fold: Option<RailFold>, pad: f32) -> f32 {
+    let controls = title_bar().left.0.max(t::TRAFFIC_LIGHTS_W);
+    let rail = fold.map_or(t::RAIL_W, width);
+    (controls - rail).max(pad)
+}
+
+fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> impl IntoElement {
     let name = store.dir.with(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     // While Settings is shown no tab is selected.
     let active = move || ws.active.get() == Some(id) && !prefs.shown.get();
     let changed = move || store.change_count() > 0;
+    let branch = move || if store.loaded.get() { store.head_name().to_string() } else { String::new() };
     let label = name.clone();
-    button()
-        .on_press(move || {
-            // A press on a tab leaves Settings for it, the active one too.
-            prefs.leave();
-            ws.show(id);
-        })
-        .role(AccessibilityRole::Tab)
-        .accessibility_label(move || Some(SharedString::from(if changed() { format!("{label}, has changes") } else { label.clone() })))
-        .selected(active)
-        .group()
-        .relative()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .h(px(TAB_H))
-        .mx_2()
-        .px_2()
-        .rounded(radius::md())
-        .transition_colors()
-        .duration(motion::INSTANT)
-        .hover(|s| s.bg(move || theme().secondary))
-        .focus_visible(focus_ring)
-        .child(monogram(&name, size::SM))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(2.0))
-                .child(
-                    Type::Body
-                        .apply(text(name.clone()))
-                        .truncate()
-                        .style_with(move |s| if active() { s.font_weight(FontWeight::MEDIUM) } else { s }),
-                )
-                .child(
+    // Folded, the name and branch are not shown: the label and the hint
+    // say them.
+    let spoken = move || {
+        let mut l = label.clone();
+        let b = branch();
+        if fold.narrow.get() && !b.is_empty() {
+            l.push_str(", on ");
+            l.push_str(&b);
+        }
+        if changed() {
+            l.push_str(", has changes");
+        }
+        SharedString::from(l)
+    };
+    let hinted = {
+        let name = name.clone();
+        move || {
+            let b = branch();
+            SharedString::from(if b.is_empty() { name.clone() } else { format!("{name} · {b}") })
+        }
+    };
+    let fade = if reduce_motion() { 0.0 } else { motion::FAST };
+    view().tooltip(hint_if(hinted, move || fold.narrow.get())).child(
+        button()
+            .on_press(move || {
+                // A press on a tab leaves Settings for it, the active one too.
+                prefs.leave();
+                ws.show(id);
+            })
+            .role(AccessibilityRole::Tab)
+            .accessibility_label(move || Some(spoken()))
+            .selected(active)
+            .group()
+            .relative()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .h(px(TAB_H))
+            .mx_2()
+            .px_2()
+            .rounded(radius::md())
+            .transition_colors()
+            .duration(motion::INSTANT)
+            .hover(|s| s.bg(move || theme().secondary))
+            .focus_visible(focus_ring)
+            .child(
+                view().relative().flex_shrink_0().child(monogram(&name, size::SM)).child(
+                    // Folded, the work in progress is a dot on the mark.
                     view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .text_color(move || theme().muted_foreground)
-                        // A tab not shown yet has not been read: no branch
-                        // until it is.
-                        .opacity(move || if store.loaded.get() { 1.0_f32 } else { 0.0 })
-                        .child(icon(Icon::Branch, 12.0))
-                        .child(Type::Meta.apply(text(move || store.head_name())).truncate().min_w(px(0.0)))
-                        .child(
-                            // The work in progress, as a dot.
-                            view()
-                                .size(px(6.0))
-                                .ml(px(2.0))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .bg(t::modified)
-                                .accessibility_elements_hidden(true)
-                                .style_when(move || !changed(), Styled::hidden),
-                        ),
+                        .absolute()
+                        .top(px(-3.0))
+                        .right(px(-3.0))
+                        .size(px(10.0))
+                        .rounded_full()
+                        .bg(t::modified)
+                        .border_2()
+                        .border_color(t::rail)
+                        .accessibility_elements_hidden(true)
+                        .transition_opacity()
+                        .duration(fade)
+                        .opacity(move || if changed() && !fold.labels.get() { 1.0_f32 } else { 0.0 }),
                 ),
-        )
-        .child(
-            // Close, shown on the tab under the pointer or the keyboard.
-            icon_button(Icon::Close, "Close repository", move || ws.close(id))
-                .opacity(0.0)
-                .transition_opacity()
-                .duration(motion::INSTANT)
-                .group_hover(|s| s.opacity(1.0))
-                .group_focus_visible(|s| s.opacity(1.0))
-                .focus_visible(|s| s.opacity(1.0)),
-        )
+            )
+            .child(
+                fold.words(
+                    view()
+                        .gap(px(2.0))
+                        .child(
+                            Type::Body
+                                .apply(text(name.clone()))
+                                .truncate()
+                                .style_with(move |s| if active() { s.font_weight(FontWeight::MEDIUM) } else { s }),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .text_color(move || theme().muted_foreground)
+                                // A tab not shown yet has not been read: no branch
+                                // until it is.
+                                .opacity(move || if store.loaded.get() { 1.0_f32 } else { 0.0 })
+                                .child(icon(Icon::Branch, 12.0))
+                                .child(Type::Meta.apply(text(move || store.head_name())).truncate().min_w(px(0.0)))
+                                .child(
+                                    // The work in progress, as a dot.
+                                    view()
+                                        .size(px(6.0))
+                                        .ml(px(2.0))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(t::modified)
+                                        .accessibility_elements_hidden(true)
+                                        .style_when(move || !changed(), Styled::hidden),
+                                ),
+                        ),
+                )
+                .flex_1(),
+            )
+            .child(
+                // Close, shown on the tab under the pointer or the keyboard;
+                // folded, ⌘W closes it.
+                icon_button(Icon::Close, "Close repository", move || ws.close(id))
+                    .opacity(0.0)
+                    .transition_opacity()
+                    .duration(motion::INSTANT)
+                    .group_hover(|s| s.opacity(1.0))
+                    .group_focus_visible(|s| s.opacity(1.0))
+                    .focus_visible(|s| s.opacity(1.0))
+                    .style_when(move || fold.narrow.get(), Styled::hidden),
+            ),
+    )
 }
 
 /// The shown tab's fill: one view behind the tabs, sliding to the tab
@@ -127,13 +244,137 @@ fn selection(ws: Workspace, prefs: Prefs) -> impl IntoElement {
         .style_when(move || at.get().is_none(), Styled::hidden)
 }
 
+/// What choosing a row of the Open repository step does.
+#[derive(Clone)]
+enum Pick {
+    Recent(Recent),
+    Folder,
+}
+
+/// What a query shows: the rows, their side table, what each does and
+/// whether nothing matched.
+type Rows = (Vec<CommandItem>, PaletteRows, Vec<(SharedString, Pick)>, bool);
+
+/// The step's rows for `query`: the recent repositories it matches, in
+/// the order they were opened (newest first), then Choose folder….
+fn recent_rows(query: &str, recents: &[Recent]) -> Rows {
+    let q = query.trim();
+    let mut items = Vec::new();
+    let mut table = std::collections::HashMap::new();
+    let mut picks = Vec::new();
+    for r in recents {
+        let name = r.dir.file_name().map_or_else(|| r.dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let path = tilde(&r.dir);
+        let ranges = if q.is_empty() {
+            Vec::new()
+        } else if let Some((_, ranges)) = crate::palette::score(q, &name) {
+            ranges
+        } else if crate::palette::score(q, &path).is_some() {
+            Vec::new()
+        } else {
+            continue;
+        };
+        let id: SharedString = format!("recent:{}", r.dir.display()).into();
+        items.push(CommandItem::new(id.clone(), name.clone()).group("RECENT"));
+        table.insert(
+            id.clone(),
+            PaletteRow {
+                glyph: PaletteGlyph::Monogram(name),
+                ranges,
+                detail: path.into(),
+                trailing: if r.tab.is_some() { "Open".into() } else { SharedString::default() },
+                verb: if r.tab.is_some() { "Show".into() } else { "Open".into() },
+                ..PaletteRow::default()
+            },
+        );
+        picks.push((id, Pick::Recent(r.clone())));
+    }
+    let none = items.is_empty() && !q.is_empty();
+    let id: SharedString = "choose:".into();
+    items.push(CommandItem::new(id.clone(), "Choose folder…"));
+    table.insert(id.clone(), PaletteRow { glyph: PaletteGlyph::Icon(Icon::Folder), verb: "Choose".into(), ..PaletteRow::default() });
+    picks.push((id, Pick::Folder));
+    (items, PaletteRows(Rc::new(table)), picks, none)
+}
+
+/// A query's rows, compared by identity.
+#[derive(Clone)]
+struct Answered(Rc<Rows>);
+
+impl PartialEq for Answered {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The Open repository step: the recent repositories in a card beside
+/// the rail's Open repository row (`at`), its bottom with the row's,
+/// growing from it as it opens. A press outside or Escape closes it; the
+/// keyboard goes back to the row.
+fn recents_step(ws: Workspace, prefs: Prefs, at: ElementRef) -> impl IntoElement {
+    let recents = ws.recents.get_untracked().unwrap_or_default();
+    let query = signal(String::new());
+    let answer = computed(move || Answered(Rc::new(recent_rows(&query.get(), &recents))));
+    let items = computed(move || answer.with(|a| a.0.0.clone()));
+    let rows = signal(PaletteRows::default());
+    effect(move || {
+        let table = answer.with(|a| a.0.1.clone());
+        rows.set(table);
+    });
+    let close = move || {
+        ws.close_recents();
+        at.focus();
+    };
+    let choose = move |id: SharedString| {
+        let pick = answer.with_untracked(|a| a.0.2.iter().find(|(i, _)| *i == id).map(|(_, p)| p.clone()));
+        let Some(pick) = pick else { return };
+        ws.close_recents();
+        match pick {
+            Pick::Recent(r) => {
+                prefs.leave();
+                match r.tab.filter(|id| ws.get(*id).is_some()) {
+                    Some(id) => ws.show(id),
+                    None => ws.open_recent(r.dir),
+                }
+            }
+            Pick::Folder => {
+                at.focus();
+                ws.pick();
+            }
+        }
+    };
+    let none = computed(move || answer.with(|a| a.0.3));
+    let empty = move || none.get().then(|| SharedString::from(format!("No recent repository matches “{}”", query.get().trim())));
+    // It grows from the row, at once under reduced motion.
+    let arrive = if reduce_motion() {
+        motion()
+    } else {
+        motion().entering(motion::enter(
+            motion::FAST,
+            Easing::EaseOut,
+            &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER), (MotionChannel::TranslateX, -motion::SLIDE)],
+        ))
+    };
+    overlay()
+        .anchor(&at)
+        .placement(Placement::Right)
+        .align(Align::End)
+        .offset(px(8.0))
+        .margin(px(8.0))
+        .on_press_outside(move |_: &Point<Points>| ws.close_recents())
+        .on_cancel(close)
+        .child(view().bind_motion(&arrive).child(recents_card(query, items, rows, empty, choose, close)))
+}
+
 pub fn rail() -> impl IntoElement {
     let ws = workspace();
     let prefs = prefs();
+    let fold = use_context::<RailFold>().unwrap_or_else(|| self::fold(prefs));
     // ⌘1 … ⌘9, ⌘O and ⌘W are the menu bar's (shell::menu_bar).
     // Settings closed by Escape, ⌘W or its Close: the keyboard comes back
     // to its row (nsh cannot say what had it before).
     let back = element_ref();
+    let open_at = element_ref();
     let seen = stored(untracked(|| prefs.closes.get()));
     effect(move || {
         let n = prefs.closes.get();
@@ -141,26 +382,75 @@ pub fn rail() -> impl IntoElement {
             back.focus();
         }
     });
+    let stepping = move || ws.recents.with(Option::is_some);
+    let collapsed = move || prefs.get(|s| s.rail_collapsed);
     view()
-        .w(px(t::RAIL_W))
+        .w(move || px(width(fold)))
         .flex_shrink_0()
+        .overflow_hidden()
         .bg(t::rail)
         .pt(move || title_bar().top.max(px(t::TOOLBAR_H)))
         .window_drag(true)
-        .child(Type::Eyebrow.apply(text("REPOSITORIES")).px_4().pb_2())
+        .child(
+            Type::Eyebrow
+                .apply(text("REPOSITORIES"))
+                .number_of_lines(1)
+                .px_4()
+                .pb_2()
+                .opacity(move || if fold.labels.get() { 1.0_f32 } else { 0.0 })
+                .transition_opacity()
+                .duration(if reduce_motion() { 0.0 } else { motion::FAST })
+                .accessibility_elements_hidden(move || fold.narrow.get()),
+        )
         .child(scroll().flex_1().child(view().relative().gap(px(TAB_GAP)).child(selection(ws, prefs)).child(each(
             ws.repos,
             |r: &Repo| r.id,
             move |r, _| {
                 let repo = r.get_untracked();
-                tab(ws, prefs, repo.id, repo.store)
+                tab(ws, prefs, fold, repo.id, repo.store)
             },
         ))))
-        .child(rail_item(Icon::Plus, "Open repository", || false, move || ws.pick()))
+        .child(rail_item(Icon::Plus, "Open repository", "Open repository (⌘O)", stepping, fold, open_at, move || ws.ask_open()))
         .child(
-            rail_item(Icon::Settings, "Settings", move || prefs.shown.get(), move || prefs.open())
-                .element_ref(&back)
-                .mt(px(TAB_GAP))
-                .mb_3(),
+            rail_item(Icon::Settings, "Settings", "Settings (⌘,)", move || prefs.shown.get(), fold, back, move || prefs.open())
+                .mt(px(TAB_GAP)),
         )
+        .child(
+            view()
+                .flex_row()
+                .px(px(16.0))
+                .mt_1()
+                .mb_3()
+                .child(fold_toggle(collapsed, move || prefs.update(|s| s.rail_collapsed = !s.rail_collapsed))),
+        )
+        .child(when(stepping, move || recents_step(ws, prefs, open_at)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recent(dir: &str, tab: Option<u64>) -> Recent {
+        Recent { dir: dir.into(), tab }
+    }
+
+    #[test]
+    fn the_step_filters_by_name_or_path_and_ends_with_choose_folder() {
+        let list = [recent("/w/alpha", Some(3)), recent("/w/beta", None), recent("/other/gamma", None)];
+        let (items, rows, picks, none) = recent_rows("", &list);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
+        assert_eq!(labels, ["alpha", "beta", "gamma", "Choose folder…"]);
+        assert!(!none);
+        assert_eq!(rows.0[&items[0].id].trailing.as_ref(), "Open", "already open: marked");
+        assert_eq!(rows.0[&items[1].id].trailing.as_ref(), "");
+        assert!(matches!(picks.last(), Some((_, Pick::Folder))));
+        let (items, rows, _, _) = recent_rows("bet", &list);
+        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["beta", "Choose folder…"]);
+        assert!(!rows.0[&items[0].id].ranges.is_empty(), "the name's match is lit");
+        let (items, _, _, _) = recent_rows("other", &list);
+        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["gamma", "Choose folder…"], "by its path");
+        let (items, _, _, none) = recent_rows("zzqx", &list);
+        assert!(none);
+        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["Choose folder…"]);
+    }
 }

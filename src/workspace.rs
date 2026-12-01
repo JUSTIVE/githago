@@ -1,6 +1,7 @@
-//! The open repositories: one [`Store`] each, the one shown, and the list
-//! remembered between launches. The window shows the active repository;
-//! the tabs down its left edge switch between them.
+//! The open repositories: one [`Store`] each, the one shown, the list
+//! remembered between launches and the repositories opened recently. The
+//! window shows the active repository; the tabs down its left edge switch
+//! between them.
 
 use std::path::{Path, PathBuf};
 
@@ -40,13 +41,50 @@ pub struct Workspace {
     saving: Stored<bool>,
     /// The list changed while a save ran: it saves once more when done.
     dirty: Stored<bool>,
+    /// The repositories opened or shown recently, newest first (canonical
+    /// paths, at most [`RECENT_MAX`]).
+    pub recent: Signal<Vec<PathBuf>>,
+    /// The Open repository step: the recent repositories it lists while
+    /// it is shown.
+    pub recents: Signal<Option<Vec<Recent>>>,
+    /// Folders shown or opened, waiting to be put first in `recent`: one
+    /// task resolves them in order, off the engine thread.
+    noting: Stored<Vec<PathBuf>>,
+    noting_busy: Stored<bool>,
 }
 
-/// What the workspace file holds: the paths, in tab order, and the one shown.
+/// What the workspace file holds: the paths, in tab order, the one shown,
+/// and the repositories opened recently (canonical paths, newest first).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
 pub struct Saved {
     pub repos: Vec<PathBuf>,
     pub active: Option<usize>,
+    /// A file from before the list was kept has none.
+    #[serde(default)]
+    pub recent: Vec<PathBuf>,
+}
+
+/// How many recently opened repositories are kept.
+pub const RECENT_MAX: usize = 12;
+
+/// `recent` with `dir` (a canonical path) first, listed once, at most
+/// [`RECENT_MAX`] long.
+pub fn remember(recent: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
+    std::iter::once(dir.to_path_buf()).chain(recent.iter().filter(|r| r.as_path() != dir).cloned()).take(RECENT_MAX).collect()
+}
+
+/// `dir` with its links resolved, or as it is when it cannot be (gone).
+pub fn canonical(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// A recently opened repository, as the Open repository step lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recent {
+    /// Its canonical path.
+    pub dir: PathBuf,
+    /// The tab it is open in, if it is.
+    pub tab: Option<u64>,
 }
 
 impl Saved {
@@ -129,6 +167,10 @@ impl Workspace {
             owner: stored(Owner::current()),
             saving: stored(false),
             dirty: stored(false),
+            recent: signal(saved.recent),
+            recents: signal(None),
+            noting: stored(Vec::new()),
+            noting_busy: stored(false),
         };
         for dir in saved.repos {
             this.add(dir);
@@ -140,6 +182,7 @@ impl Workspace {
         // until they are shown (specs/LazyTabs.tla, `Launch`).
         if let Some(repo) = active.and_then(|id| this.get(id)) {
             repo.store.shown();
+            this.note_recent(repo.store.dir.with(|d| d.clone()));
         }
         // As the app quits, the list is written once more as it is then:
         // a change whose save had not run yet is kept, and a save task cut
@@ -182,7 +225,136 @@ impl Workspace {
             // A tab's first showing reads it; back to a tab, what changed
             // on disk meanwhile shows (specs/LazyTabs.tla, `Show`).
             repo.store.shown();
+            self.note_recent(repo.store.dir.with(|d| d.clone()));
         }
+        self.save();
+    }
+
+    /// Runs `work` under the app's root, so it outlives what started it
+    /// (the Open repository step, closed as a row of it is chosen).
+    fn task(&self, work: impl std::future::Future<Output = ()> + 'static) {
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(work);
+        });
+    }
+
+    /// Puts `dir` first among the recent repositories, once its links are
+    /// resolved off the engine thread; folders noted meanwhile follow in
+    /// the order they were noted, and the list is saved after each.
+    fn note_recent(&self, dir: PathBuf) {
+        self.noting.with(|q| q.push(dir));
+        if self.noting_busy.replace(true) {
+            return;
+        }
+        let this = *self;
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(async move {
+                loop {
+                    let next = this.noting.with(|q| (!q.is_empty()).then(|| q.remove(0)));
+                    let Some(dir) = next else {
+                        this.noting_busy.replace(false);
+                        break;
+                    };
+                    let resolved = blocking({
+                        let dir = dir.clone();
+                        move || canonical(&dir)
+                    })
+                    .await
+                    .unwrap_or(dir);
+                    if this.recent.with_untracked(|r| r.first() != Some(&resolved)) {
+                        this.recent.update(|r| *r = remember(r, &resolved));
+                        this.save();
+                    }
+                }
+            })
+        });
+    }
+
+    /// Open repository (the rail's row, ⌘O): the step listing the recent
+    /// repositories, their folders looked at off the engine thread (one
+    /// gone is dropped from the list), those open in a tab marked; with
+    /// none to reopen (none, or each open already), the folder picker.
+    /// Asked again while the step is shown, it closes it.
+    pub fn ask_open(&self) {
+        if self.recents.with_untracked(Option::is_some) {
+            self.recents.set(None);
+            return;
+        }
+        let recent = self.recent.get_untracked();
+        if recent.is_empty() {
+            self.pick();
+            return;
+        }
+        let tabs: Vec<(u64, PathBuf)> = self.repos.with_untracked(|r| r.iter().map(|r| (r.id, r.store.dir.with(|d| d.clone()))).collect());
+        let this = *self;
+        self.task(async move {
+            let found = blocking(move || {
+                let open: Vec<(u64, PathBuf)> = tabs.into_iter().map(|(id, d)| (id, canonical(&d))).collect();
+                recent
+                    .into_iter()
+                    .map(|dir| {
+                        let tab = open.iter().find(|(_, d)| *d == dir).map(|(id, _)| *id);
+                        (dir.is_dir(), Recent { dir, tab })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            let gone: Vec<PathBuf> = found.iter().filter(|(here, _)| !here).map(|(_, r)| r.dir.clone()).collect();
+            let listed: Vec<Recent> = found.into_iter().filter_map(|(here, r)| here.then_some(r)).collect();
+            if !gone.is_empty() {
+                this.recent.update(|r| r.retain(|d| !gone.contains(d)));
+                this.save();
+            }
+            if listed.iter().all(|r| r.tab.is_some()) {
+                this.pick();
+            } else {
+                this.recents.set(Some(listed));
+            }
+        });
+    }
+
+    /// Closes the Open repository step.
+    pub fn close_recents(&self) {
+        if self.recents.with_untracked(Option::is_some) {
+            self.recents.set(None);
+        }
+    }
+
+    /// Opens the recent repository `dir`, or shows its tab if it is open;
+    /// a folder gone or no longer a repository is dropped from the list
+    /// and the active repository's error line says so.
+    pub fn open_recent(&self, dir: PathBuf) {
+        let tabs: Vec<(u64, PathBuf)> = self.repos.with_untracked(|r| r.iter().map(|r| (r.id, r.store.dir.with(|d| d.clone()))).collect());
+        let this = *self;
+        self.task(async move {
+            let found = blocking({
+                let dir = dir.clone();
+                move || {
+                    let tab = tabs.into_iter().find(|(_, d)| canonical(d) == dir).map(|(id, _)| id);
+                    (tab, is_repository(&dir))
+                }
+            })
+            .await;
+            match found {
+                Ok((Some(id), _)) if this.get(id).is_some() => this.show(id),
+                Ok((_, true)) => this.open(dir),
+                _ => {
+                    this.recent.update(|r| r.retain(|d| *d != dir));
+                    this.save();
+                    if let Some(repo) = this.current() {
+                        repo.store.error.set(Some(format!("{} is no longer a git repository.", dir.display()).into()));
+                    }
+                }
+            }
+        });
+    }
+
+    /// File ▸ Open Recent ▸ Clear Menu.
+    pub fn clear_recent(&self) {
+        self.recent.set(Vec::new());
         self.save();
     }
 
@@ -205,6 +377,7 @@ impl Workspace {
             // reads now (specs/LazyTabs.tla, `Close`).
             if let Some(repo) = next.and_then(|id| self.get(id)) {
                 repo.store.shown();
+                self.note_recent(repo.store.dir.with(|d| d.clone()));
             }
         }
         self.save();
@@ -231,7 +404,7 @@ impl Workspace {
     /// error line when it is not a repository.
     pub fn pick(&self) {
         let this = *self;
-        spawn(async move {
+        self.task(async move {
             let Ok(Some(paths)) = pick_paths(nsh_core::file_dialog::OpenDialog::folders()).await else { return };
             for dir in paths {
                 let dir = blocking({
@@ -259,7 +432,7 @@ impl Workspace {
             let active = self.active.get_untracked();
             (r.iter().map(|r| r.store.dir.with(|d| d.clone())).collect::<Vec<_>>(), r.iter().position(|r| Some(r.id) == active))
         });
-        Saved { repos, active }
+        Saved { repos, active, recent: self.recent.get_untracked() }
     }
 
     /// Saves the list off the engine thread. One save runs at a time (they
@@ -331,6 +504,25 @@ mod tests {
         saved.write_newest(&file, 10);
         assert_eq!(Saved::read(&file), newer);
         assert_eq!(Saved::read(Path::new("/nonexistent/x.json")), Saved::default());
+        // A file from before the recent list was kept still reads.
+        std::fs::write(&file, r#"{ "repos": ["/a"], "active": 0 }"#).unwrap();
+        assert_eq!(Saved::read(&file), Saved { repos: vec!["/a".into()], active: Some(0), recent: Vec::new() });
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn the_recent_list_puts_the_newest_first_once_and_keeps_twelve() {
+        let mut recent = Vec::new();
+        for n in 0..15 {
+            recent = remember(&recent, Path::new(&format!("/r{n}")));
+        }
+        assert_eq!(recent.len(), RECENT_MAX);
+        assert_eq!(recent[0], PathBuf::from("/r14"));
+        assert_eq!(recent[RECENT_MAX - 1], PathBuf::from("/r3"));
+        let again = remember(&recent, Path::new("/r10"));
+        assert_eq!(again.len(), RECENT_MAX);
+        assert_eq!(again[0], PathBuf::from("/r10"));
+        assert_eq!(again.iter().filter(|r| r.as_path() == Path::new("/r10")).count(), 1);
+        assert_eq!(again[1], PathBuf::from("/r14"));
     }
 }

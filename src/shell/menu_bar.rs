@@ -54,6 +54,8 @@ pub(super) fn state(ws: Workspace, prefs: Prefs) -> MenuState {
                 })
                 .collect()
         }),
+        recent: ws.recent.with(|r| commands::recent_labels(r, std::env::var_os("HOME").map(std::path::PathBuf::from).as_deref())),
+        rail_collapsed: prefs.get(|s| s.rail_collapsed),
         pull: prefs.get(|s| s.pull),
         changes: store.map_or(0, |s| s.change_count()),
         newest_stash: store.and_then(|s| s.newest_stash()).map(|s| s.label()),
@@ -87,7 +89,15 @@ pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
     let store = ws.current().map(|r| r.store);
     match command {
         Command::Settings => prefs.open(),
-        Command::OpenRepository => ws.pick(),
+        Command::OpenRepository => ws.ask_open(),
+        Command::OpenRecent(n) => {
+            if let Some(dir) = ws.recent.with_untracked(|r| r.get(n).cloned()) {
+                prefs.leave();
+                ws.open_recent(dir);
+            }
+        }
+        Command::ClearRecent => ws.clear_recent(),
+        Command::ToggleRail => prefs.update(|s| s.rail_collapsed = !s.rail_collapsed),
         Command::CloseRepository => {
             if let Some(id) = ws.active.get_untracked() {
                 ws.close(id);
@@ -158,10 +168,11 @@ fn role(role: Role) -> MenuRole {
     }
 }
 
-fn item(ws: Workspace, prefs: Prefs, item: Item) -> MenuItem {
-    match item {
+fn item(ws: Workspace, prefs: Prefs, entry: Item) -> MenuItem {
+    match entry {
         Item::Separator => MenuItem::separator(),
         Item::Role(r) => MenuItem::role(role(r)),
+        Item::Submenu { label, items } => MenuItem::submenu(label, items.into_iter().map(|i| item(ws, prefs, i)).collect::<Vec<_>>()),
         Item::Action { label, shortcut, command, enabled, checked, not_editing } => {
             let mut m = MenuItem::new(label).disabled(!enabled).on_select(move || run(ws, prefs, command));
             if let Some(keys) = shortcut {

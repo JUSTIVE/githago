@@ -78,7 +78,11 @@ fn a_reopened_tab_waits_for_the_closed_tabs_git() -> Result<(), String> {
     app.press("label:Pull")?;
     app.press_key("mod+w")?;
     app.wait_for_within("Initial of plain", WAIT)?;
+    // Open repository lists the recent ones first; the folder picker is
+    // its Choose folder….
     app.press("role:button[Open repository]")?;
+    app.wait_for_within("label:Choose folder…", WAIT)?;
+    app.press("label:Choose folder…")?;
     app.wait_for_within("Initial of work", WAIT)?;
 
     // The new tab's fetch is due, but the closed tab's Pull still runs:

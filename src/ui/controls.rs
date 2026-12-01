@@ -64,6 +64,20 @@ pub fn hint_bound(label: impl Fn() -> SharedString + 'static) -> impl IntoToolti
         .child(Type::Meta.apply(text(label)).text_color(move || theme().foreground))
 }
 
+/// [`hint_bound`] that shows only while `shown` (the folded rail's marks,
+/// whose words are hidden).
+pub fn hint_if(label: impl Fn() -> SharedString + 'static, shown: impl Fn() -> bool + 'static) -> impl IntoTooltip {
+    tooltip()
+        .disabled(move || !shown())
+        .px_2()
+        .py_1()
+        .rounded(radius::sm())
+        .bg(move || theme().popover)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(Type::Meta.apply(text(label)).text_color(move || theme().foreground))
+}
+
 /// The size of an icon button: SM (24, 14 pt glyph) in rows and pane
 /// headers, MD (28, 16 pt glyph) in pane toolbars, Dock (32, 16 pt glyph,
 /// round) on the dock's `secondary` pill, where it washes `input`.
@@ -2146,13 +2160,77 @@ pub fn command_line(command: &'static str) -> View {
         .child(view().tooltip(hint_bound(label)).child(copy))
 }
 
+/// The repository rail's fold (docs/design/rail.md), as its rows follow
+/// it: while `narrow` they are laid out to their marks (words not laid
+/// out); `labels` shows the words, fading. Folding, the words fade out
+/// before the rail narrows; unfolding, they fade in after it widens.
+#[derive(Clone, Copy)]
+pub struct RailFold {
+    pub narrow: Signal<bool>,
+    pub labels: Signal<bool>,
+}
+
+impl RailFold {
+    /// `child`, the words of a rail row: fading with `labels`, not laid
+    /// out while `narrow`.
+    pub fn words(self, child: impl IntoElement) -> View {
+        let fade = if reduce_motion() { 0.0 } else { motion::FAST };
+        view()
+            .min_w(px(0.0))
+            .opacity(move || if self.labels.get() { 1.0_f32 } else { 0.0 })
+            .transition_opacity()
+            .duration(fade)
+            .ease_out()
+            .style_when(move || self.narrow.get(), Styled::hidden)
+            .child(child)
+    }
+}
+
+/// The rail's fold control at its foot: an SM icon button whose chevron
+/// points the way the rail would go (left to fold, right to unfold),
+/// turning as it does; "Collapse repositories" or "Expand repositories".
+pub fn fold_toggle(collapsed: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> View {
+    let angle = animated_value(if untracked(collapsed) { 0.0 } else { 180.0 });
+    effect(move || {
+        let to = if collapsed() { 0.0 } else { 180.0 };
+        if reduce_motion() {
+            angle.set(to);
+        } else {
+            angle.timing(to, motion::BASE, Easing::EaseInOut);
+        }
+    });
+    let label = move || SharedString::from(if collapsed() { "Expand repositories" } else { "Collapse repositories" });
+    view().tooltip(hint_bound(move || SharedString::from(format!("{} (⌃⌘S)", label())))).child(
+        icon_frame(SharedString::default(), IconSize::Sm)
+            .accessibility_label(move || Some(label()))
+            .on_press(on_press)
+            .child(icon(Icon::ChevronRight, size::GLYPH_SM).bind_transform(nsh_core::TransformKind::Rotate, &angle)),
+    )
+}
+
 /// A footer row of the rail (Open repository, Settings): a 24 pt
 /// `secondary` well with a glyph, then the label; the `rail_selection`
-/// fill and a medium label while `selected`.
+/// fill and a medium label while `selected`. Folded (`fold`), the well
+/// alone, `hint` its tooltip. `at` names the row's button.
 pub fn rail_item(
     glyph: Icon,
     label: &'static str,
+    hint: &'static str,
     selected: impl Fn() -> bool + Copy + 'static,
+    fold: RailFold,
+    at: ElementRef,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view()
+        .tooltip(hint_if(move || SharedString::from(hint), move || fold.narrow.get()))
+        .child(rail_row(glyph, label, selected, fold, on_press).element_ref(&at))
+}
+
+fn rail_row(
+    glyph: Icon,
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    fold: RailFold,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     base_button()
@@ -2182,7 +2260,9 @@ pub fn rail_item(
                 .bg(move || theme().secondary)
                 .child(icon(glyph, size::GLYPH_SM)),
         )
-        .child(Type::Body.apply(text(label)).style_with(move |s| if selected() { s.font_weight(FontWeight::MEDIUM) } else { s }))
+        .child(fold.words(
+            Type::Body.apply(text(label)).truncate().style_with(move |s| if selected() { s.font_weight(FontWeight::MEDIUM) } else { s }),
+        ))
 }
 
 /// `path` with the home folder written `~`.
@@ -2472,6 +2552,78 @@ pub fn palette(
         .role(AccessibilityRole::Dialog)
         .label("Command palette")
         // A press on the card is not a press on the scrim.
+        .on_press(|| {})
+        .child(command)
+}
+
+/// The Open repository step's card (docs/design/rail.md): the palette's
+/// card, smaller, beside the rail's Open repository row. A filter band
+/// (`RECENTS_FIELD_H`, Body, the search glyph leading), then the rows as
+/// the palette draws them (`rows` says what each shows), under an
+/// Eyebrow for each group; ↑ / ↓ move the highlight, ↩ chooses, Escape
+/// clears the filter, then closes.
+pub fn recents_card(
+    query: Signal<String>,
+    items: Memo<Vec<nsh_base::CommandItem>>,
+    rows: Signal<PaletteRows>,
+    empty: impl Fn() -> Option<SharedString> + Copy + 'static,
+    on_choose: impl Fn(SharedString) + 'static,
+    on_close: impl Fn() + 'static,
+) -> View {
+    let lit = signal(None::<SharedString>);
+    let command = nsh_base::command()
+        .items(move || items.get())
+        .filterable(false)
+        .separator(false)
+        .auto_focus(true)
+        .query(move || Some(SharedString::from(query.get())))
+        .on_query_change(move |q: &SharedString| query.set(q.to_string()))
+        .on_highlight_change(move |id: &Option<SharedString>| lit.set(id.clone()))
+        .on_select(move |id: &SharedString| on_choose(id.clone()))
+        .on_cancel(on_close)
+        .placeholder("Filter repositories")
+        .accessibility_label("Recent repositories")
+        .search_accessibility_label("Filter recent repositories")
+        .search_bar_style(|s| s.flex_row().items_center().h(px(t::RECENTS_FIELD_H)).flex_shrink_0().px(px(16.0)).gap(px(10.0)))
+        .search_prefix(icon(Icon::Search, size::GLYPH_SM).text_color(move || theme().muted_foreground))
+        .search_style(|s| {
+            Type::Body
+                .apply(s)
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(t::RECENTS_FIELD_H))
+                .text_color(move || theme().foreground)
+                .bg(move || theme().popover.opacity(0.0))
+                .border(px(0.0))
+        })
+        .list_style(|s| s.pb(px(6.0)))
+        .item_style(|s| s.mx(px(6.0)).flex_row().group())
+        .render_group(move |g: &nsh_base::CommandGroup| {
+            let heading = g.heading.clone();
+            view()
+                .h(px(size::LIST_ROW))
+                .pt(px(4.0))
+                .px(px(16.0))
+                .justify_center()
+                .child(Type::Eyebrow.apply(text(heading.clone())).label(sentence(&heading)))
+        })
+        // Each row the card's width (its hairline and the rows' 6 pt insets
+        // aside): in the overlay the list is laid out to its content
+        // otherwise, and a long path would not truncate.
+        .render_item(move |e: &nsh_base::CommandEntry| view().w(px(t::RECENTS_W - 14.0)).flex_row().child(palette_row(e, rows, lit)))
+        .empty(no_matches(move || empty().unwrap_or_default()))
+        .flex_shrink(1.0)
+        .min_h(px(0.0));
+    view()
+        .w(px(t::RECENTS_W))
+        .max_h(px(t::RECENTS_MAX_H))
+        .rounded(radius::lg())
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .overflow_hidden()
+        .role(AccessibilityRole::Dialog)
+        .label("Open a recent repository")
         .on_press(|| {})
         .child(command)
 }

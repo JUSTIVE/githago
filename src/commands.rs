@@ -29,6 +29,10 @@ pub enum Role {
 pub enum Command {
     Settings,
     OpenRepository,
+    /// File ▸ Open Recent: the `n`th recent repository (from 0).
+    OpenRecent(usize),
+    /// File ▸ Open Recent ▸ Clear Menu.
+    ClearRecent,
     CloseRepository,
     CloseSettings,
     Undo,
@@ -56,6 +60,9 @@ pub enum Command {
     Palette,
     /// View ▸ Search History (⌘F): the history's search band.
     SearchHistory,
+    /// View ▸ Collapse (or Expand) Repositories (⌃⌘S): the rail folds to
+    /// its tabs' marks, or unfolds.
+    ToggleRail,
     /// View ▸ File History (⇧⌘H) and Blame (⇧⌘B) of the file in view (A16).
     FileHistory,
     Blame,
@@ -76,6 +83,11 @@ pub enum Item {
         checked: Option<bool>,
         /// Its shortcut is left to a focused text field.
         not_editing: bool,
+    },
+    /// A submenu (File ▸ Open Recent).
+    Submenu {
+        label: String,
+        items: Vec<Item>,
     },
 }
 
@@ -104,6 +116,11 @@ pub struct MenuState {
     pub redo: Option<String>,
     /// The tabs' names, and whether each is the one shown.
     pub tabs: Vec<(String, bool)>,
+    /// The recent repositories as File ▸ Open Recent lists them, newest
+    /// first ([`recent_labels`]).
+    pub recent: Vec<String>,
+    /// The rail is folded to its tabs' marks.
+    pub rail_collapsed: bool,
     pub pull: PullStrategy,
     /// The shown repository's changed files (staged and unstaged).
     pub changes: usize,
@@ -147,6 +164,40 @@ fn action(label: impl Into<String>, shortcut: Option<&'static str>, command: Com
 }
 
 const TAB_KEYS: [&str; 9] = ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9"];
+
+/// What File ▸ Open Recent lists for `recent` (canonical paths, newest
+/// first): each folder's name, with its parent folder (`home` written `~`)
+/// after it where two share a name.
+pub fn recent_labels(recent: &[std::path::PathBuf], home: Option<&std::path::Path>) -> Vec<String> {
+    let name = |p: &std::path::Path| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+    recent
+        .iter()
+        .map(|p| {
+            let n = name(p);
+            if recent.iter().filter(|q| name(q) == n).count() < 2 {
+                return n;
+            }
+            let parent = p.parent().unwrap_or(p);
+            let shown = match home.and_then(|h| parent.strip_prefix(h).ok()) {
+                Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+                Some(rest) => format!("~/{}", rest.display()),
+                None => parent.display().to_string(),
+            };
+            format!("{n} — {shown}")
+        })
+        .collect()
+}
+
+/// File ▸ Open Recent: the recent repositories, then Clear Menu.
+fn open_recent(state: &MenuState) -> Item {
+    let mut items: Vec<Item> =
+        state.recent.iter().enumerate().map(|(n, label)| action(label.clone(), None, Command::OpenRecent(n), true)).collect();
+    if !items.is_empty() {
+        items.push(Item::Separator);
+    }
+    items.push(action("Clear Menu", None, Command::ClearRecent, !state.recent.is_empty()));
+    Item::Submenu { label: "Open Recent".to_owned(), items }
+}
 
 pub const GIT_DOCS: &str = "https://git-scm.com/docs";
 pub const GH_MANUAL: &str = "https://cli.github.com/manual";
@@ -209,7 +260,12 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
         },
         Menu {
             title: "File",
-            items: vec![action("Open Repository…", Some("mod+o"), Command::OpenRepository, true), Item::Separator, close],
+            items: vec![
+                action("Open Repository…", Some("mod+o"), Command::OpenRepository, true),
+                open_recent(state),
+                Item::Separator,
+                close,
+            ],
         },
         Menu {
             title: "Edit",
@@ -247,6 +303,13 @@ fn view(state: &MenuState, browsing: bool) -> Vec<Item> {
     };
     vec![
         action("Command Palette…", Some("mod+k"), Command::Palette, !state.dialog),
+        action(
+            if state.rail_collapsed { "Expand Repositories" } else { "Collapse Repositories" },
+            Some("ctrl+cmd+s"),
+            Command::ToggleRail,
+            true,
+        ),
+        Item::Separator,
         action("Search History", Some("mod+f"), Command::SearchHistory, browsing),
         action(history, Some("mod+shift+h"), Command::FileHistory, file),
         action(blame, Some("mod+shift+b"), Command::Blame, file),
@@ -366,6 +429,7 @@ mod tests {
             ("mod+f", Command::SearchHistory),
             ("mod+shift+h", Command::FileHistory),
             ("mod+shift+b", Command::Blame),
+            ("ctrl+cmd+s", Command::ToggleRail),
         ] {
             assert!(keys.contains(&want), "{want:?} in {keys:?}");
         }
@@ -534,6 +598,48 @@ mod tests {
         assert!(find(&menus, "File", "Close Repository").is_none());
         assert!(!enabled(&menus, "Edit", "Undo commit “Fix it”"), "the hidden repository does not undo");
         assert!(!enabled(&menus, "View", "Refresh"));
+    }
+
+    /// File ▸ Open Recent lists the recent repositories by name (with the
+    /// parent folder where two share one), then Clear Menu, which waits
+    /// for something to clear; View's item says which way the rail goes.
+    #[test]
+    fn open_recent_lists_the_recent_repositories() {
+        let home = std::path::Path::new("/Users/me");
+        let recent: Vec<std::path::PathBuf> =
+            ["/Users/me/git/app", "/Users/me/work/app", "/Users/me/githago", "/opt/tools"].into_iter().map(Into::into).collect();
+        let labels = recent_labels(&recent, Some(home));
+        assert_eq!(labels, ["app — ~/git", "app — ~/work", "githago", "tools"]);
+        let menus = menu_bar(&MenuState { recent: labels, ..shown() });
+        let file = &menus.iter().find(|m| m.title == "File").unwrap().items;
+        assert!(matches!(&file[0], Item::Action { command: Command::OpenRepository, .. }));
+        let Item::Submenu { label, items } = &file[1] else { panic!("Open Recent after Open Repository…: {:?}", file[1]) };
+        assert_eq!(label, "Open Recent");
+        let names: Vec<(&str, Command, bool)> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Action { label, command, enabled, .. } => Some((label.as_str(), *command, *enabled)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("app — ~/git", Command::OpenRecent(0), true),
+                ("app — ~/work", Command::OpenRecent(1), true),
+                ("githago", Command::OpenRecent(2), true),
+                ("tools", Command::OpenRecent(3), true),
+                ("Clear Menu", Command::ClearRecent, true),
+            ]
+        );
+        let empty = menu_bar(&shown());
+        let file = &empty.iter().find(|m| m.title == "File").unwrap().items;
+        let Item::Submenu { items, .. } = &file[1] else { panic!("no Open Recent") };
+        assert_eq!(items.len(), 1);
+        assert!(matches!(&items[0], Item::Action { command: Command::ClearRecent, enabled: false, .. }));
+        assert!(enabled(&empty, "View", "Collapse Repositories"));
+        let folded = menu_bar(&MenuState { rail_collapsed: true, ..MenuState::default() });
+        assert!(enabled(&folded, "View", "Expand Repositories"), "with no repository open too");
     }
 
     #[test]
