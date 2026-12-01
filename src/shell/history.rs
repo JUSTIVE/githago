@@ -1,4 +1,4 @@
-//! The middle pane: the history, one row per commit (its graph, refs,
+//! The middle pane: the history, one row per commit (its refs, graph,
 //! summary, author, date and id), with the work in progress on top while
 //! the tree has changes. Each row's graph is one canvas.
 
@@ -28,8 +28,8 @@ const ID_W: f32 = 64.0 + size::GLYPH_SM + MARK_GAP;
 const MARK_GAP: f32 = 6.0;
 /// Between the message, author, date and id columns.
 const GAP: f32 = 12.0;
-/// Between the chips and the summary (`gap_2`).
-const CHIP_GAP: f32 = 8.0;
+/// Before the chips in the refs column; they run up to the graph.
+const REFS_INSET: f32 = 4.0;
 /// Chips shown before `+N`.
 const MAX_CHIPS: usize = 2;
 
@@ -132,15 +132,10 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: bool) -> Painter {
     let ink = move |i: usize| color(t::lane(i));
     let mut p = Painter::new().line_cap(LineCap::Round).line_join(LineJoin::Round);
     if !info.chips.is_empty() {
-        // Under everything: the lanes to its right cross it. It ends where
-        // the chips begin, just past the row's last lane.
-        p = p
-            .begin_path()
-            .move_to(x + geo.edge, m)
-            .line_to(g::chips_at(lanes, &info.row, info.head), m)
-            .stroke_color(ink(lane))
-            .line_width(g::REF_LINE)
-            .stroke();
+        // Under everything, so the lanes it passes cross it: from the
+        // canvas's leading edge, where the refs column's chips end, to the
+        // node, so the names point at their commit.
+        p = p.begin_path().move_to(0.0, m).line_to(x - geo.edge, m).stroke_color(ink(lane)).line_width(g::REF_LINE).stroke();
     }
     p = p.line_width(g::LINE);
     for s in graph::strokes(&info.row, geo) {
@@ -248,6 +243,7 @@ fn wip_row(store: Store) -> impl IntoElement {
         .active(|s| s.bg(move || theme().secondary))
         .relative()
         .child(controls::selection_fill(selected, || false))
+        .child(refs_column())
         .child(
             canvas(move || paint_wip(store.lanes.get(), head.get()))
                 .w(move || px(g::width(store.lanes.get())))
@@ -276,9 +272,16 @@ fn wip_row(store: Store) -> impl IntoElement {
         )
 }
 
-/// The chips of a row: two at most, then `+N`, at most half the column;
-/// what does not fit is clipped at the column's edge, never run into the
-/// summary.
+/// The refs column at a row's leading edge, before the graph: the same
+/// width on every row (the work in progress, skeletons), chips or not, its
+/// content right-aligned toward the graph.
+fn refs_column() -> View {
+    view().w(px(t::REFS_W)).h(px(t::ROW_H)).flex_shrink_0().flex_row().items_center().justify_end().pl(px(REFS_INSET))
+}
+
+/// The chips of a row: two at most (HEAD's branch first), then `+N`. Each
+/// name truncates down to its chip's floor; what still does not fit is
+/// clipped at the trailing end, never run into the graph.
 fn chips_view(chips: &[crate::git::Decoration], lane: usize, selected: impl Fn() -> bool + Copy + 'static) -> View {
     let kind = |k: RefKind| match k {
         RefKind::Local => ChipKind::Local,
@@ -292,7 +295,7 @@ fn chips_view(chips: &[crate::git::Decoration], lane: usize, selected: impl Fn()
         .gap_1()
         .flex_shrink(1.0)
         .min_w(px(0.0))
-        .max_w(percentage(0.5))
+        .max_w(percentage(1.0))
         .overflow_hidden()
         .when(chips.is_empty(), Styled::hidden)
         .children(chips.iter().take(MAX_CHIPS).map(|d| ref_chip(kind(d.kind), &d.name, lane, d.head, d.remote_too, selected)))
@@ -308,15 +311,6 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
     // leaves and the row it lands on, not every binding of every row.
     let is_selected = computed(move || store.selected_row.get() == Some(at.index()));
     let selected = move || is_selected.get();
-    // Where the message column starts: on the graph past the row's last
-    // lane when it has chips, after the graph column otherwise.
-    let start = computed(move || {
-        let lanes = store.lanes.get();
-        info.with(|i| match i {
-            Some(i) if !i.chips.is_empty() => g::chips_at(lanes, &i.row, i.head),
-            _ => g::width(lanes),
-        })
-    });
 
     // The first read's first rows come in as a wave; a commit the user
     // just made drops out of the work in progress. Nothing else moves.
@@ -380,38 +374,23 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>) -> impl In
         .active(|s| s.bg(move || theme().secondary))
         .relative()
         .child(controls::selection_fill(selected, move || list_focused.get()))
-        // The graph lies under the row's leading edge, the column's full
-        // width; the chips sit on it past the row's last lane (where it
-        // draws nothing), and the summary starts after the column, or after
-        // the chips when they reach further.
+        // The refs column, its chips against the graph; the graph, the
+        // column's full width, its line running from the chips to the
+        // node; then the summary.
+        .child(refs_column().child(dynamic(move || chips.with(|(c, lane)| chips_view(c, *lane, selected)).into_element())))
         .child(
             canvas(move || {
                 let lanes = store.lanes.get();
                 let wip = wip_above.get();
                 info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip && i.head)))
             })
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
             .w(move || px(g::width(store.lanes.get())))
             .h(px(t::ROW_H))
+            .flex_shrink_0()
             .overflow_hidden()
             .accessibility_elements_hidden(true),
         )
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .ml(move || px(start.get()))
-                .child(dynamic(move || {
-                    let reach = (g::width(store.lanes.get()) - start.get() - CHIP_GAP).max(0.0);
-                    chips.with(|(c, lane)| chips_view(c, *lane, selected).min_w(px(reach))).into_element()
-                }))
-                .child(summary_view(store, info)),
-        )
+        .child(view().flex_1().min_w(px(0.0)).flex_row().items_center().child(summary_view(store, info)))
         .child(
             avatar_bound(field(|i| i.initials.clone()), move || info.with(|i| i.as_ref().map_or(0, |i| i.hue)), AVATAR, Tone::Tint)
                 .ml(px(GAP + (AUTHOR_W - AVATAR) / 2.0))
@@ -493,6 +472,7 @@ fn skeleton_rows() -> impl IntoElement {
             .flex_row()
             .items_center()
             .pr(px(GAP))
+            .child(refs_column())
             .child(
                 canvas(move || {
                     let (x, m) = (geo.x(0), geo.mid());
@@ -668,7 +648,7 @@ fn older_commits(store: Store) -> impl IntoElement {
         .h(px(t::ROW_H))
         .flex_row()
         .items_center()
-        .pl(move || px(g::width(store.lanes.get())))
+        .pl(move || px(t::REFS_W + g::width(store.lanes.get())))
         .style_when(move || !more.get(), Styled::hidden)
         .child(Type::Meta.apply(text("Loading older commits…")))
 }

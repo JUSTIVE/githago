@@ -133,18 +133,20 @@ spans everything right of the rail; it is also the title bar.
 - **No column header.** The list starts under the toolbar's hairline. The
   WIP row, when shown, is the first row.
 - Row: 32 tall, `ROW_H`. Columns, leading to trailing:
-  1. **Graph**: one canvas, `graph::width(lanes)` wide (section 2.6).
-  2. **Message** (flex, `min_w 0`): ref chips (section 2.7), an 8 pt gap,
-     then the summary in Body, truncated. The chips sit over the graph's
-     empty columns, from where the row's ref line ends (section 2.6); the
-     summary never starts before the graph column's end.
-  3. **Author**: a 20 pt avatar, centred in a 28 pt slot. In the history,
+  1. **Refs**: `REFS_W` (160) wide on every row, chips or not: the ref
+     chips (section 2.7), right-aligned toward the graph, 4 pt inset at
+     the leading edge. It keeps its width in a narrow window; the summary
+     truncates first.
+  2. **Graph**: one canvas, `graph::width(lanes)` wide (section 2.6).
+  3. **Message** (flex, `min_w 0`): the summary in Body, truncated,
+     starting at the graph column's end.
+  4. **Author**: a 20 pt avatar, centred in a 28 pt slot. In the history,
      avatars are neutral: a `lane_tint(hue)` fill with `foreground`
      initials, 12 pt medium. Solid lane colours here would compete with
      the graph. The details pane keeps the solid avatar.
-  4. **Date**: Meta, tabular, 80 wide, end-aligned (`YYYY-MM-DD`, as
+  5. **Date**: Meta, tabular, 80 wide, end-aligned (`YYYY-MM-DD`, as
      today).
-  5. **Id**: Mono, 64 wide, then 12 pt to the pane's edge.
+  6. **Id**: Mono, 64 wide, then 12 pt to the pane's edge.
 - The column gaps are 12 pt (message → author → date → id).
 
 ### 2.6 The graph: one canvas per row
@@ -216,17 +218,15 @@ appearance redraws natively.
   | **HEAD** | Its own kind (disc or ring), plus a ring in `foreground`: stroke 1.5, 2 pt outside the node (`HEAD_RING`, `HEAD_GAP`) |
 
 - **Ref line**: on a row whose commit has refs, a 1 pt line in `lane(L)`
-  runs at `m` from the node's trailing edge to `graph::chips_at(lanes,
-  row, head)`: 8 pt (`INSET`) past the last lane that row draws (or past
-  HEAD's ring, if further). It is drawn under everything else, so lanes to
-  the right cross over it. The chips begin where it ends, on the canvas's
-  empty columns, so line and chip read as one stroke from the node to its
-  names, and the line never runs across columns the row does not use.
+  runs at `m` from the canvas's leading edge (`x = 0`), where the refs
+  column's chips end, to the node's leading edge (HEAD's ring on HEAD's
+  row). It is drawn under everything else, so the lanes it passes cross
+  over it, and chip and line read as one stroke from the names to their
+  commit. Rows without refs draw none.
 - **Column width is stable**: every row, and the WIP row, is
   `graph::width(lanes)` wide, for the whole load. It does not follow the
   lanes on screen and never changes while scrolling; it changes only when
-  a new load changes `lanes`. The summary starts after the column, or 8 pt
-  after the chips when they reach further.
+  a new load changes `lanes`. The summary starts after the column.
 - **Lane colours** follow the column (`lane(i % 8)`): a line keeps its
   colour from top to bottom, and neighbours always differ. The palette
   (`theme.json` `lane-0` to `lane-7`) was retuned for this brief. It runs
@@ -237,7 +237,7 @@ appearance redraws natively.
 - **No folding.** Every lane gets its own column up to `graph::MAX_LANES`
   (64). This replaces the 8 drawn lanes and the 32-lane mask.
 
-### 2.7 Ref chips (in the message column)
+### 2.7 Ref chips (in the refs column)
 
 - A chip is 20 tall (`size::CHIP`), radius `radius::sm()`, `px 6`, with a
   4 pt gap between glyph and text.
@@ -251,9 +251,10 @@ appearance redraws natively.
 - When a remote branch points at the same commit as its local branch
   (`main` and `origin/main`), the two become one chip. It shows the local
   name, with a 12 pt cloud glyph after it in `muted_foreground`.
-- At most **two chips** show, 4 pt apart, then `+N` in Meta. Each chip's
-  name truncates at 160 pt. The chips' total width is at most 50 % of the
-  message column. The full list is in the row's tooltip and accessible
+- At most **two chips** show, 4 pt apart, HEAD's branch first, then `+N`
+  in Meta. Each chip's name truncates at 160 pt, and when the refs column
+  is short, down to `size::CHIP_NAME_MIN` (32; a shorter name stays
+  whole); what still does not fit is clipped at the trailing end. The full list is in the row's tooltip and accessible
   label.
 - The old `ref-chip` and `ref-chip-ink` tokens stay in `theme.json` for
   existing call sites. The history no longer uses them.
@@ -549,7 +550,7 @@ In `src/ui/theme.rs`:
 | Rail | No tabs: just the header and Open repository | Tab branch line shows the last known branch; no spinner (the toolbar's Refresh turns) | n/a | Name and branch truncate | Scrolls; ⌘1–9 | Tabs in order, ring on the tab |
 | Toolbar | n/a | Refresh turns (`busy_icon_button`) | The error bar below it | Title truncates within its 224 pt | n/a | Left to right, rings outside each square |
 | Sidebar | A section with no items shows `No branches` / `No tags` / `No stashes` in Meta on the row spine when opened; its count says 0 | Before the first read: **two skeleton rows** in each open section, after 150 ms | GitHub: the reason in Meta (as today, restyled) | Rows truncate; PR titles truncate per line | Tags (83) and PRs (50) collapsed by default except PRs; rows virtualized when built (E4, implementer's choice) | Filter, then section headers and rows in order |
-| History | **Empty repository**: the history area shows the Title `No commits yet` and the Meta `Stage files and write a summary to make the first commit.`, centred at 33 %. The WIP row still shows above it when there are changes | **First read**: 12 skeleton rows after 150 ms. Each has a 6 pt `skeleton` disc on lane 0 with a 2 pt `skeleton` line through it, a bar at 40–70 % (varying by row) of the message column, and a 64 pt bar in the date column. They breathe. Hidden from a11y; the pane's label is `Loading history`. A later refresh shows nothing new: Refresh turns, and rows update in place | **Never loaded**: Title `Couldn't read this repository`, with git's message in the error bar and a default MD `Try again` that refreshes. **Loaded before**: the last history stays, and the bar says why | Summary truncates; refs give way first (max 2 chips, 160 pt each, 50 % of the column); full text in the tooltip and label | 2 000 rows virtualized; 24+ lanes draw at pitch 8, none folded | ↑/↓ moves the selection (section 6); the selected row shows a ring while the list has focus |
+| History | **Empty repository**: the history area shows the Title `No commits yet` and the Meta `Stage files and write a summary to make the first commit.`, centred at 33 %. The WIP row still shows above it when there are changes | **First read**: 12 skeleton rows after 150 ms. Each has a 6 pt `skeleton` disc on lane 0 with a 2 pt `skeleton` line through it, a bar at 40–70 % (varying by row) of the message column, and a 64 pt bar in the date column. They breathe. Hidden from a11y; the pane's label is `Loading history`. A later refresh shows nothing new: Refresh turns, and rows update in place | **Never loaded**: Title `Couldn't read this repository`, with git's message in the error bar and a default MD `Try again` that refreshes. **Loaded before**: the last history stays, and the bar says why | Summary truncates; refs keep their 160 pt column (max 2 chips, names truncating); full text in the tooltip and label | 2 000 rows virtualized; 24+ lanes draw at pitch 8, none folded | ↑/↓ moves the selection (section 6); the selected row shows a ring while the list has focus |
 | Changes | **Clean tree**: section 2.9 | Before the first read: two skeleton file rows per group, after 150 ms | Stage/commit failures go to the error bar; the composer keeps its text | Directories truncate before names; summary scrolls within its field | Groups scroll above the pinned composer | Group headers, rows, row action, Amend, summary, description, Commit |
 | Details | n/a (always a commit) | **Skeleton** after 150 ms: a Title-height bar at 80 %, two Body bars at 100 % and 60 %, then three file-row bars | The reason in Meta, `destructive`, plus a ghost SM `Try again` | Summary wraps; body wraps and scrolls with the files | Files listed (virtualize past 200, implementer's choice) | Close, Copy, parents, View all changes, files |
 | Diff | `No changes in this file` (Body muted, centred) | `Loading…` in Meta, centred, **after 150 ms** (a fast diff never flashes it) | The reason, centred, Body muted, plus `Try again` | `diff_view` scrolls both ways | `diff_view` | Back, segments, Stage file, then the diff |
@@ -724,8 +725,8 @@ Verified on screenshots in **light and dark**, on **open-webui** (large,
   There are no right-angle elbows anywhere on open-webui's first screen.
 - [ ] **All lanes are drawn.** On open-webui, lines visibly continue past
   the 8th lane (today they fold), and the graph column is about 208 pt wide
-  at pitch 8, the same on every row and while scrolling. A ref line stops
-  8 pt past its row's last lane, where the chips begin. On githago it is 16 pt pitch.
+  at pitch 8, the same on every row and while scrolling. A ref line runs
+  from the graph's leading edge, where the chips end, to its node. On githago it is 16 pt pitch.
 - [ ] Neighbouring lanes always have different hues. In both appearances
   the 8 hues are distinguishable from each other and from `selection` and
   hover fills. Lane 0 is blue.
@@ -738,7 +739,7 @@ Verified on screenshots in **light and dark**, on **open-webui** (large,
   spinner). On githago with HEAD at the top, a dashed connector reaches
   HEAD's node.
 - [ ] **Refs sit on their lane**: each chip's fill is its commit's lane hue,
-  and a 1 pt line in that hue runs from the node to the chip. The
+  and a 1 pt line in that hue runs from the chip to the node. The
   `BRANCH / TAG` column is gone.
 - [ ] Lines stop at nodes' edges: on a selected and a hovered row, no ring
   in the background colour shows around any node.

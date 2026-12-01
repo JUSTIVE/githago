@@ -1010,8 +1010,12 @@ pub enum RefKind {
 /// HEAD's branch is tinted twice as strong, with a check. `remote_too`
 /// adds a muted cloud (its remote branch points here as well). On a
 /// `selected` row the chip takes the `background` fill, so its shape holds
-/// on the selection's tint. Only the name gives way when space is short.
+/// on the selection's tint. Only the name gives way when space is short,
+/// down to [`size::CHIP_NAME_MIN`] (a shorter name stays whole).
 pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool, selected: impl Fn() -> bool + 'static) -> View {
+    const PAD: f32 = 6.0;
+    const GLYPH: f32 = 12.0;
+    const GAP: f32 = 4.0;
     let glyph = match kind {
         _ if head => Icon::Check,
         RefKind::Local => Icon::Branch,
@@ -1019,18 +1023,22 @@ pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: 
         RefKind::Tag => Icon::Tag,
     };
     let tint = if head { t::LANE_TINT * 2.0 } else { t::LANE_TINT };
+    // The chip's floor: its padding and glyphs, and as much of the name as
+    // `CHIP_NAME_MIN` (all of it when shorter; 1 pt spare for rounding).
+    let named = (measure_text("500 12px system-ui", name).0 + 1.0).min(size::CHIP_NAME_MIN);
+    let floor = 2.0 * PAD + GLYPH + GAP + named + if remote_too { GAP + GLYPH } else { 0.0 };
     view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(px(GAP))
         .h(px(size::CHIP))
-        .px(px(6.0))
-        .min_w(px(0.0))
+        .px(px(PAD))
+        .min_w(px(floor))
         .flex_shrink(1.0)
         .overflow_hidden()
         .rounded(radius::sm())
         .bg(move || if selected() { theme().background } else { t::lane(lane).opacity(tint) })
-        .child(icon(glyph, 12.0).flex_shrink_0().text_color(move || t::lane(lane)))
+        .child(icon(glyph, GLYPH).flex_shrink_0().text_color(move || t::lane(lane)))
         .child(
             text(name.to_owned())
                 .text_xs()
@@ -1041,7 +1049,7 @@ pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: 
                 .min_w(px(0.0))
                 .max_w(px(160.0)),
         )
-        .when(remote_too, |v| v.child(icon(Icon::Cloud, 12.0).flex_shrink_0().text_color(move || theme().muted_foreground)))
+        .when(remote_too, |v| v.child(icon(Icon::Cloud, GLYPH).flex_shrink_0().text_color(move || theme().muted_foreground)))
 }
 
 /// A view that shows `content` only once `REVEAL_DELAY` has passed, so a

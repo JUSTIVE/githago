@@ -170,6 +170,10 @@ pub mod radius {
 
 /// The height of a history row (the WIP row too).
 pub const ROW_H: f32 = 32.0;
+/// The refs column at a history row's leading edge, before the graph: a
+/// row's branch and tag chips, right-aligned toward the graph. Every row
+/// keeps it, chips or not, so the graph and the summary line up.
+pub const REFS_W: f32 = 160.0;
 /// The repository tabs' width.
 pub const RAIL_W: f32 = 184.0;
 /// The sidebar's width.
@@ -207,8 +211,8 @@ pub mod graph {
     /// The ring around HEAD's node: its stroke and the gap inside it.
     pub const HEAD_RING: f32 = 1.5;
     pub const HEAD_GAP: f32 = 2.0;
-    /// The 1 pt line from a commit with refs to the graph's trailing edge,
-    /// leading the eye to its chips.
+    /// The 1 pt line from the graph's leading edge to a commit with refs,
+    /// leading the eye from its chips (in the refs column) to its node.
     pub const REF_LINE: f32 = 1.0;
     /// The WIP connector's dash and gap.
     pub const DASH: f32 = 3.0;
@@ -228,18 +232,6 @@ pub mod graph {
     /// It is the same for every row and does not change while scrolling.
     pub fn width(lanes: usize) -> f32 {
         lanes.max(1) as f32 * pitch(lanes.max(1)) + 2.0 * INSET
-    }
-
-    /// Where a row's ref line ends and its chips begin, from the column's
-    /// leading edge: [`INSET`] past the last lane the row draws (or past
-    /// HEAD's ring when that is further), so the line runs only as far as
-    /// the row's own lanes and never across empty columns.
-    pub fn chips_at(lanes: usize, row: &crate::graph::Row, head: bool) -> f32 {
-        let merge = row.is_merge();
-        let geo = geometry(lanes, head, merge);
-        let last = geo.x(row.span().max(1) - 1) + geo.pitch / 2.0;
-        let own = geo.x(row.lane as usize) + geo.edge;
-        (last.max(own) + INSET).min(width(lanes).max(own + INSET))
     }
 
     /// A merge's ring is never under this across, so its hollow stays at
@@ -336,6 +328,9 @@ pub mod size {
     pub const LG: f32 = 32.0;
     /// A ref chip's height.
     pub const CHIP: f32 = 20.0;
+    /// The least a ref chip's name narrows to when space is short: a name
+    /// narrower than this stays whole.
+    pub const CHIP_NAME_MIN: f32 = 32.0;
     /// Glyphs: in SM controls and rows, in MD controls, in the toolbar.
     pub const GLYPH_SM: f32 = 14.0;
     pub const GLYPH_MD: f32 = 15.0;
@@ -434,9 +429,8 @@ pub mod motion {
 
 #[cfg(test)]
 mod tests {
-    use super::graph::{INSET, chips_at, pitch, width};
+    use super::graph::{INSET, pitch, width};
     use super::{ACCENT_ROLES, Accent, THEME, themed};
-    use crate::graph::Row;
 
     #[test]
     fn every_accent_has_its_palette_and_blue_is_the_theme_as_written() {
@@ -465,22 +459,5 @@ mod tests {
         assert_eq!(width(24), 208.0);
         assert_eq!(width(1), 16.0 + 2.0 * INSET);
         assert_eq!(width(0), width(1));
-    }
-
-    #[test]
-    fn a_rows_chips_start_past_its_own_last_lane() {
-        // Lane 0 alone in a 24-lane graph: the chips start near the node,
-        // not after 23 empty columns.
-        let alone = Row { lane: 0, top: 1, bottom: 1, parents: 1, ..Row::default() };
-        let at = chips_at(24, &alone, false);
-        assert!(at < 2.0 * 8.0 + 2.0 * INSET, "{at}");
-        // A row that reaches lane 5 starts its chips past lane 5.
-        let wide = Row { lane: 0, top: 0b10_0001, bottom: 0b10_0001, parents: 1, ..Row::default() };
-        let x5 = INSET + 8.0 * 5.5;
-        assert!(chips_at(24, &wide, false) >= x5 + 4.0 + INSET);
-        // Never past the column, and HEAD's ring is cleared.
-        let last = Row { lane: 23, top: 1 << 23, bottom: 1 << 23, parents: 1, ..Row::default() };
-        assert!(chips_at(24, &last, true) >= INSET + 8.0 * 23.5 + super::graph::head_ring(8.0, false));
-        assert!(chips_at(24, &alone, true) <= width(24));
     }
 }
