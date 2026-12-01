@@ -70,6 +70,7 @@ fn a_reopened_tab_waits_for_the_closed_tabs_git() -> Result<(), String> {
     app.wait_for_within("Initial of work", WAIT)?;
     app.press_key("mod+,")?;
     app.wait_for_within("label:Close settings", WAIT)?;
+    app.press("role:tab[Git]")?;
     app.press("role:radio[5 minutes]")?;
     app.press_key("escape")?;
     app.wait_for_gone("label:Close settings", WAIT)?;

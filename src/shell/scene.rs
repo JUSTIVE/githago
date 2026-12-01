@@ -17,9 +17,9 @@
 //! | `empty-window` | no repository open |
 //! | `empty-repo` | the history (shoot a fresh `git init`: "No commits yet") |
 //! | `settings` | Settings open, auto-fetch every 15 minutes, signed in to GitHub |
-//! | `settings-signed-out` | Settings, gh answering "not signed in" |
-//! | `settings-fetch-error` | Settings, a failed background fetch recorded (the toolbar's note too, once closed) |
-//! | `settings-empty` | Settings with no repository open |
+//! | `settings-signed-out` | Settings on its GitHub page, gh answering "not signed in" |
+//! | `settings-fetch-error` | Settings on its Git page, a failed background fetch recorded (the toolbar's note too, once closed) |
+//! | `settings-empty` | Settings on its Repositories page, no repository open |
 
 use std::time::Duration;
 
@@ -56,6 +56,13 @@ pub fn apply_root() {
     if scene == "settings" {
         prefs.update(|s| s.auto_fetch_minutes = Some(15));
     }
+    // The page the scene is about.
+    prefs.show_page(match scene.as_str() {
+        "settings-signed-out" => crate::settings::Page::GitHub,
+        "settings-fetch-error" => crate::settings::Page::Git,
+        "settings-empty" => crate::settings::Page::Repositories,
+        _ => crate::settings::Page::Appearance,
+    });
     set_timeout(Duration::from_millis(1500), move || prefs.open());
     // After the real `gh auth status` has answered.
     set_timeout(Duration::from_millis(3500), move || {

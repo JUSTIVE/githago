@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 
 use crate::git::GitInstall;
 use crate::github::SignIn;
-use crate::settings::{Note, Settings};
+use crate::settings::{Note, Page, Settings};
 use crate::store::Load;
 
 #[derive(Clone, Copy)]
@@ -17,6 +17,9 @@ pub struct Prefs {
     pub values: Signal<Settings>,
     /// The Settings page is shown, over the repository.
     pub shown: Signal<bool>,
+    /// The page of Settings shown: the last one chosen, which ⌘, opens
+    /// again (kept for the session).
+    pub page: Signal<Page>,
     /// The line under the page's title: a broken file, a failed save.
     pub note: Signal<Option<Note>>,
     /// The git githago runs (`None` inside: not found).
@@ -50,6 +53,7 @@ impl Prefs {
         Self {
             values: signal(settings),
             shown: signal(false),
+            page: signal(Page::default()),
             note: signal(note),
             git: signal(Load::Loading),
             sign_in: signal(Load::Loading),
@@ -118,6 +122,13 @@ impl Prefs {
         });
         self.check_git();
         self.check_sign_in();
+    }
+
+    /// Shows `page` of Settings (its list: a press, ↑ or ↓).
+    pub fn show_page(&self, page: Page) {
+        if self.page.get_untracked() != page {
+            self.page.set(page);
+        }
     }
 
     /// Escape, ⌘W, Close settings: the keyboard goes back to the rail.
