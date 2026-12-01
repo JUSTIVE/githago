@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use nsh_engine::{EngineConfig, Points, Root, Size};
+use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Root, Size};
 use nsh_testing::Headless;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -15,8 +15,8 @@ fn git(dir: &Path, args: &[&str]) {
 
 const WAIT: Duration = Duration::from_secs(5);
 
-/// A branch and a tag both show left of their commit's summary; a third
-/// ref folds into `+1`.
+/// A commit's refs show left of its summary; two or more stack, the top
+/// card's name alone, and fan out while the mouse is over them.
 #[test]
 fn refs_sit_in_a_column_left_of_the_summary() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("githago-history-refs-{}", std::process::id()));
@@ -39,6 +39,7 @@ fn refs_sit_in_a_column_left_of_the_summary() -> Result<(), String> {
     githago::open_repository(&dir);
     let mut app = Headless::start(EngineConfig {
         viewport: Size::new(Points(1440.0), Points(900.0)),
+        environment: Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() },
         ..EngineConfig::new(Root::of::<githago::App>())
     })
     .map_err(|e| e.to_string())?;
@@ -57,22 +58,43 @@ fn refs_sit_in_a_column_left_of_the_summary() -> Result<(), String> {
         let row = *frame(row).first().ok_or_else(|| format!("no summary {row:?} on screen"))?;
         frame(s).into_iter().find(|b| (mid(b) - mid(&row)).abs() < 8.0).ok_or_else(|| format!("no text {s:?} on the row"))
     };
+    // Two refs stack: the first (a branch before a tag) is the top card,
+    // the tag is behind it, its name not shown.
     let summary = at(&app, "Tagged", "Tagged")?;
-    for name in ["topic", "v1"] {
-        let chip = at(&app, name, "Tagged")?;
-        let end = chip.origin.x.0 + chip.size.width.0;
-        assert!(end <= summary.origin.x.0, "{name} ends at {end}, after the summary starts at {}", summary.origin.x.0);
+    let chip = at(&app, "topic", "Tagged")?;
+    let end = chip.origin.x.0 + chip.size.width.0;
+    assert!(end <= summary.origin.x.0, "topic ends at {end}, after the summary starts at {}", summary.origin.x.0);
+    assert!(at(&app, "v1", "Tagged").is_err(), "v1 is stacked behind topic");
+
+    // The newest commit has three refs: HEAD's branch on top, another
+    // branch and a tag behind it.
+    let top = at(&app, "Top", "Top")?;
+    let main = at(&app, "main", "Top")?;
+    assert!(main.origin.x.0 + main.size.width.0 <= top.origin.x.0, "the stack ends before the summary");
+    for name in ["other", "v2"] {
+        assert!(at(&app, name, "Top").is_err(), "{name} is stacked behind main");
     }
-    // The newest commit has three refs: HEAD's branch first, another
-    // branch, then `+1` for the tag.
-    let at = |s: &str| at(&app, s, "Top");
-    let top = at("Top")?;
-    let main = at("main")?;
-    let other = at("other")?;
-    let more = at("+1")?;
-    assert!(main.origin.x.0 < other.origin.x.0, "HEAD's branch first");
-    assert!(other.origin.x.0 < more.origin.x.0 && more.origin.x.0 < top.origin.x.0);
-    assert!(at("v2").is_err(), "the third ref folds into +1");
+    assert!(at(&app, "+1", "Top").is_err(), "the stack replaces +N");
+
+    // The mouse over the stack fans it out: every name, HEAD's branch
+    // against the graph and the rest toward the leading side in order,
+    // and the summary has not moved.
+    app.hover("id:refs-main")?;
+    app.wait(Duration::from_millis(400))?;
+    let main = at(&app, "main", "Top")?;
+    let other = at(&app, "other", "Top")?;
+    let v2 = at(&app, "v2", "Top")?;
+    assert!(v2.origin.x.0 < other.origin.x.0 && other.origin.x.0 < main.origin.x.0, "fanned toward the leading side");
+    assert_eq!(at(&app, "Top", "Top")?.origin.x.0, top.origin.x.0, "the fan does not move the summary");
+    assert!(at(&app, "v1", "Tagged").is_err(), "only the hovered stack fans");
+
+    // Leaving folds it back.
+    app.hover("label:/^Tagged, /")?;
+    app.wait(Duration::from_millis(400))?;
+    assert!(at(&app, "main", "Top").is_ok());
+    for name in ["other", "v2"] {
+        assert!(at(&app, name, "Top").is_err(), "{name} is back behind main");
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

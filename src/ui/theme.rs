@@ -145,6 +145,15 @@ pub fn lane_tint(i: usize) -> AdaptiveColor {
 /// The strength of [`lane_tint`]; a HEAD chip takes twice it.
 pub const LANE_TINT: f32 = 0.16;
 
+/// The edge of a card `depth` (1, 2) behind a ref stack's top card on
+/// lane `i`: the lane's hue, stronger than a chip's fill so the edge reads
+/// against the card in front of it, fainter the deeper it lies.
+pub fn stack_edge(i: usize, depth: usize) -> AdaptiveColor {
+    lane(i).opacity(STACK_EDGE_TINT / depth.max(1) as f32)
+}
+/// The strength of [`stack_edge`] one card deep.
+pub const STACK_EDGE_TINT: f32 = 0.56;
+
 /// A skeleton's bars while content is genuinely loading.
 pub fn skeleton() -> AdaptiveColor {
     token("skeleton")
@@ -424,6 +433,16 @@ pub mod size {
     /// The least a ref chip's name narrows to when space is short: a name
     /// narrower than this stays whole.
     pub const CHIP_NAME_MIN: f32 = 32.0;
+    /// How far each card behind a ref stack's top card shows below it
+    /// (docs/design/history-rows.md §3.1); two cards take the 6 pt
+    /// between a chip and the row's edge.
+    pub const STACK_EDGE: f32 = 3.0;
+    /// How much narrower, a side, each card behind is than the one in
+    /// front: the pile recedes.
+    pub const STACK_INSET: f32 = 3.0;
+    /// The cards a ref stack shows at most, its top card included; the
+    /// rest are a count beside it.
+    pub const STACK_LAYERS: usize = 3;
     /// Glyphs: in SM controls and rows, in MD controls, in the toolbar.
     pub const GLYPH_SM: f32 = 14.0;
     pub const GLYPH_MD: f32 = 15.0;

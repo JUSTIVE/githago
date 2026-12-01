@@ -14,8 +14,8 @@ use crate::git::{Change, DiffSource, RefKind};
 use crate::graph::{self, Row, Seg};
 use crate::store::{Store, commits_text, store};
 use crate::ui::controls::{
-    self, RefKind as ChipKind, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, icon_button, matched_text,
-    ref_chip, search_field, skeleton, skeleton_bar,
+    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, icon_button,
+    matched_text, ref_chip, ref_stack, search_field, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::row_fit::{AUTHOR_W, DATE_W, GAP, ID_W, MARK_GAP};
@@ -24,7 +24,8 @@ use crate::ui::theme::{self as t, RowFit, graph as g, motion, row_fit, size, typ
 const AVATAR: f32 = 20.0;
 /// Before the chips in the refs column; they run up to the graph.
 const REFS_INSET: f32 = 4.0;
-/// Chips shown before `+N`.
+/// The chips a commit's refs reserve room for in the column: the stack
+/// fans out into that room; past it, cards clip at the leading edge.
 const MAX_CHIPS: usize = 2;
 
 /// The columns every row of the history takes at its width
@@ -310,35 +311,43 @@ fn refs_column(fit: Fit) -> View {
         .style_when(move || fit.get().refs <= 0.0, Styled::hidden)
 }
 
-/// The chips of a row: two at most (HEAD's branch first), then `+N`. Each
-/// name truncates down to its chip's floor; what still does not fit is
-/// clipped at the trailing end, never run into the graph.
-fn chips_view(chips: &[crate::git::Decoration], lane: usize, selected: impl Fn() -> bool + Copy + 'static) -> View {
+/// The refs of a row: one chip alone; two or more as a stack of cards
+/// (HEAD's branch on top) that fans out while the mouse is over it or
+/// the row has the keyboard (`open`). Names truncate down to a chip's
+/// floor; what still does not fit clips at the leading end, never runs
+/// into the graph.
+fn chips_view(
+    chips: &[crate::git::Decoration],
+    lane: usize,
+    selected: impl Fn() -> bool + Copy + 'static,
+    open: impl Fn() -> bool + 'static,
+    room: impl Fn() -> f32 + 'static,
+) -> View {
     let kind = |k: RefKind| match k {
         RefKind::Local => ChipKind::Local,
         RefKind::Remote => ChipKind::Remote,
         RefKind::Tag => ChipKind::Tag,
     };
-    let more = chips.len().saturating_sub(MAX_CHIPS);
-    // Only the chips clip; `+N`, beside the graph, always shows whole.
-    let named = view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .children(chips.iter().take(MAX_CHIPS).map(|d| ref_chip(kind(d.kind), &d.name, lane, d.head, d.remote_too, selected)));
-    view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
-        .max_w(percentage(1.0))
-        .when(chips.is_empty(), Styled::hidden)
-        .child(named)
-        .when(more > 0, |v| v.child(Type::Meta.apply(text(format!("+{more}"))).flex_shrink_0()))
+    match chips {
+        [] => view().hidden(),
+        [d] => view().flex_row().items_center().flex_shrink(1.0).min_w(px(0.0)).max_w(percentage(1.0)).overflow_hidden().child(ref_chip(
+            kind(d.kind),
+            &d.name,
+            lane,
+            d.head,
+            d.remote_too,
+            selected,
+        )),
+        _ => {
+            let labels = chips
+                .iter()
+                .map(|d| RefLabel { kind: kind(d.kind), name: d.name.clone(), head: d.head, remote_too: d.remote_too })
+                .collect::<Vec<_>>();
+            // The stack takes the column's inset; fanned out, it may cover
+            // the graph, never the summary.
+            ref_stack(&labels, lane, selected, open, room).ml(px(-REFS_INSET))
+        }
+    }
 }
 
 fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) -> impl IntoElement {
@@ -415,8 +424,24 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit) 
         .child(controls::selection_fill(selected, move || list_focused.get()))
         // The refs column, its chips against the graph; the graph, the
         // column's full width, its line running from the chips to the
-        // node; then the summary.
-        .child(refs_column(fit).child(dynamic(move || chips.with(|(c, lane)| chips_view(c, *lane, selected)).into_element())))
+        // node; then the summary. The refs draw above the graph, which a
+        // fanned stack may cover.
+        .child(refs_column(fit).z_index(1).child(dynamic(move || {
+            chips
+                .with(|(c, lane)| {
+                    chips_view(
+                        c,
+                        *lane,
+                        selected,
+                        move || selected() && list_focused.get(),
+                        move || {
+                            let fit = fit.get();
+                            fit.refs + fit.graph
+                        },
+                    )
+                })
+                .into_element()
+        })))
         .child(
             canvas(move || {
                 let lanes = store.lanes.get();

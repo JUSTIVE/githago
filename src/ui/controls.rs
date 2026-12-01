@@ -1100,6 +1100,188 @@ pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: 
         .when(remote_too, |v| v.child(icon(Icon::Cloud, GLYPH).flex_shrink_0().text_color(move || theme().muted_foreground)))
 }
 
+/// One ref of a [`ref_stack`]: what [`ref_chip`] takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefLabel {
+    pub kind: RefKind,
+    pub name: String,
+    pub head: bool,
+    pub remote_too: bool,
+}
+
+/// A [`ref_chip`] as a card of a [`ref_stack`]: on an opaque `background`
+/// ground, so a card sliding under it does not show through.
+fn ref_card(label: &RefLabel, lane: usize, selected: impl Fn() -> bool + 'static) -> View {
+    let floor = chip::width(&label.name, label.remote_too, size::CHIP_NAME_MIN);
+    view()
+        .flex_row()
+        .min_w(px(floor))
+        .flex_shrink(1.0)
+        .overflow_hidden()
+        .rounded(radius::sm())
+        .bg(move || theme().background)
+        .child(ref_chip(label.kind, &label.name, lane, label.head, label.remote_too, selected))
+}
+
+/// A commit's refs when it has two or more (docs/design/history-rows.md
+/// §3.1): a stack of cards against the column's trailing edge, the first
+/// label on top (HEAD's branch, when it is here), up to
+/// [`size::STACK_LAYERS`] − 1 cards behind it each showing a
+/// [`size::STACK_EDGE`] edge below it in the lane's hue, and `+N` before
+/// the stack for the cards past that. While the mouse is over it, or `open` holds
+/// (the row has the keyboard), the cards fan out into a row of whole
+/// chips toward the leading side; when they need more than the stack's
+/// width they reach past its trailing end, over what follows (draw the
+/// stack's column above its neighbours), up to `room` from the stack's
+/// leading edge. What does not fit there clips at the leading edge, and
+/// the tooltip names them all. It is decoration: the row's label names
+/// every ref.
+pub fn ref_stack(
+    labels: &[RefLabel],
+    lane: usize,
+    selected: impl Fn() -> bool + Copy + 'static,
+    open: impl Fn() -> bool + 'static,
+    room: impl Fn() -> f32 + 'static,
+) -> View {
+    const GAP: f32 = 4.0;
+    let n = labels.len();
+    let behind = n.saturating_sub(1).min(size::STACK_LAYERS - 1);
+    let more = n.saturating_sub(size::STACK_LAYERS);
+    let edge = size::STACK_EDGE;
+
+    let hovered = signal(false);
+    let fanned = computed(move || hovered.get() || open());
+    // The fan's progress, 0 stacked to 1 fanned; the fan row shows from
+    // the moment it starts out until it is back in the stack.
+    let reduced = reduce_motion();
+    let at_start = untracked(|| fanned.get());
+    let p = animated_value(if at_start { 1.0 } else { 0.0 });
+    let shown = signal(at_start);
+    effect(move || {
+        let on = fanned.get();
+        if reduced {
+            p.set(if on { 1.0 } else { 0.0 });
+            shown.set(on);
+        } else if on {
+            shown.set(true);
+            p.timing(1.0, motion::FAST, Easing::EaseOut);
+        } else {
+            p.timing(0.0, motion::FAST, Easing::EaseInOut);
+            set_timeout(Duration::from_millis(motion::FAST as u64), move || {
+                if !untracked(|| fanned.get()) {
+                    shown.set(false);
+                }
+            });
+        }
+    });
+
+    // The stack: the cards behind (the farthest first, so the nearer
+    // draws over it), each the top card's size moved down by `edge` and
+    // narrowed by `inset` a side per card, so only its lower edge shows;
+    // then the top card. The edges take no width, so a column no wider
+    // than the top card still shows them; they fade as the fan opens.
+    // The top card's name gives way down to its floor; past that the
+    // stack clips at the leading edge.
+    let inset = size::STACK_INSET;
+    let edge_card = |k: usize| {
+        let k32 = k as f32;
+        view()
+            .absolute()
+            .top(px(k32 * edge))
+            .bottom(px(-k32 * edge))
+            .left(px(k32 * inset))
+            .right(px(k32 * inset))
+            .rounded(radius::sm())
+            .bg(move || t::stack_edge(lane, k))
+            .bind_opacity(&p.interpolate(&[0.0, 1.0], &[1.0, 0.0]))
+    };
+    let top_floor = chip::width(&labels[0].name, labels[0].remote_too, size::CHIP_NAME_MIN);
+    let stack = view()
+        .relative()
+        .flex_row()
+        .items_center()
+        .flex_shrink(1.0)
+        .min_w(px(top_floor))
+        .children((1..=behind).rev().map(edge_card))
+        .child(ref_card(&labels[0], lane, selected));
+    let collapsed = view()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(GAP))
+        .w(percentage(1.0))
+        .h(percentage(1.0))
+        .overflow_hidden()
+        .when(more > 0, |v| {
+            v.child(Type::Meta.apply(text(format!("+{more}"))).flex_shrink_0().bind_opacity(&p.interpolate(&[0.0, 1.0], &[1.0, 0.0])))
+        })
+        .child(stack);
+
+    // The fan: every card, the top one at the fan's trailing end, the
+    // rest toward the leading side in order. It spans the cards' natural
+    // width from the stack's leading edge: no less than the stack (then
+    // its trailing end is the stack's), no more than `room` (then the
+    // names give way, and what still does not fit clips at the leading
+    // edge). Wider than the stack, it reaches past it over what follows,
+    // and its top card sits `shift` further on than the stack's.
+    let widths: Vec<f32> = labels.iter().map(|l| chip::width(&l.name, l.remote_too, chip::NAME_MAX)).collect();
+    let natural = widths.iter().sum::<f32>() + GAP * (n - 1) as f32;
+    let col_w = signal(0.0_f32);
+    let fan_w = computed(move || natural.min(room()).max(col_w.get()));
+    let shift = animated_value(0.0);
+    effect(move || shift.set(fan_w.get() - col_w.get()));
+    // Each card starts under the stack's top card (the natural widths
+    // after it say how far that is) and slides out from under it, fading
+    // in as the stack's edges fade out: at progress p it is
+    // (1 − p)(reach − shift) from its place.
+    let q = p.interpolate(&[0.0, 1.0], &[1.0, 0.0]);
+    let mut cards = Vec::with_capacity(n);
+    let mut reach = 0.0;
+    for (i, label) in labels.iter().enumerate() {
+        let away = q.mul(&shift.sub(reach)).mul(-1.0);
+        let card = ref_card(label, lane, selected).bind_translate_x(&away);
+        let card = if i == 0 { card } else { card.bind_opacity(&p) };
+        reach += widths[i] + GAP;
+        cards.push(card);
+    }
+    cards.reverse();
+    let fan = view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .w(move || px(fan_w.get()))
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(GAP))
+        .overflow_hidden()
+        .style_when(move || !shown.get(), Styled::invisible)
+        .children(cards);
+
+    let names = labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
+    view()
+        .relative()
+        .flex_1()
+        .min_w(px(0.0))
+        .h(percentage(1.0))
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .accessibility_elements_hidden(true)
+        .test_id(&format!("refs-{}", labels[0].name))
+        .tooltip(hint(names))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .on_layout(move |b: &Bounds<Points>| {
+            if (b.size.width.0 - col_w.get_untracked()).abs() >= 0.5 {
+                col_w.set(b.size.width.0);
+            }
+        })
+        .child(collapsed)
+        .child(fan)
+}
+
 /// A view that shows `content` only once `REVEAL_DELAY` has passed, so a
 /// fast load never flashes it.
 pub fn after_delay(content: impl IntoElement) -> View {
