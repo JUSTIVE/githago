@@ -61,6 +61,8 @@ pub enum Icon {
     External,
     /// A check still running: a ring.
     Running,
+    /// Options of a view (the diff's whitespace and context): two sliders.
+    Options,
 }
 
 impl Icon {
@@ -119,6 +121,7 @@ impl Icon {
             Icon::External => r#"<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>"#,
             Icon::Running => r#"<circle cx="12" cy="12" r="5" stroke-width="2.4"/>"#,
             Icon::Copy => r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>"#,
+            Icon::Options => r#"<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>"#,
         }
     }
 

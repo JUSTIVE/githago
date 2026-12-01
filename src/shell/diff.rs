@@ -8,22 +8,90 @@
 //! file's diff shows each conflict, ours against theirs, with a Take for
 //! each side (A11).
 
-use nsh_base::{DiffLayout, DiffLineRange, DiffSeparator, DiffSide, DiffView, DiffViewApi, alert_dialog, diff_view, theme};
+use nsh_base::{DiffInline, DiffLayout, DiffLineRange, DiffSeparator, DiffSide, DiffView, DiffViewApi, alert_dialog, diff_view, theme};
+use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::prelude::*;
 
+use crate::diff_options::{Context, DiffOptions, Layout, Whitespace};
 use crate::git::{Change, DiffSource, Discard};
 use crate::hunks::{self, Apply, FileDiff, Pick, Side, Take};
 use crate::operation::Operation;
 use crate::shell::KeyRefs;
 use crate::shell::details::pane_header;
 use crate::store::{Load, Store, store};
-use crate::ui::controls::{Size, Variant, after_delay, button, conflict_diff_styles, hunk_header, icon_button, icon_button_bound, segment};
+use crate::ui::controls::{
+    Size, Variant, after_delay, button, conflict_diff_styles, hunk_header, icon_button, icon_button_bound, image_version, segment,
+};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{motion, typography::Type};
 
 /// A branch name as a button says it: cut to 24 characters with `…`.
 pub fn cut(name: &str) -> String {
     if name.chars().count() <= 24 { name.to_owned() } else { format!("{}…", name.chars().take(23).collect::<String>()) }
+}
+
+/// The diff's layout, as Settings keeps it (tracked).
+pub fn layout(store: Store) -> DiffLayout {
+    match store.diff_options().get().layout {
+        Layout::Unified => DiffLayout::Unified,
+        Layout::Split => DiffLayout::Split,
+    }
+}
+
+/// Changes the diff's options, kept in Settings: every tab's diff follows.
+fn set_options(f: impl FnOnce(&mut DiffOptions)) {
+    crate::prefs::prefs().update(|s| f(&mut s.diff));
+}
+
+/// Unified / Split, remembered (D1): the diff's and a file history's.
+pub fn layout_segments(store: Store) -> impl IntoElement {
+    view()
+        .flex_row()
+        .gap_1()
+        .child(segment(Icon::Unified, "Unified", move || layout(store) == DiffLayout::Unified, move || {
+            set_options(|o| o.layout = Layout::Unified);
+        }))
+        .child(segment(Icon::Split, "Split", move || layout(store) == DiffLayout::Split, move || {
+            set_options(|o| o.layout = Layout::Split);
+        }))
+}
+
+/// The diff's whitespace and context options (D3), in a menu under the
+/// header's options button, the chosen ones checked.
+fn options_menu(store: Store) -> impl IntoElement {
+    let under = element_ref();
+    let label = move || {
+        let summary = store.diff_options().get().summary();
+        SharedString::from(match summary {
+            Some(s) => format!("Diff options: {s}"),
+            None => "Diff options".to_owned(),
+        })
+    };
+    icon_button_bound(Icon::Options, label, move || {
+        let now = store.diff_options().get_untracked();
+        let mut items: Vec<MenuItem> = Whitespace::ALL
+            .into_iter()
+            .map(|w| MenuItem::new(w.name()).checked(now.whitespace == w).on_select(move || set_options(|o| o.whitespace = w)))
+            .collect();
+        items.push(MenuItem::separator());
+        items.extend(
+            Context::ALL
+                .into_iter()
+                .map(|c| MenuItem::new(c.name()).checked(now.context == c).on_select(move || set_options(|o| o.context = c))),
+        );
+        // Under the button; where the pointer is when it can't be measured.
+        let owner = Owner::current();
+        spawn(async move {
+            let at = under.measure().await.map(|place| Point::new(place.page.x, place.page.y + place.frame.size.height));
+            let menu = owner.run(|| match at {
+                Some(at) => popup_menu_at(items, at),
+                None => popup_menu(items),
+            });
+            menu.await;
+        });
+    })
+    .element_ref(&under)
+    .style_when(move || store.diff.with(|d| matches!(d, Some(DiffSource::Conflict(_)))), Styled::hidden)
 }
 
 /// The names of a conflict's sides now: (ours, theirs).
@@ -33,11 +101,33 @@ fn sides(store: Store) -> (String, String) {
 
 /// Where the open diff comes from, in a few words; a stash by its place
 /// on the list (`Stash stash@{0}`); a conflict by which side is where; a
-/// file whose hunks can't be staged one by one, why.
-fn origin(source: &DiffSource, stashes: &[crate::git::Stash], op: Option<&Operation>, layout: DiffLayout, refusal: Option<hunks::Refusal>) -> String {
-    if let (DiffSource::Unstaged(_) | DiffSource::Staged(_) | DiffSource::Untracked(_), Some(why)) = (source, refusal) {
+/// file whose hunks can't be staged one by one, why; then the diff
+/// options that are not git's defaults (D3), and for a work-tree file,
+/// that its hunks stage only with them.
+fn origin(
+    source: &DiffSource,
+    stashes: &[crate::git::Stash],
+    op: Option<&Operation>,
+    layout: DiffLayout,
+    refusal: Option<hunks::Refusal>,
+    options: DiffOptions,
+) -> String {
+    let work_tree = matches!(source, DiffSource::Unstaged(_) | DiffSource::Staged(_) | DiffSource::Untracked(_));
+    if let (true, Some(why)) = (work_tree, refusal) {
         return why.message().to_owned();
     }
+    let base = origin_of(source, stashes, op, layout);
+    if matches!(source, DiffSource::Conflict(_)) {
+        return base;
+    }
+    match (work_tree, options.parts_hint(), options.summary()) {
+        (true, Some(hint), _) => format!("{base} · {hint}"),
+        (_, _, Some(summary)) => format!("{base} · {summary}"),
+        _ => base,
+    }
+}
+
+fn origin_of(source: &DiffSource, stashes: &[crate::git::Stash], op: Option<&Operation>, layout: DiffLayout) -> String {
     match source {
         DiffSource::Unstaged(_) => "Unstaged changes".to_owned(),
         DiffSource::Staged(_) => "Staged changes".to_owned(),
@@ -164,8 +254,10 @@ type Pressed = (usize, Act, SharedString, Option<String>);
 
 impl Shown {
     fn new(store: Store) -> Self {
+        // A large patch is not read until Show anyway (D4).
+        let held = computed(move || store.patch_extra.with(crate::store::PatchExtra::held));
         let files = computed(move || match store.patch.get() {
-            Load::Ready(p) if !p.trim().is_empty() => hunks::parse(p.as_bytes()),
+            Load::Ready(p) if !p.trim().is_empty() && !held.get() => hunks::parse(p.as_bytes()),
             _ => Vec::new(),
         });
         let file = computed(move || files.with(|f| f.first().cloned()));
@@ -214,8 +306,12 @@ impl Shown {
 
     /// The work-tree source whose hunks and lines can be staged,
     /// unstaged or discarded, and with which verb: `None` for a commit, a
-    /// stash, a conflict or a refused file.
+    /// stash, a conflict or a refused file, and while the diff options are
+    /// not git's defaults (`DiffOptions::stages_parts` says why).
     fn partial(self) -> Option<(DiffSource, bool)> {
+        if !self.store().diff_options().with(|o| o.stages_parts()) {
+            return None;
+        }
         let source = self.store().diff.get()?;
         let stage = match source {
             DiffSource::Unstaged(_) | DiffSource::Untracked(_) => true,
@@ -360,6 +456,9 @@ fn separator(shown: Shown, gap: u32, header: Option<SharedString>) -> impl IntoE
     };
     let focused = move || store.progress().hunk.get() == Some(n);
     let busy = move || store.busy.get();
+    // A hunk's Stage, Unstage and Discard wait while a command runs, and
+    // are off while the diff options are not git's (the header says so).
+    let off = move || busy() || !store.diff_options().with(|o| o.stages_parts());
     let source = untracked(|| store.diff.get());
     let partial = untracked(|| shown.partial());
     let mut actions = Vec::new();
@@ -392,13 +491,13 @@ fn separator(shown: Shown, gap: u32, header: Option<SharedString>) -> impl IntoE
             actions.push(
                 button("Discard", Variant::Ghost, Size::Xs, move || press_hunk(shown, n, Apply::Discard))
                     .accessibility_label(move || Some(SharedString::from(format!("Discard {}", spoken()))))
-                    .disabled(busy)
+                    .disabled(off)
                     .element_ref(&shown.buttons.with(|b| b.of((n, Act::Apply(Apply::Discard))))),
             );
             actions.push(
                 button("Stage", Variant::Ghost, Size::Xs, move || press_hunk(shown, n, Apply::Stage))
                     .accessibility_label(move || Some(SharedString::from(format!("Stage {}", spoken()))))
-                    .disabled(busy)
+                    .disabled(off)
                     .element_ref(&shown.buttons.with(|b| b.of((n, Act::Apply(Apply::Stage))))),
             );
         }
@@ -406,7 +505,7 @@ fn separator(shown: Shown, gap: u32, header: Option<SharedString>) -> impl IntoE
             actions.push(
                 button("Unstage", Variant::Ghost, Size::Xs, move || press_hunk(shown, n, Apply::Unstage))
                     .accessibility_label(move || Some(SharedString::from(format!("Unstage {}", spoken()))))
-                    .disabled(busy)
+                    .disabled(off)
                     .element_ref(&shown.buttons.with(|b| b.of((n, Act::Apply(Apply::Unstage))))),
             );
         }
@@ -560,12 +659,13 @@ fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
     let name = move || path().map_or_else(|| "All changes".to_owned(), |p| p.rsplit('/').next().unwrap_or_default().to_owned());
     let origin_text = move || {
         let op = store.operation();
-        let layout = store.diff_layout.get();
+        let layout = layout(store);
+        let options = store.diff_options().get();
         store.diff.with(|d| {
             d.as_ref()
                 .map(|d| {
                     let refusal = shown.refusal();
-                    store.snapshot.with(|s| origin(d, &s.stashes, op.as_ref(), layout, refusal))
+                    store.snapshot.with(|s| origin(d, &s.stashes, op.as_ref(), layout, refusal, options))
                 })
                 .unwrap_or_default()
         })
@@ -584,17 +684,8 @@ fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
         )
         .child(Type::Meta.apply(text(origin_text)).truncate().min_w(px(0.0)).flex_shrink(1.0))
         .child(view().flex_1())
-        .child(
-            view()
-                .flex_row()
-                .gap_1()
-                .child(segment(Icon::Unified, "Unified", move || store.diff_layout.get() == DiffLayout::Unified, move || {
-                    store.diff_layout.set(DiffLayout::Unified);
-                }))
-                .child(segment(Icon::Split, "Split", move || store.diff_layout.get() == DiffLayout::Split, move || {
-                    store.diff_layout.set(DiffLayout::Split);
-                })),
-        )
+        .child(layout_segments(store))
+        .child(options_menu(store))
         .child(file_more(shown))
         .child(discard_action(shown))
         .child(file_action(shown))
@@ -623,8 +714,11 @@ fn notice(shown: Shown) -> impl IntoElement {
     let message = move || {
         let conflict = store.diff.with(|d| matches!(d, Some(DiffSource::Conflict(_))));
         let binary = shown.file.with(|f| f.as_ref().is_some_and(|f| f.binary));
+        let (held, image, facts) = store.patch_extra.with(|e| (e.held(), e.images.is_some(), e.facts));
         match store.patch.get() {
             Load::Failed(e) => Some(e),
+            Load::Ready(_) if held => Some(facts.notice().into()),
+            Load::Ready(_) if image && !conflict => None,
             Load::Ready(_) if conflict && binary => Some("Binary file in conflict: take one side.".into()),
             Load::Ready(p) if p.trim().is_empty() && conflict => Some("No conflicts left in this file. Mark it resolved to stage it.".into()),
             Load::Ready(p) if p.trim().is_empty() => Some("No changes in this file".into()),
@@ -635,6 +729,7 @@ fn notice(shown: Shown) -> impl IntoElement {
         }
     };
     let loading = move || matches!(store.patch.get(), Load::Loading);
+    let held = move || matches!(store.patch.get(), Load::Ready(_)) && store.patch_extra.with(crate::store::PatchExtra::held);
     view()
         .absolute()
         .top(px(0.0))
@@ -643,11 +738,19 @@ fn notice(shown: Shown) -> impl IntoElement {
         .right(px(0.0))
         .items_center()
         .justify_center()
+        .gap_3()
         .style_when(move || message().is_none() && !loading(), Styled::hidden)
         .child(Type::Body.apply(text(move || message().unwrap_or_default())).text_color(move || theme().muted_foreground).style_when(
             move || message().is_none(),
             Styled::hidden,
         ))
+        // A large diff (D4) is drawn only when asked: drawing it all at
+        // once would hold the window up.
+        .child(
+            button("Show anyway", Variant::Default, Size::Sm, move || store.show_large_diff())
+                .accessibility_label("Show the large diff anyway")
+                .style_when(move || !held(), Styled::hidden),
+        )
         .child(when(loading, || {
             // Only a slow diff says it is loading.
             let arrive = motion().entering(motion::fade());
@@ -730,13 +833,27 @@ fn keys(shown: Shown, dv: ComponentRef<DiffView>) {
 pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
     let store = store();
     let shown = Shown::new(store);
+    let conflict = move || store.diff.with(|d| matches!(d, Some(DiffSource::Conflict(_))));
+    // An image shows its versions instead; a large patch waits for Show
+    // anyway (D4).
+    let images = move || !conflict() && store.patch_extra.with(|e| e.images.is_some());
+    let held = move || store.patch_extra.with(crate::store::PatchExtra::held);
     let patch = move || match store.patch.get() {
-        Load::Ready(p) if !p.trim().is_empty() && shown.file.with(|f| f.as_ref().is_none_or(|f| !f.hunks.is_empty() || f.refusal().is_none())) => {
+        Load::Ready(p)
+            if !p.trim().is_empty()
+                && !held()
+                && !images()
+                && shown.file.with(|f| f.as_ref().is_none_or(|f| !f.hunks.is_empty() || f.refusal().is_none())) =>
+        {
             Some(p)
         }
         _ => None,
     };
-    let conflict = move || store.diff.with(|d| matches!(d, Some(DiffSource::Conflict(_))));
+    // The words changed within a pair of lines (D1), but not when a
+    // changed line is longer than `INLINE_MAX_CHARS` (a minified file),
+    // read with the patch off the engine thread. nsh pairs and diffs the
+    // lines of the rows in view only, as they scroll in.
+    let inline = move || if store.patch_extra.with(|e| e.facts.highlights_words()) { DiffInline::WordAlt } else { DiffInline::None };
     // In from the trailing edge; and again when a diff is asked for while
     // the exit plays, so the pane never rests faded out.
     let first = stored(true);
@@ -806,7 +923,8 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                 .child(
                     diff_view()
                         .patch(patch)
-                        .layout(move || store.diff_layout.get())
+                        .layout(move || layout(store))
+                        .inline(inline)
                         .styles(move || if conflict() { conflict_diff_styles() } else { nsh_base::DiffViewStyles::default() })
                         .render_separator(move |sep: &DiffSeparator| separator(shown, sep.gap, sep.header.clone()))
                         .on_line_selection_change(move |r: &Option<DiffLineRange>| lines.set(r.map(pick_of)))
@@ -814,6 +932,33 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                         .flex_1()
                         .style_when(move || patch().is_none(), Styled::hidden),
                 )
+                .child(image_versions(store).style_when(move || !images(), Styled::hidden))
                 .child(notice(shown)),
         )
+}
+
+/// An image's old and new versions side by side, each with its size and
+/// dimensions (D4): before on the leading side, after on the trailing one.
+fn image_versions(store: Store) -> View {
+    // Each side once per patch: (its `data:` URI, its caption), `None`
+    // when the file has no such side.
+    type Shown = Option<(Option<SharedString>, SharedString)>;
+    let sides = computed(move || -> (Shown, Shown) {
+        let of = |s: Option<&crate::image_diff::Side>| s.map(|s| (s.data_uri().map(SharedString::from), SharedString::from(s.caption())));
+        store.patch_extra.with(|e| e.images.as_ref().map_or((None, None), |i| (of(i.old.as_ref()), of(i.new.as_ref()))))
+    });
+    let version = move |old: bool, name: &'static str| {
+        let side = move || sides.with(|s| if old { s.0.clone() } else { s.1.clone() });
+        let src = move || side().and_then(|s| s.0);
+        let caption = move || side().map(|s| s.1).unwrap_or_default();
+        let missing = move || {
+            SharedString::from(match side() {
+                Some(_) => "Too large to show",
+                None if old => "Added",
+                None => "Deleted",
+            })
+        };
+        image_version(name, src, caption, missing)
+    };
+    view().flex_row().flex_1().gap_4().p_4().h_full().child(version(true, "Before")).child(version(false, "After"))
 }

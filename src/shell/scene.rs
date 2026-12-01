@@ -23,7 +23,6 @@
 
 use std::time::Duration;
 
-use nsh_base::DiffLayout;
 use nsh_core::prelude::*;
 
 use crate::git::DiffSource;
@@ -86,12 +85,15 @@ pub fn apply_root() {
 
 pub fn apply(store: Store) {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
+    let prefs = use_context::<crate::prefs::Prefs>();
     // Once the repository has been read.
     set_timeout(Duration::from_millis(1500), move || match scene.as_str() {
         "commit" => store.select_row(Some(0)),
         "diff" | "split" => {
-            if scene == "split" {
-                store.diff_layout.set(DiffLayout::Split);
+            if scene == "split"
+                && let Some(prefs) = prefs
+            {
+                prefs.update(|s| s.diff.layout = crate::diff_options::Layout::Split);
             }
             let file = store.snapshot.with_untracked(|s| {
                 s.unstaged.first().map(|f| (f.clone(), false)).or_else(|| s.staged.first().map(|f| (f.clone(), true)))
