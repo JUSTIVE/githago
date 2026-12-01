@@ -224,7 +224,7 @@ pub fn dock_action(
         .text_color(move || theme().foreground)
         .bg(fill)
         .transition()
-        .duration(motion::FAST)
+        .duration(motion::INSTANT)
         .ease_out()
         .hover(|s| s.bg(move || theme().input))
         .active(|s| s.bg(move || theme().input).scale(press(motion::PRESS)))

@@ -271,7 +271,7 @@ pub mod dock {
     pub const PAD: f32 = 4.0;
     pub const BUTTON: f32 = super::size::LG;
     pub const GAP: f32 = 2.0;
-    pub const GROUP_GAP: f32 = 12.0;
+    pub const GROUP_GAP: f32 = 22.0;
     pub const ACTION_MIN_W: f32 = 64.0;
     pub const ACTION_PX: f32 = 14.0;
     pub const COUNT_GAP: f32 = 6.0;
