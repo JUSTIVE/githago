@@ -43,6 +43,13 @@ pub struct Inspect {
     pub at: Signal<Option<String>>,
     /// The blame of the file at `at`.
     pub blame: Signal<Load<Blame>>,
+    /// Bumped as a blame read before is shown again for another file or
+    /// revision (Ready to Ready, with no Loading between): the blame's
+    /// lines are built again for it.
+    pub blame_shown: Signal<u64>,
+    /// A read of the list failed while a list is shown (a read again, a
+    /// page more): git's line, with Try again; the list stays as it was.
+    pub note: Signal<Option<SharedString>>,
     /// Bumped by Try again: the list and the blame read again.
     pub retry: Signal<u64>,
     /// Bumped as the view opens: FILE HISTORY's list takes the keyboard.
@@ -60,6 +67,8 @@ pub struct Inspect {
     paging: Stored<bool>,
     /// Stops the newest blame's git: a newer one stops it.
     blame_stop: Stored<Option<Stop>>,
+    /// The (path, revision) of the blame asked last.
+    blame_key: Stored<Option<(String, String)>>,
 }
 
 /// Stops the read `slot` holds and keeps a new one's handle there.
@@ -83,6 +92,8 @@ impl Inspect {
             more: signal(false),
             at: signal(None),
             blame: signal_with(Load::Loading, SignalEquals::Never),
+            blame_shown: signal(0),
+            note: signal(None),
             retry: signal(0),
             focus: signal(0),
             seek: stored(None),
@@ -90,6 +101,7 @@ impl Inspect {
             log_stop: stored(None),
             paging: stored(false),
             blame_stop: stored(None),
+            blame_key: stored(None),
         }
     }
 
@@ -141,6 +153,7 @@ impl Store {
             self.set_lens(lens);
             return;
         }
+        inspect.blame_key.replace(None);
         batch(|| {
             self.stash().selected.set(None);
             inspect.blames.with(std::collections::HashMap::clear);
@@ -148,6 +161,7 @@ impl Store {
             inspect.log.set(Load::Loading);
             inspect.more.set(false);
             inspect.blame.set(Load::Loading);
+            inspect.note.set(None);
             inspect.open.set(Some(FileOpen { path, lens }));
             inspect.focus.update(|n| *n += 1);
         });
@@ -181,18 +195,27 @@ impl Store {
             }
         }
         inspect.paging.replace(false);
+        inspect.blame_key.replace(None);
         batch(|| {
             inspect.open.set(None);
             inspect.at.set(None);
+            inspect.note.set(None);
             self.diff.set(None);
         });
     }
 
-    /// Try again: the history (and so the blame) read again.
+    /// Try again: the history (and so the blame) read again. A list shown
+    /// (a read again or a page more failed) is read again as far as shown,
+    /// and stays if this read fails too.
     pub fn retry_file(&self) {
-        self.inspect().blames.with(std::collections::HashMap::clear);
-        self.inspect().retry.update(|n| *n += 1);
-        self.read_file_log(false);
+        let inspect = self.inspect();
+        inspect.blames.with(std::collections::HashMap::clear);
+        let shown = inspect.log.with_untracked(|l| matches!(l, Load::Ready(_)));
+        batch(|| {
+            inspect.note.set(None);
+            inspect.retry.update(|n| *n += 1);
+        });
+        self.read_file_log(shown);
     }
 
     /// An applied read moved HEAD or the file's change while the file view
@@ -208,8 +231,11 @@ impl Store {
 
     /// Reads FILE HISTORY's list (specs/FileViewRefresh.tla, `LogRead`,
     /// `LogLand`). A first read asks one page; `reread` (the repository
-    /// moved under the view) asks as many rows as are shown, and a failure
-    /// then leaves the list shown as it is.
+    /// moved under the view) asks as many rows as are shown. A failure
+    /// keeps a list shown (`Load::Ready`), its error in the pane's note
+    /// with Try again, and selects its first row if none is; with no list
+    /// shown it is the failure, with Try again (specs/FileViewReread.tla,
+    /// `Land` with `Fix`).
     fn read_file_log(&self, reread: bool) {
         let inspect = self.inspect();
         let Some(path) = inspect.open.with_untracked(|o| o.as_ref().map(|o| o.path.clone())) else { return };
@@ -235,22 +261,37 @@ impl Store {
                 if stop.is_stopped() || this.inspect().open.with_untracked(|o| o.as_ref().map(|o| o.path.clone())) != Some(path.clone()) {
                     return;
                 }
-                if reread && result.is_err() {
+                // The work in progress first, while the file is changed.
+                let changed = this.snapshot.with_untracked(|s| find::change_of(&s.staged, &s.unstaged, &path).is_some());
+                let first_of = |log: &Load<Vec<FileCommit>>| {
+                    if changed {
+                        Some(find::WORK_TREE.to_owned())
+                    } else {
+                        match log {
+                            Load::Ready(list) => list.first().map(|f| f.commit.id.clone()),
+                            _ => None,
+                        }
+                    }
+                };
+                if let Err(e) = &result
+                    && inspect.log.with_untracked(|l| matches!(l, Load::Ready(_)))
+                {
+                    // The list shown stays; with nothing selected (the
+                    // work in progress went), its first row.
+                    let first = inspect.log.with_untracked(first_of);
+                    batch(|| {
+                        inspect.note.set(Some(e.clone().into()));
+                        if inspect.at.with_untracked(Option::is_none) {
+                            inspect.at.set(first);
+                        }
+                    });
                     return;
                 }
                 let (log, more) = match result {
                     Ok(page) => (Load::Ready(page.commits), page.more),
                     Err(e) => (Load::Failed(e.into()), false),
                 };
-                // The work in progress first, while the file is changed.
-                let first = if this.snapshot.with_untracked(|s| find::change_of(&s.staged, &s.unstaged, &path).is_some()) {
-                    Some(find::WORK_TREE.to_owned())
-                } else {
-                    match &log {
-                        Load::Ready(list) => list.first().map(|f| f.commit.id.clone()),
-                        _ => None,
-                    }
-                };
+                let first = first_of(&log);
                 // Nothing selected, or a commit the list no longer has
                 // (amended, reset away): the first row.
                 let keep = inspect.at.with_untracked(|at| {
@@ -261,6 +302,7 @@ impl Store {
                 batch(|| {
                     inspect.log.set(log);
                     inspect.more.set(more);
+                    inspect.note.set(None);
                     if !keep {
                         inspect.at.set(first);
                     }
@@ -272,7 +314,8 @@ impl Store {
     /// FILE HISTORY nears its end: a page more of the file's commits, read
     /// from the top (as the history's pages are), one read at a time; it
     /// replaces the list only while the list is still the one it was asked
-    /// of (docs/design/finding-things.md, section 5).
+    /// of (docs/design/finding-things.md, section 5). A page that fails
+    /// ends the paging and shows the pane's note with Try again.
     pub fn file_log_more(&self) {
         let inspect = self.inspect();
         if !inspect.more.get_untracked() || inspect.paging.with(|p| *p) {
@@ -300,7 +343,16 @@ impl Store {
                     return;
                 }
                 inspect.paging.replace(false);
-                let Ok(Ok(page)) = page else { return };
+                let page = match page.unwrap_or_else(|e| Err(e.to_string())) {
+                    Ok(page) => page,
+                    Err(e) => {
+                        batch(|| {
+                            inspect.more.set(false);
+                            inspect.note.set(Some(e.into()));
+                        });
+                        return;
+                    }
+                };
                 let same = inspect.log.with_untracked(|l| matches!(l, Load::Ready(l) if l.len() == len));
                 // Never fewer rows than shown.
                 if same && page.commits.len() >= len {
@@ -371,11 +423,18 @@ impl Store {
     fn read_blame(&self, rev: String, path: String) {
         let inspect = self.inspect();
         let key = (path.clone(), rev.clone());
+        let other = inspect.blame_key.replace(Some(key.clone())).as_ref() != Some(&key);
         if let Some(cached) = inspect.blames.with(|b| b.get(&key).cloned()) {
             if let Some(old) = inspect.blame_stop.replace(None) {
                 old.stop();
             }
-            inspect.blame.set(Load::Ready(cached));
+            batch(|| {
+                inspect.blame.set(Load::Ready(cached));
+                // Ready to Ready: the lines are built again for it.
+                if other {
+                    inspect.blame_shown.update(|n| *n += 1);
+                }
+            });
             return;
         }
         let stop = restart(inspect.blame_stop);

@@ -344,20 +344,23 @@ fn blame_list(store: Store, blame: Blame) -> impl IntoElement {
         .child(view().w(px(width)).h(percentage(1.0)).child(list))
 }
 
-/// Blame: its lines, or why there are none.
+/// Blame: its lines, or why there are none. Built again as its shape
+/// changes, and as a blame read before is shown for another file or
+/// revision (`blame_shown`: Ready to Ready).
 fn blame_body(store: Store) -> impl IntoElement {
     let inspect = store.inspect();
     let shape = computed(move || {
-        inspect.blame.with(|b| match b {
+        let kind = inspect.blame.with(|b| match b {
             Load::Loading => 0u8,
             Load::Failed(_) => 1,
             Load::Ready(b) if b.binary => 2,
             Load::Ready(b) if b.lines.is_empty() => 3,
             Load::Ready(_) => 4,
-        })
+        });
+        (kind, inspect.blame_shown.get())
     });
     view().relative().flex_1().min_h(px(0.0)).child(dynamic(move || {
-        let shape = shape.get();
+        let (shape, _) = shape.get();
         untracked(|| match shape {
             0 => view().flex_1().label("Loading blame").child(blame_skeleton()).into_element(),
             1 => failed(store, move || match inspect.blame.get() {
@@ -520,9 +523,10 @@ pub fn file_history_pane() -> impl IntoElement {
     let count_text = move || if inspect.more.get() { format!("{}+", count()) } else { count().to_string() };
     let arrive = motion().entering(motion::fade());
     let loading = move || matches!(inspect.log.get(), Load::Loading);
+    // The list's failure, or a read's that left the list shown.
     let error = move || match inspect.log.get() {
         Load::Failed(e) => Some(e),
-        _ => None,
+        _ => inspect.note.get(),
     };
     view()
         .w(px(t::CHANGES_W))

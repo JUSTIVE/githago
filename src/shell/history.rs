@@ -575,7 +575,9 @@ fn commit_list(store: Store) -> impl IntoElement {
     });
     let viewability = Viewability { item_visible_threshold: Some(Percentage(1.0)), ..Viewability::default() };
     let label = move || {
-        SharedString::from(match store.search().shown.with(|r| r.as_ref().map(|r| r.count.unwrap_or(r.commits.len()))) {
+        let search = store.search();
+        let shown = search.shown.with(|r| r.as_ref().map(|r| r.commits.len()));
+        SharedString::from(match shown.map(|len| search.count.get().unwrap_or(len)) {
             Some(1) => "History, 1 matching commit".to_owned(),
             Some(n) => format!("History, {n} matching commits"),
             None => "History".to_owned(),
@@ -855,12 +857,11 @@ fn search_band(store: Store) -> impl IntoElement {
         if slow.get() {
             return SharedString::from("Searching…");
         }
-        SharedString::from(search.shown.with(|r| match r {
-            Some(r) => match r.count {
-                Some(n) => commits_text(n, false),
-                None => commits_text(r.commits.len(), r.more),
-            },
-            None => String::new(),
+        let count = search.count.get();
+        SharedString::from(search.shown.with(|r| match (r, count) {
+            (Some(_), Some(n)) => commits_text(n, false),
+            (Some(r), None) => commits_text(r.commits.len(), r.more),
+            (None, _) => String::new(),
         }))
     };
     let invalid = move || {

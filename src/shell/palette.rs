@@ -140,7 +140,10 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
     let busy = store.busy.get_untracked() || !store.loaded.get_untracked();
     let waits = store.operation_untracked().map(|o| format!(" · finish or abort the {} first", o.noun()));
     let free = !busy && waits.is_none();
-    let (local, remote, commits) = store.snapshot.with_untracked(|s| (s.local.clone(), s.remote.clone(), s.commits.clone()));
+    // The newest page only: the palette lists no more commits than that.
+    let (local, remote, commits) = store
+        .snapshot
+        .with_untracked(|s| (s.local.clone(), s.remote.clone(), s.commits.iter().take(crate::git::HISTORY_PAGE).cloned().collect::<Vec<_>>()));
     for r in &local {
         let lane = r.track.lane().0;
         let mut detail = if r.is_head { "current".to_owned() } else { lane };
@@ -168,7 +171,7 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
         b.enabled.push(free);
         b.shortcuts.push(None);
     }
-    for c in commits.iter().take(crate::git::HISTORY_PAGE) {
+    for c in &commits {
         b.entries.push(Entry {
             id: format!("commit:{}", c.id),
             kind: Some(Kind::Commit),

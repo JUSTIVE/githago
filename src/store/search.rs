@@ -29,8 +29,6 @@ pub struct Results {
     pub commits: Vec<Commit>,
     /// Older matches may follow (a page more as the list nears its end).
     pub more: bool,
-    /// How many match in all, once `rev-list --count` has answered.
-    pub count: Option<usize>,
 }
 
 /// The runs' bookkeeping (specs/HistorySearch.tla's `gen`, `running`).
@@ -64,6 +62,10 @@ pub struct Search {
     pub author: Signal<Option<String>>,
     /// The results on screen; `None` lists the history itself.
     pub shown: Signal<Option<Results>>,
+    /// How many of the shown results' query match in all, once
+    /// `rev-list --count` has answered; `None` while nothing is shown. Its
+    /// own signal, so the list and the graph do not rerun as it lands.
+    pub count: Signal<Option<usize>>,
     /// A run is under way.
     pub searching: Signal<bool>,
     /// Why the last run failed (git's first line): the list keeps the
@@ -85,6 +87,7 @@ impl Search {
             branches: signal(Branches::All),
             author: signal(None),
             shown: signal_with(None, SignalEquals::Never),
+            count: signal(None),
             searching: signal(false),
             error: signal(None),
             focus: signal(0),
@@ -173,6 +176,7 @@ impl Store {
             s.branches.set(Branches::All);
             s.author.set(None);
             s.shown.set(None);
+            s.count.set(None);
             s.searching.set(false);
             s.error.set(None);
         });
@@ -261,6 +265,7 @@ impl Store {
             s.next();
             batch(|| {
                 s.shown.set(None);
+                s.count.set(None);
                 s.searching.set(false);
                 s.error.set(None);
             });
@@ -306,7 +311,8 @@ impl Store {
                 let count = s.run.with(|r| r.count.take().filter(|(g, _)| *g == generation).map(|(_, n)| n));
                 let n = count.unwrap_or(page.commits.len());
                 batch(|| {
-                    s.shown.set(Some(Results { generation, query, commits: page.commits, more: page.more, count }));
+                    s.shown.set(Some(Results { generation, query, commits: page.commits, more: page.more }));
+                    s.count.set(count);
                     s.searching.set(false);
                     s.error.set(None);
                 });
@@ -331,11 +337,7 @@ impl Store {
         }
         let shown = s.shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.generation == generation));
         if shown {
-            s.shown.update(|r| {
-                if let Some(r) = r {
-                    r.count = Some(n);
-                }
-            });
+            s.count.set(Some(n));
             announce_for_accessibility(commits_text(n, false));
         } else {
             s.run.with(|r| r.count = Some((generation, n)));

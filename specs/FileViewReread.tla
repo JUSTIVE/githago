@@ -9,11 +9,12 @@
 \*  NotStuck: the list is not left Loading (a spinner with no Try again).
 \*  Selected: a list with commits has a row selected (the diff follows it).
 \*
-\* Fix = FALSE is the code: a re-read that fails returns, whatever the list
-\* was (Loading included) and whatever `at` is (None after follow_file let
-\* go of the work in progress). Fix = TRUE: a failed re-read keeps a Ready
-\* list only, else shows the failure; with nothing selected it selects the
-\* first row.
+\* Fix = TRUE is the code: a failed re-read keeps a Ready list only (git's
+\* line in the pane's note, with Try again), else shows the failure; with
+\* nothing selected it selects the first row. Fix = FALSE is the code
+\* before: a re-read that fails returned, whatever the list was (Loading
+\* included) and whatever `at` was (None after follow_file let go of the
+\* work in progress).
 EXTENDS Naturals
 
 CONSTANTS MaxCommits, MaxFails, Fix
@@ -82,7 +83,7 @@ Land ==
               /\ at' = IF at = Wip \/ at \in 1..read.n THEN at ELSE First(read.n)
          ELSE IF read.kind = "reread"
            THEN IF ~Fix
-                  \* `if reread && result.is_err() { return; }`
+                  \* the code before: `if reread && result.is_err() { return; }`
                   THEN UNCHANGED <<log, at>>
                   ELSE IF log \in 1..MaxCommits
                          THEN /\ UNCHANGED log

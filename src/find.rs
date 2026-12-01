@@ -309,6 +309,10 @@ pub fn file_history(root: &Path, path: &str, n: usize, stop: &Stop) -> Result<Fi
         args.push("--follow");
     }
     args.extend(["--", path]);
+    #[cfg(debug_assertions)]
+    if fault::file_history_fails(root) {
+        return Err("fatal: a test failed this read".to_owned());
+    }
     let out = git::git_stoppable(root, &args, stop)?;
     let commits = parse_file_history(&out, path);
     Ok(FilePage { more: commits.len() >= n, commits })
@@ -670,5 +674,47 @@ mod tests {
         assert_eq!(age(now, now - 120 * 86_400), "4mo");
         assert_eq!(age(now, now - 800 * 86_400), "2y");
         assert_eq!(age_spoken(now, now - 3 * 86_400), "3 days ago");
+    }
+}
+
+/// Debug builds only, for tests: makes a read of a file's history fail, as
+/// git can (`tests/file_history_reread.rs`). Release builds have no such
+/// hook.
+#[cfg(debug_assertions)]
+pub mod fault {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// The repository whose reads fail, how many reads pass first, and
+    /// how many then fail.
+    static PLAN: Mutex<Option<(PathBuf, usize, usize)>> = Mutex::new(None);
+
+    fn same(a: &Path, b: &Path) -> bool {
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+        canon(a) == canon(b)
+    }
+
+    /// In `root`, `fail` reads of a file's history fail after `pass` more
+    /// have read it.
+    pub fn fail_file_history(root: &Path, pass: usize, fail: usize) {
+        *PLAN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((root.to_owned(), pass, fail));
+    }
+
+    /// Whether this read in `root` is one to fail (counting it).
+    pub(crate) fn file_history_fails(root: &Path) -> bool {
+        let mut plan = PLAN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((dir, pass, fail)) = plan.as_mut() else { return false };
+        if !same(dir, root) {
+            return false;
+        }
+        if *pass > 0 {
+            *pass -= 1;
+            return false;
+        }
+        if *fail > 0 {
+            *fail -= 1;
+            return true;
+        }
+        false
     }
 }

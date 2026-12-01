@@ -22,6 +22,9 @@ pub use store::search_hold;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use git::probe;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use find::fault;
 pub mod undo;
 mod workspace;
 mod ui;
