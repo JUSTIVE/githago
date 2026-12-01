@@ -104,6 +104,9 @@ fn context_menu_actions() -> Result<(), String> {
     app.clear("id:prompt-field-0")?;
     app.type_text("id:prompt-field-0", "Commit TWO")?;
     app.press("Save")?;
+    // The history's row, not the closing dialog's field (which also says
+    // it): once the dialog has gone.
+    app.wait_for_gone("id:prompt-field-0", WAIT)?;
     app.wait_for_within("Commit TWO", WAIT)?;
     assert_eq!(subjects(&dir), ["Commit three", "Commit TWO", "Commit one"]);
 

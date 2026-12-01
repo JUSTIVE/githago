@@ -279,12 +279,15 @@ fn error_bar(refresh: ElementRef) -> impl IntoElement {
         .child(icon_button(Icon::Copy, "Copy error", move || set_clipboard(message().to_string())))
         .child(
             icon_button(Icon::Close, "Dismiss", move || {
+                // Read before the bar goes: dismissing disposes the bar,
+                // and `dismiss_focused` with it.
+                let focused = dismiss_focused.replace(false);
                 // The user closed it: the panes below glide up.
                 glide(motion::BASE);
                 store.dismiss_error();
                 // The button goes with the bar: the keyboard's
                 // focus moves to Refresh, which says it is reading.
-                if dismiss_focused.replace(false) {
+                if focused {
                     refresh.focus();
                 }
             })
