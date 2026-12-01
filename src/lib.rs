@@ -16,6 +16,7 @@ mod prefs;
 mod settings;
 mod shell;
 mod store;
+pub mod tree;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use entrance::probe as entrance_probe;

@@ -33,6 +33,18 @@ impl Appearance {
     }
 }
 
+/// How the changed files are listed (the Changes pane's Path / Tree, a
+/// commit's CHANGED FILES).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileView {
+    /// One row per file, its full path.
+    #[default]
+    Path,
+    /// A folder tree.
+    Tree,
+}
+
 /// A page of Settings, in the list on its leading side. More pages go
 /// into `ALL`; the list and the keys follow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -87,6 +99,8 @@ pub struct Settings {
     /// The diff viewer's layout, whitespace and context (D1, D3), chosen
     /// in its header.
     pub diff: DiffOptions,
+    /// Path or Tree, chosen in the Changes pane's header.
+    pub file_view: FileView,
 }
 
 impl Default for Settings {
@@ -99,6 +113,7 @@ impl Default for Settings {
             auto_fetch_minutes: None,
             side_pane_width: side_pane::DEFAULT,
             diff: DiffOptions::default(),
+            file_view: FileView::Path,
         }
     }
 }
@@ -256,6 +271,7 @@ mod tests {
                 whitespace: crate::diff_options::Whitespace::All,
                 context: crate::diff_options::Context::Ten,
             },
+            file_view: FileView::Tree,
         };
         settings.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
@@ -280,6 +296,7 @@ mod tests {
         assert!(settings.reopen_at_launch, "a missing field is its default");
         assert_eq!(settings.auto_fetch_minutes, None, "an interval Settings does not offer is Off");
         assert_eq!(settings.side_pane_width, side_pane::DEFAULT, "a missing width is the default");
+        assert_eq!(settings.file_view, FileView::Path, "a missing file view is Path");
         for (written, read) in [("100", side_pane::MIN), ("5000", side_pane::MAX), ("-3.5", side_pane::MIN), ("400.5", 400.5)] {
             std::fs::write(&file, format!(r#"{{"side_pane_width":{written}}}"#)).unwrap();
             assert_eq!(Settings::load(&file).0.side_pane_width, read, "{written}");

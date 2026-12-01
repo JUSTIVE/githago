@@ -77,10 +77,10 @@ impl<K: std::hash::Hash + Eq + Clone + 'static> KeyRefs<K> {
         at
     }
 
-    /// A ref for the element whose key is `key()` now (a list cell that
-    /// shows another item as the list changes).
-    pub(crate) fn bound(&self, key: impl Fn() -> K + 'static) -> ElementRef {
-        let at = element_ref();
+    /// Keeps `at` as the element whose key is `key()` now (a list cell
+    /// that shows another item as the list changes). The ref is made by
+    /// the caller: a row may be kept by two lists of refs.
+    pub(crate) fn bound_at(&self, at: ElementRef, key: impl Fn() -> K + 'static) {
         let refs = self.clone();
         let held: std::rc::Rc<std::cell::RefCell<Option<(K, u64)>>> = std::rc::Rc::default();
         let now = held.clone();
@@ -99,7 +99,6 @@ impl<K: std::hash::Hash + Eq + Clone + 'static> KeyRefs<K> {
                 refs.take(&old, made);
             }
         });
-        at
     }
 
     /// The element of `key`, if there is one now.
