@@ -291,7 +291,6 @@ pub fn details() -> impl IntoElement {
     });
     view()
         .element_ref(&me)
-        .w(px(t::CHANGES_W))
         .flex_1()
         .bind_motion(&arrive)
         .bg(move || theme().background)

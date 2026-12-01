@@ -28,7 +28,7 @@ use nsh_core::prelude::*;
 
 use crate::prefs::prefs;
 use crate::store::{Store, store};
-use crate::ui::controls::{Size, Variant, banner, button, glide, hint_bound, icon_button};
+use crate::ui::controls::{Divider, Size, Variant, banner, button, glide, hint_bound, icon_button, pane_divider};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{motion, size, typography::Type};
 use crate::workspace::workspace;
@@ -479,6 +479,7 @@ fn repository() -> impl IntoElement {
             });
         }
     });
+    let room = signal(None::<f32>);
     view()
         .relative()
         .flex_1()
@@ -490,6 +491,14 @@ fn repository() -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .flex_row()
+                // What the history and the right pane share: the row
+                // less the sidebar.
+                .on_layout(move |b: &Bounds<Points>| {
+                    let shared = Some(b.size.width.0 - crate::ui::theme::SIDEBAR_W);
+                    if room.get_untracked() != shared {
+                        room.set(shared);
+                    }
+                })
                 .child(sidebar::sidebar())
                 .child(
                     // The history stays mounted under a diff or the file
@@ -503,29 +512,80 @@ fn repository() -> impl IntoElement {
                 )
                 .child(when(move || store.diff.with(Option::is_some) && !file_open(), move || diff::diff_pane(diff_moves)))
                 .child(when(file_open, move || file_view::file_pane(diff_moves)))
-                .child(
-                    view()
-                        .flex_shrink_0()
-                        .child(dynamic(move || {
-                            // The file's history, the stash pane, a
-                            // commit's details, or the changes.
-                            let pane = if file_open() {
-                                3
-                            } else if store.stash().selected.with(Option::is_some) {
-                                0
-                            } else if store.selected.with(Option::is_some) {
-                                1
-                            } else {
-                                2
-                            };
-                            untracked(|| match pane {
-                                0 => stash::stash_pane().into_element(),
-                                1 => details::details().into_element(),
-                                3 => file_view::file_history_pane().into_element(),
-                                _ => changes::changes().into_element(),
-                            })
-                        })),
-                ),
+                .child(side_pane(room, move || {
+                    // The file's history, the stash pane, a commit's
+                    // details, or the changes.
+                    let pane = if file_open() {
+                        3
+                    } else if store.stash().selected.with(Option::is_some) {
+                        0
+                    } else if store.selected.with(Option::is_some) {
+                        1
+                    } else {
+                        2
+                    };
+                    untracked(|| match pane {
+                        0 => stash::stash_pane().into_element(),
+                        1 => details::details().into_element(),
+                        3 => file_view::file_history_pane().into_element(),
+                        _ => changes::changes().into_element(),
+                    })
+                })),
         )
         .child(prompt::prompt_layer(store, prompt_moves, move || !prefs.shown.get()))
+}
+
+/// The right pane (`pane` chooses which), as wide as Settings keeps it,
+/// with the divider on its leading edge. A drag follows the pointer live
+/// and is saved once, as it ends; ← / → and a double-click save at once.
+/// The width shown is held so the history keeps its room (`room`: the
+/// width the history and the pane share, once laid out), whatever was
+/// saved.
+fn side_pane(room: Signal<Option<f32>>, pane: impl Fn() -> AnyElement + 'static) -> View {
+    use crate::settings::side_pane::{self as sp, clamp};
+    use std::rc::Rc;
+    let prefs = prefs();
+    // The width while a drag goes on, and the width it began at.
+    let live = signal(None::<f32>);
+    let from = stored(0.0_f32);
+    let width = move || clamp(live.get().unwrap_or_else(|| prefs.get(|s| s.side_pane_width)), room.get());
+    let save = move |w: f32| prefs.update(|s| s.side_pane_width = w);
+    let divider = Divider {
+        value: Rc::new(move || (width(), sp::MIN, sp::max(room.get()))),
+        step: sp::STEP,
+        large_step: sp::STEP_LARGE,
+        grab: Rc::new(move || {
+            let now = untracked(width);
+            from.replace(now);
+            live.set(Some(now));
+        }),
+        drag: Rc::new(move |dx| live.set(Some(clamp(from.get() - dx, room.get_untracked())))),
+        // A press that never moved (a click of a double-click) saves
+        // nothing, so it cannot undo the reset.
+        drop: Rc::new(move || {
+            if let Some(w) = live.get_untracked() {
+                batch(|| {
+                    if (w - from.get()).abs() >= 0.5 {
+                        save(w);
+                    }
+                    live.set(None);
+                });
+            }
+        }),
+        // It ends a drag the double-click's press began.
+        reset: Rc::new(move || {
+            batch(|| {
+                live.set(None);
+                save(sp::DEFAULT);
+            });
+        }),
+        nudge: Rc::new(move |by| save(clamp(untracked(width) + by, room.get_untracked()))),
+    };
+    view()
+        .relative()
+        .flex_shrink_0()
+        .w(move || px(width()))
+        .test_id("side-pane")
+        .child(dynamic(pane))
+        .child(pane_divider("Resize the side pane", divider))
 }

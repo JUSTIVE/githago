@@ -66,10 +66,11 @@ fn blame_runs_by_keyboard() -> Result<(), String> {
     app.wait(Duration::from_millis(100))?;
 
     // FILE HISTORY's list takes the keyboard (its selected row pressed),
-    // then Shift-Tab back past its Close to the blame list: the first
-    // Shift-Tab after the press leaves the keyboard where the press put it.
+    // then Shift-Tab back past its Close and the pane's divider to the
+    // blame list: the first Shift-Tab after the press leaves the keyboard
+    // where the press put it.
     app.press("label:/^four, Test, /")?;
-    for _ in 0..3 {
+    for _ in 0..4 {
         app.press_key("shift+tab")?;
         app.wait(Duration::from_millis(50))?;
     }

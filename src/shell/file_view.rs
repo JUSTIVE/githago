@@ -525,7 +525,6 @@ pub fn file_history_pane() -> impl IntoElement {
         _ => None,
     };
     view()
-        .w(px(t::CHANGES_W))
         .flex_1()
         .bind_motion(&arrive)
         .bg(move || theme().background)

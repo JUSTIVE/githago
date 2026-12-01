@@ -1999,3 +1999,118 @@ where
         .child(Type::Mono.apply(text(code)).text_color(move || theme().foreground).number_of_lines(1).ml_3().flex_shrink_0())
         .child(gutter)
 }
+
+/// What a [`pane_divider`] reads and tells its pane.
+#[derive(Clone)]
+pub struct Divider {
+    /// The pane's width now and its range (`now`, `min`, `max`), in
+    /// points: the value screen readers hear.
+    pub value: std::rc::Rc<dyn Fn() -> (f32, f32, f32)>,
+    /// How far ← / → (and a screen reader's increment) move it; with ⌥,
+    /// the large step.
+    pub step: f32,
+    pub large_step: f32,
+    /// A drag began.
+    pub grab: std::rc::Rc<dyn Fn()>,
+    /// The pointer is `dx` points right of where the drag began.
+    pub drag: std::rc::Rc<dyn Fn(f32)>,
+    /// The drag ended.
+    pub drop: std::rc::Rc<dyn Fn()>,
+    /// A double-click: back to the default width.
+    pub reset: std::rc::Rc<dyn Fn()>,
+    /// The keyboard or a screen reader widens the pane by this much
+    /// (narrows it, below zero).
+    pub nudge: std::rc::Rc<dyn Fn(f32)>,
+}
+
+/// The resize handle on a pane's leading edge, laid over the pane's 1 pt
+/// border (the pane is `relative`): a 6 pt strip with the column-resize
+/// cursor whose 2 pt line (`divider-line`) takes the accent while hovered,
+/// dragged or focused (washing in over `INSTANT`; the line is its focus
+/// indicator, as a ring round a 6 pt strip would not read), dragged by
+/// the pointer, reset by a double-click. One Tab stop: screen readers
+/// hear `label`, an adjustable whose value is the width in points; ←
+/// widens the pane (the edge moves left) and → narrows it, by `step`, or
+/// `large_step` with ⌥.
+pub fn pane_divider(label: &'static str, divider: Divider) -> View {
+    const HIT: f32 = 6.0;
+    const LINE: f32 = 2.0;
+    let reduced = reduce_motion();
+    let hovered = signal(false);
+    let dragging = signal(false);
+    let focused = signal(false);
+    let hot = move || hovered.get() || dragging.get() || focused.get();
+    {
+        let nudge = divider.nudge.clone();
+        let (step, large) = (divider.step, divider.large_step);
+        effect(move || {
+            if !focused.get() {
+                return;
+            }
+            for (key, by) in [("left", step), ("right", -step), ("alt+left", large), ("alt+right", -large)] {
+                let nudge = nudge.clone();
+                on_key_with(key, KeyOptions { for_focus: true, ..KeyOptions::default() }, move |_| nudge(by));
+            }
+        });
+    }
+    let action = |name: &str| nsh_core::AccessibilityActionDef { name: name.into(), label: None };
+    let Divider { value, step, grab, drag, drop, reset, nudge, .. } = divider;
+    let ended = std::rc::Rc::new(move || {
+        if dragging.get_untracked() {
+            dragging.set(false);
+            drop();
+        }
+    });
+    let released = ended.clone();
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .w(px(HIT))
+        .cursor(Cursor::ColResize)
+        .role(AccessibilityRole::Adjustable)
+        .label(label)
+        .accessibility_value(move || {
+            let (now, min, max) = value();
+            Some(nsh_core::AccessibilityValue { min: Some(min), max: Some(max), now: Some(now), text: Some(format!("{} points", now.round()).into()) })
+        })
+        .accessibility_actions(vec![action("increment"), action("decrement")])
+        .on_accessibility_action(move |name: &str| match name {
+            "increment" => nudge(step),
+            "decrement" => nudge(-step),
+            _ => {}
+        })
+        .focusable(true)
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .on_press(move |e: &PressEvent| {
+            if e.clicks == 2 {
+                reset();
+            }
+        })
+        .claim_touches(TouchClaim::on_start())
+        .keep_touches(true)
+        .on_responder_grant(move |_: &ResponderEvent| {
+            dragging.set(true);
+            grab();
+        })
+        .on_responder_move(move |e: &ResponderEvent| drag(e.gesture.delta.x.0))
+        .on_responder_release(move |_: &ResponderEvent| released())
+        .on_responder_terminate(move |_: &ResponderEvent| ended())
+        .child(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(px(0.0))
+                .w(px(LINE))
+                .test_id("divider-line")
+                .accessibility_elements_hidden(true)
+                .transition_colors()
+                .duration(if reduced { 0.0 } else { motion::INSTANT })
+                .bg(move || if hot() { theme().primary } else { theme().primary.opacity(0.0) }),
+        )
+}

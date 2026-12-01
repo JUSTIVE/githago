@@ -12,7 +12,7 @@ use crate::shell::details::{file_list, first_files, glyph_of, loading, pane_head
 use crate::store::{Load, Prompt, PromptField, Store, store};
 use crate::ui::controls::{Size, Variant, button, file_row_bound, glyph_button, icon_button};
 use crate::ui::icons::Icon;
-use crate::ui::theme::{self as t, motion, typography::Type};
+use crate::ui::theme::{motion, typography::Type};
 
 /// Seconds since the epoch, now.
 pub(super) fn unix_now() -> i64 {
@@ -243,7 +243,6 @@ pub fn stash_pane() -> impl IntoElement {
     // Coming in from the changes or a commit's details: a cross-fade.
     let arrive = motion().entering(motion::fade());
     view()
-        .w(px(t::CHANGES_W))
         .flex_1()
         .bind_motion(&arrive)
         .bg(move || theme().background)
