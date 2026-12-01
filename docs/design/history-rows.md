@@ -218,8 +218,9 @@ stack clips at the leading edge. The pile (top card and edges) is centred
 on the row: the top card sits half the edges' height above the row's
 middle, so two layers leave 3 pt to each row edge.
 
-**Fanned.** While the pointer is over the stack or its column, or while
-the row is selected **and** the list has the keyboard, the stack fades out
+**Fanned.** While the pointer is over the stack, or while the row is
+selected **and** the list has the keyboard, and the list is at rest, the
+stack fades out
 and the cards spread **vertically** into a column of whole chips that
 floats over the rows around it: an overlay (`overlay()` anchored to the
 stack, its top card laid over the stack with `cover`), above the list's
@@ -232,13 +233,20 @@ stays on the row's middle; the others take slots 2 pt apart
 below), all below when the row is too near the list's top for the ones
 above, all above near its bottom, and in a list too short for either as
 many below as fit and the rest above, so the column stays inside the
-list's viewport (measured when the fan opens). Past `FAN_MAX` = 6 labels,
+list's viewport (measured when the fan opens). It opens only with the
+stack wholly inside the list's viewport, and folds at once while the list
+scrolls (an overlay follows its anchor out of the list's clipping, over
+the header): it opens again, measured anew, 120 ms (`SCROLL_REST`) after
+the list's last move if it still should. Past `FAN_MAX` = 6 labels,
 a `+N` card (Meta) ends the column. The cards keep their lane tint and
 kind glyph, even on a selected row. Behind them a plate in `background`,
 3 pt round the cards, the chips' radius and a 1 pt `border` hairline,
 hides the graph underneath; no shadow (principle 5). The summary does not
-move. Leaving the stack and the column (60 ms grace for the way from one
-to the other) folds it back. The stack's tooltip names every ref.
+move. The column takes no pointer (`pointer_events(None)` on the
+overlay): a press, a right-click or a hover there reaches what is under
+it, so pressing the stack selects its row and the rows it floats over
+stay pressable. Leaving the stack folds it back. The stack's tooltip,
+which the pointer still reaches through the column, names every ref.
 
 **Motion.** One progress value p, 0 → 1 in `motion::FAST` (180 ms) ease-out
 when fanning, 1 → 0 ease-in-out when folding. Each card starts under the

@@ -198,3 +198,112 @@ fn five_refs_spread_into_a_column() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// The fanned column takes no pointer: pressing the stack under it
+/// selects its row, as pressing any other part of the row does.
+#[test]
+fn pressing_a_fanned_stack_selects_its_row() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("githago-history-fan-press-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test Person"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "--quiet", "-m", "Tagged"]);
+    git(&dir, &["branch", "topic"]);
+    git(&dir, &["tag", "v1"]);
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "--quiet", "-m", "Top"]);
+
+    githago::open_repository(&dir);
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(Points(1440.0), Points(900.0)),
+        environment: Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() },
+        ..EngineConfig::new(Root::of::<githago::App>())
+    })
+    .map_err(|e| e.to_string())?;
+    app.wait_for_within("id:refs-topic", WAIT)?;
+    app.hover("id:refs-topic")?;
+    app.wait(Duration::from_millis(400))?;
+    app.wait_for_within("id:ref-fan", WAIT)?;
+    app.press("id:refs-topic")?;
+    app.wait_until("Tagged selected", WAIT, |s| s.accessibility_state("label:/^Tagged, /").is_ok_and(|a| a.selected))?;
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// A column opened by the keyboard never leaves the list: it folds while
+/// the list scrolls and opens again at rest only with its row wholly in
+/// view.
+#[test]
+fn a_fanned_column_stays_inside_the_list_as_it_scrolls() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("githago-history-fan-scroll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test Person"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    for i in 1..=60 {
+        std::fs::write(dir.join("a.txt"), format!("{i}")).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "--quiet", "-m", &format!("Commit {i}")]);
+        if i == 50 {
+            git(&dir, &["branch", "topic"]);
+            git(&dir, &["tag", "v50"]);
+        }
+    }
+
+    githago::open_repository(&dir);
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(Points(1440.0), Points(900.0)),
+        environment: Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() },
+        ..EngineConfig::new(Root::of::<githago::App>())
+    })
+    .map_err(|e| e.to_string())?;
+    app.wait_for_within("id:refs-topic", WAIT)?;
+    // Selected with the list's keyboard: the column opens.
+    app.press("label:/^Commit 50, /")?;
+    app.wait(Duration::from_millis(400))?;
+    app.wait_for_within("id:ref-fan", WAIT)?;
+
+    // The list's viewport: the scroll view around its end.
+    let viewport = |app: &Headless| -> Result<nsh_engine::Bounds<Points>, String> {
+        let nodes = app.screen().layout_nodes();
+        let mut at = nodes.iter().find(|n| n.test_id.as_deref() == Some("history-end")).ok_or("no history-end")?.parent;
+        loop {
+            let n = nodes.iter().find(|n| n.id == at).ok_or("no scroll view round the list")?;
+            if n.scroll.is_some() {
+                return Ok(n.bounds);
+            }
+            at = n.parent;
+        }
+    };
+    let inside = |app: &Headless, when: &str| -> Result<(), String> {
+        let list = viewport(app)?;
+        for fan in app.screen().layout_nodes().iter().filter(|n| !n.hidden && n.test_id.as_deref() == Some("ref-fan")) {
+            let (top, bottom) = (fan.bounds.origin.y.0, fan.bounds.origin.y.0 + fan.bounds.size.height.0);
+            let (lt, lb) = (list.origin.y.0, list.origin.y.0 + list.size.height.0);
+            assert!(top >= lt - 0.5 && bottom <= lb + 0.5, "{when}: the column at {top}..{bottom} leaves the list's {lt}..{lb}");
+        }
+        Ok(())
+    };
+    inside(&app, "at rest")?;
+    let mut opened_again = false;
+    for step in 0..12 {
+        if app.scroll("id:history-end", Points(110.0)).is_err() {
+            break;
+        }
+        inside(&app, &format!("scrolling, step {step}"))?;
+        app.wait(Duration::from_millis(400))?;
+        inside(&app, &format!("at rest, step {step}"))?;
+        opened_again |= app.screen().count("id:ref-fan").unwrap_or(0) > 0;
+    }
+    assert!(opened_again, "the column opens again once the list is at rest with its row in view");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

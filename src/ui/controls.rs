@@ -1242,9 +1242,6 @@ const FAN_MAX: usize = 6;
 /// How much later than the card before it each card of a fanned column
 /// sets out (ms).
 const FAN_STAGGER: f32 = 12.0;
-/// How long the pointer may be off both a stack and its column before it
-/// folds (ms): the way from one to the other.
-const FAN_GRACE: u64 = 60;
 
 /// Where the `cards` past the top one go in a fanned column, each in card
 /// pitches from the top card (negative: above it), when `above` slots fit
@@ -1275,19 +1272,24 @@ fn fan_slots(cards: usize, above: usize, below: usize) -> Vec<i32> {
 /// [`size::STACK_LAYERS`] − 1 cards behind it each showing a
 /// [`size::STACK_EDGE`] edge below it in the lane's hue, and `+N` before
 /// the stack for the cards past that; the pile centred on the row. While
-/// the mouse is over it or its column, or `open` holds (the row has the
-/// keyboard), the stack fades and the cards spread out from under the top
+/// the mouse is over it, or `open` holds (the row has the keyboard), the
+/// stack fades and the cards spread out from under the top
 /// card into a column of whole chips floating over the rows around (an
 /// overlay on a `background` plate, at most `room` wide), the top card on
 /// the row, the others alternately below and above it, or all to the side
 /// the list `area` has room on (see [`fan_slots`]); past [`FAN_MAX`]
-/// labels a `+N` card ends it. The tooltip names them all. It is
-/// decoration: the row's label names every ref.
+/// labels a `+N` card ends it. The column takes no pointer: a press or a
+/// hover there reaches the row under it, and the stack keeps its tooltip,
+/// which names them all. It folds while `rest` does not hold (the list
+/// scrolls) and opens only with the stack wholly inside `area`, so it
+/// never leaves the list. It is decoration: the row's label names every
+/// ref.
 pub fn ref_stack(
     labels: &[RefLabel],
     lane: usize,
     selected: impl Fn() -> bool + Copy + 'static,
     open: impl Fn() -> bool + 'static,
+    rest: impl Fn() -> bool + 'static,
     room: impl Fn() -> f32 + 'static,
     area: ElementRef,
 ) -> View {
@@ -1297,24 +1299,11 @@ pub fn ref_stack(
     let edge = size::STACK_EDGE;
     let me = element_ref();
 
-    // The pointer on the stack and on its column: `hovered` rises with
-    // either and falls `FAN_GRACE` after both are left.
-    let (on_stack, on_column) = (stored(false), stored(false));
+    // The pointer on the stack (the column takes none: it passes to the
+    // stack and the rows under it).
     let hovered = signal(false);
-    let enter = move |at: Stored<bool>| {
-        at.replace(true);
-        hovered.set(true);
-    };
-    let leave = move |at: Stored<bool>| {
-        at.replace(false);
-        set_timeout(Duration::from_millis(FAN_GRACE), move || {
-            let off = |s: Stored<bool>| s.try_with(|v| !*v).unwrap_or(false);
-            if off(on_stack) && off(on_column) {
-                hovered.set(false);
-            }
-        });
-    };
-    let fanned = computed(move || hovered.get() || open());
+    let rest = computed(rest);
+    let fanned = computed(move || (hovered.get() || open()) && rest.get());
 
     // The column's items: the labels it shows, then a count for the rest.
     let shown_labels = n.min(FAN_MAX);
@@ -1364,14 +1353,15 @@ pub fn ref_stack(
     let shown = signal(false);
     // Each change bumps the generation: a measure or a fold's timer acts
     // only if no fan or fold came after it. Mounted fanned (a selected row
-    // scrolled into view), it opens at once.
+    // scrolled into view), it opens at once; folded by the list moving, it
+    // goes at once, before it can ride its row out of the list.
     let generation = stored(0_u64);
     let was = stored(false);
     let first = stored(true);
     let (fx, fy, fw) = (from_x.clone(), from_y.clone(), width.clone());
     effect(move || {
         let on = fanned.get();
-        let instant = reduced || first.replace(false);
+        let instant = reduced || first.replace(false) || !untracked(|| rest.get());
         if was.replace(on) == on {
             return;
         }
@@ -1384,6 +1374,16 @@ pub fn ref_stack(
                 let stack = me.measure().await;
                 let viewport = area.measure().await;
                 if !current() {
+                    return;
+                }
+                // Only with the stack wholly in the list's viewport: a row
+                // cut at its edge (scrolled off, or under the header) opens
+                // when the list next comes to rest with it inside.
+                let inside = stack.zip(viewport).is_none_or(|(s, l)| {
+                    let (top, bottom) = (l.page.y.0, l.page.y.0 + l.frame.size.height.0);
+                    s.page.y.0 >= top - 0.5 && s.page.y.0 + s.frame.size.height.0 <= bottom + 0.5
+                });
+                if !inside {
                     return;
                 }
                 // The slots above and below the top card inside the list
@@ -1467,7 +1467,7 @@ pub fn ref_stack(
     // The column, an overlay over the rows around: a `background` plate
     // with a hairline, the cards on it at their slots (whole chips, in
     // their lane's tint even on a selected row: the plate is not the
-    // selection), each starting under the collapsed top card and sliding
+    // selection), taking no pointer, each starting under the collapsed top card and sliding
     // to its slot as it fades in, a little after the one before it. The
     // top card is laid over the stack and drawn above the others.
     let names = labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
@@ -1527,15 +1527,13 @@ pub fn ref_stack(
                     card.bind_opacity(&p.interpolate(&[start, 1.0], &[0.0, 1.0]))
                 });
             }
-            overlay().anchor(&me).cover(&top_ref, move || laid.get()).child(
+            overlay().anchor(&me).cover(&top_ref, move || laid.get()).pointer_events(PointerEvents::None).child(
                 view()
                     .relative()
                     .w(move || px(widest() + 2.0 * FAN_PAD))
                     .h(move || px((hi() - lo()) as f32 * pitch + size::CHIP + 2.0 * FAN_PAD))
                     .accessibility_elements_hidden(true)
                     .test_id("ref-fan")
-                    .on_mouse_enter(move |_: &MouseEvent| enter(on_column))
-                    .on_mouse_leave(move |_: &MouseEvent| leave(on_column))
                     .child(plate)
                     .children(cards),
             )
@@ -1554,8 +1552,8 @@ pub fn ref_stack(
         .accessibility_elements_hidden(true)
         .test_id(&id)
         .tooltip(hint(names))
-        .on_mouse_enter(move |_: &MouseEvent| enter(on_stack))
-        .on_mouse_leave(move |_: &MouseEvent| leave(on_stack))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .child(collapsed)
         .child(when(move || shown.get(), column))
 }
