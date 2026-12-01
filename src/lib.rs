@@ -107,6 +107,30 @@ pub fn launch_appearance() -> nsh_core::platform::Appearance {
     shell::platform_appearance(chosen)
 }
 
+/// Where package managers put `git` and `gh` (Homebrew on Apple silicon,
+/// then on Intel), which a shell's profile adds to `PATH` but Finder's
+/// launch does not.
+const TOOL_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// The `PATH` an app launched from Finder or the Dock should run git and
+/// `gh` with: `current` (launchd's `/usr/bin:/bin:/usr/sbin:/sbin`) with
+/// each of [`TOOL_DIRS`] that `exists` and is missing added at the end, so
+/// what the user's `PATH` already orders stays first. `None` when nothing
+/// is missing. `main.rs` re-runs the bundled app with it.
+pub fn launch_path(current: Option<&std::ffi::OsStr>, exists: impl Fn(&std::path::Path) -> bool) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = current.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+    let before = dirs.len();
+    for dir in TOOL_DIRS.map(std::path::Path::new) {
+        if !dirs.iter().any(|d| d == dir) && exists(dir) {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    if dirs.len() == before {
+        return None;
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 /// The top of the work tree `dir` is in, or `None` outside one.
 fn toplevel(dir: &std::path::Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--show-toplevel"]).output().ok()?;
@@ -158,4 +182,27 @@ pub fn App() -> impl IntoElement {
     provide_context(workspace::Workspace::new(tabs, tabs_file));
     shell::follow_settings();
     shell::window()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launch_path;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn launch_path_adds_the_missing_tool_dirs_last() {
+        let finder = OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin");
+        let path = launch_path(Some(finder), |_| true).unwrap();
+        assert_eq!(path, "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
+    }
+
+    #[test]
+    fn launch_path_skips_dirs_that_are_there_or_absent() {
+        let shell = OsStr::new("/usr/local/bin:/usr/bin:/bin");
+        let path = launch_path(Some(shell), |d| d.ends_with("homebrew/bin")).unwrap();
+        assert_eq!(path, "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin");
+        assert_eq!(launch_path(Some(shell), |d| d.starts_with("/usr/local")), None, "nothing missing");
+        assert_eq!(launch_path(Some(OsStr::new("/opt/homebrew/bin:/usr/local/bin")), |_| true), None);
+        assert_eq!(launch_path(None, |d| d.starts_with("/usr/local")).unwrap(), "/usr/local/bin");
+    }
 }

@@ -7,6 +7,7 @@
 use nsh_platform_macos as platform;
 
 fn main() -> impl std::process::Termination {
+    in_tool_path();
     // `NSH_FPS=hidden` (or any value): nsh's performance monitor, and its
     // one `nsh::fps` line a second on stderr.
     if std::env::var_os("NSH_FPS").is_some() {
@@ -24,6 +25,24 @@ fn main() -> impl std::process::Termination {
             ..Default::default()
         },
     )
+}
+
+/// Run as the bundled app (`githago.app`, opened from Finder or the Dock),
+/// re-runs itself with Homebrew's bin directories on `PATH`, so git and
+/// `gh` resolve as they do in a terminal. launchd gives an app only
+/// `/usr/bin:/bin:/usr/sbin:/sbin`. Changing the environment in-process
+/// would need `unsafe`, so the process replaces itself (same pid) before
+/// any thread or window exists. Returns when there is nothing to add, when
+/// not in a bundle, or if the re-run fails.
+fn in_tool_path() {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    if !exe.to_string_lossy().contains(".app/Contents/MacOS/") {
+        return;
+    }
+    let Some(path) = githago::launch_path(std::env::var_os("PATH").as_deref(), std::path::Path::is_dir) else { return };
+    let error = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("PATH", path).exec();
+    eprintln!("githago: could not re-run with the tool PATH: {error}");
 }
 
 /// Log lines (`nsh::fps` among them) on stderr.
