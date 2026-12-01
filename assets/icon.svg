@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- githago's app icon: the history as it reads in the app. Two commits on
+     one lane, and a branch that leaves it on two quarter turns, as the
+     history graph draws them. Flat fills and strokes, no gradients or
+     shadows (docs/design/redesign.md). The tile is the accent blue,
+     theme.json `primary` (#3b6cf6), on the macOS icon grid: an 824 px
+     square with 185 px corners centred in 1024. scripts/bundle.sh renders
+     it to the iconset. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="#3b6cf6"/>
+  <g fill="none" stroke="#ffffff" stroke-width="56" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M400 300 V724"/>
+    <path d="M624 300 V432 Q624 512 544 512 H480 Q400 512 400 592"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="400" cy="300" r="64"/>
+    <circle cx="624" cy="300" r="64"/>
+    <circle cx="400" cy="724" r="64"/>
+  </g>
+</svg>

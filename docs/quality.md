@@ -106,13 +106,51 @@ Status: ✅ done · 🟡 partial · ❌ missing · ⏱ needs measuring
 
 | ID | Item | Check | Status | Evidence |
 |---|---|---|---|---|
-| H1 | App bundle | `.app` with icon, name, version | ❌ | No Info.plist, icon, nsh.json or bundling. Gap: Bare binary only. |
+| H1 | App bundle | `.app` with icon, name, version | ✅ | `scripts/bundle.sh` builds `target/bundle/githago.app`: release binary, Info.plist (id, version and build, macOS 14 minimum, category), an icon rendered from `assets/icon.svg`, ad-hoc signed. Opens from Finder into the saved tabs or the empty window; see [H1 evidence](#h1-evidence). |
 | H2 | Signing and notarization | | ❌ | No signing or notarization. |
 | H3 | Updates | an update channel | ❌ | No updater or feed. |
 | H4 | CI | build, test, clippy `-D warnings`, fmt, specs on every push | ❌ | No .github or other CI. Gap: Nothing runs build, test, clippy, fmt or specs on push. |
 | H5 | Warning-free | clippy pedantic at 0 | ❌ | `cargo clippy --all-targets`: 36 warnings with pedantic (16 redundant closures, 9 missing `# Errors`); 69 without the allows. Gap: Not at 0. |
 | H6 | README and docs | what it is, install, build, architecture | ❌ | No README.md at the root. Gap: What it is, install, build, architecture. |
 | H7 | License | | ❌ | Cargo.toml says MIT; no LICENSE file. Gap: Add the MIT text. |
+
+### H1 evidence
+
+`scripts/bundle.sh` (2026-12-01) runs `cargo build --release` and assembles
+`target/bundle/githago.app` (`BUNDLE_DIR` moves it):
+
+- `Contents/MacOS/githago`, the release binary.
+- `Contents/Info.plist`: `CFBundleName` githago, `CFBundleIdentifier`
+  `dev.githago.app` (`BUNDLE_ID` overrides it), `CFBundleShortVersionString`
+  from Cargo.toml's `version`, `CFBundleVersion` from `git rev-list --count
+  HEAD`, `LSMinimumSystemVersion` 14.0 (nsh-platform-macos supports macOS
+  14+), `NSHighResolutionCapable`, `LSApplicationCategoryType`
+  `public.app-category.developer-tools`, `NSHumanReadableCopyright`.
+- `Contents/Resources/githago.icns`, rendered at every iconset size from
+  `assets/icon.svg` (the accent-blue tile with a branch drawn as the graph
+  draws it) by `scripts/render-icon.swift` (AppKit's SVG support) and
+  `iconutil`. No image is committed.
+- Signed ad-hoc (`codesign --force --deep -s -`), so it runs on the Mac
+  that built it. `SIGN_IDENTITY` is the hook for H2: a Developer ID
+  identity signs with the hardened runtime and a timestamp. Notarization
+  is not done.
+
+Launched from Finder or the Dock the app gets no arguments, `/` as its
+working directory and launchd's `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`).
+The saved tabs reopen as before; with none, `/` is not a repository, so
+the empty window opens. The `GITHAGO_*` variables are all unset there and
+default to the saved settings and tabs. So that `gh` (and a Homebrew git)
+are found, `main.rs` re-runs the bundled binary once with
+`/opt/homebrew/bin` and `/usr/local/bin` added to the end of `PATH` when
+they exist and are missing (`githago::launch_path`, unit-tested in
+`src/lib.rs`). A binary run outside a `.app` is unchanged.
+
+Checked on 2026-12-01 (macOS 27.2): the script ran clean; `codesign -v`
+"valid on disk, satisfies its Designated Requirement"; `plutil -lint` OK;
+`open -n target/bundle/githago.app` started the process with `/` as its
+working directory, and it quit on request. The bundled binary run with
+launchd's `PATH` re-ran itself with
+`/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin`.
 
 ## Order of work
 
