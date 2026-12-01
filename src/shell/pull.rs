@@ -76,44 +76,66 @@ fn body(store: Store, pr: PullDetail) -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(button("Open on GitHub", Variant::Default, Size::Sm, move || {
-                                drop(open_url(url.clone()));
-                            }))
                             .child(
-                                button("Check out", Variant::Default, Size::Sm, move || store.checkout_pull_request(number))
+                                button("Check out", Variant::Primary, Size::Sm, move || store.checkout_pull_request(number))
                                     .accessibility_label(format!("Check out pull request #{number}"))
                                     .disabled(move || store.busy.get()),
-                            ),
+                            )
+                            .child(button("Open on GitHub", Variant::Default, Size::Sm, move || {
+                                drop(open_url(url.clone()));
+                            })),
                     ),
             )
             .child(section_header("DESCRIPTION", None))
             .child(Type::Body.apply(text(description)).px_4().pb_4().selectable(true).when(empty_body, |t| t.text_color(muted)))
             .children(checks.map(|c| checks_list(&c)))
             .child(section_header("COMMITS", Some(pr.commits.len())))
-            .child(view().pb_2().children(pr.commits.into_iter().map(move |c| {
-                let author = c.author();
-                let summary: SharedString = c.message_headline.clone().into();
-                let sha: SharedString = c.short_id().to_owned().into();
-                let label: SharedString = format!("{}, {author}, commit {}", c.message_headline, c.short_id()).into();
-                let initials: SharedString = controls::initials(&author).into();
-                let hue = controls::hue_of(&author);
-                let meta: SharedString = author.into();
-                let oid = c.oid.clone();
-                commit_line(
-                    || false,
-                    move || summary.clone(),
-                    move || sha.clone(),
-                    move || meta.clone(),
-                    move || initials.clone(),
-                    move || hue,
-                    move || label.clone(),
-                    || false,
-                    || false,
-                    // The commit in the history, when it is there.
-                    move || store.select_and_reveal(&oid),
-                )
+            .child(view().pb_2().children(pr.commits.into_iter().map({
+                let pr_url = pr.url.clone();
+                move |c| {
+                    let author = c.author();
+                    let summary: SharedString = c.message_headline.clone().into();
+                    let sha: SharedString = c.short_id().to_owned().into();
+                    let label = format!("{}, {author}, commit {}", c.message_headline, c.short_id());
+                    let initials: SharedString = controls::initials(&author).into();
+                    let hue = controls::hue_of(&author);
+                    let meta: SharedString = author.into();
+                    // The commit in the history, when it is there; else (not
+                    // fetched, or past the pages read) its page on GitHub.
+                    let away = away_from(store, c.oid.clone());
+                    let page = format!("{pr_url}/commits/{}", c.oid);
+                    let oid = c.oid.clone();
+                    controls::away_line(
+                        commit_line(
+                            || false,
+                            move || summary.clone(),
+                            move || sha.clone(),
+                            move || meta.clone(),
+                            move || initials.clone(),
+                            move || hue,
+                            move || SharedString::from(if away() { format!("{label}, opens on GitHub") } else { label.clone() }),
+                            || false,
+                            || false,
+                            move || {
+                                if away() {
+                                    drop(open_url(page.clone()));
+                                } else {
+                                    store.select_and_reveal(&oid);
+                                }
+                            },
+                        ),
+                        away,
+                        "Not in the history read: opens on GitHub",
+                    )
+                }
             }))),
     )
+}
+
+/// Whether commit `oid` is missing from the history listed (tracked).
+fn away_from(store: Store, oid: String) -> impl Fn() -> bool + Copy + 'static {
+    let away = computed(move || !store.with_listed(|c| c.iter().any(|c| c.id == oid)));
+    move || away.get()
 }
 
 pub fn pull_pane() -> impl IntoElement {

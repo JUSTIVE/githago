@@ -113,7 +113,7 @@ fn checks_marks_and_the_pull_request_pane() -> Result<(), String> {
         "label:1 of 3 checks running",
         "text:Caches the parsed config.\n\nFixes #12.",
         "label:Commits (2)",
-        "label:Test the cache, Bo, commit 2222222",
+        "label:Test the cache, Bo, commit 2222222, opens on GitHub",
         "label:test, Running",
         "role:button[Open on GitHub]",
         "label:Check out pull request #7",
@@ -125,6 +125,13 @@ fn checks_marks_and_the_pull_request_pane() -> Result<(), String> {
     app.wait_until("the pull request's page opened", WAIT, |s| s.opened_urls().iter().any(|u| u == "https://github.com/octo/demo/pull/7"))?;
     let views = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(views.lines().any(|l| l.starts_with("pr view 7 --json")), "the pane reads the pull request: {views}");
+
+    // A commit missing from the history read opens its page on GitHub.
+    app.press(&pane("label:Test the cache, Bo, commit 2222222, opens on GitHub"))?;
+    app.wait_until("the commit's page opened", WAIT, |s| {
+        s.opened_urls().iter().any(|u| u == "https://github.com/octo/demo/pull/7/commits/2222222222222222222222222222222222222222")
+    })?;
+    assert!(app.screen().matches("id:pull-pane")?, "the pane stays");
 
     // Escape closes the pane: the changes are back on the right.
     app.press_key("escape")?;

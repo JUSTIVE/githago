@@ -133,6 +133,15 @@ pub fn rail_selection() -> AdaptiveColor {
 pub fn selection() -> AdaptiveColor {
     theme().selection()
 }
+/// A dock action's fill while it runs: the accent's tint in dark; in
+/// light, where that tint (and the selection, a step from it) all but
+/// vanishes on the `secondary` pill, the accent itself at
+/// [`DOCK_RUNNING_LIGHT`], a step stronger.
+pub fn dock_running() -> AdaptiveColor {
+    AdaptiveColor { light: theme().primary.opacity(DOCK_RUNNING_LIGHT).light, dark: theme().accent.dark }
+}
+/// The accent's share of a running dock action's fill in light.
+pub const DOCK_RUNNING_LIGHT: f32 = 0.12;
 
 /// The color of graph lane `i`. The eight hues are ordered so that
 /// neighbouring lanes alternate warm and cool; each holds at least 3:1
@@ -210,8 +219,11 @@ pub mod row_fit {
     pub const DATE_W: f32 = 80.0;
     /// Between the checks' mark and the id.
     pub const MARK_GAP: f32 = 6.0;
-    /// The id and, before it, its checks' mark (B3).
-    pub const ID_W: f32 = 64.0 + super::size::GLYPH_SM + MARK_GAP;
+    /// The id.
+    pub const ID_W: f32 = 64.0;
+    /// Before the id, its checks' mark (B3), once the repository is on
+    /// GitHub.
+    pub const MARK_W: f32 = super::size::GLYPH_SM + MARK_GAP;
 }
 
 /// What a history row shows at one width: the refs and graph columns'
@@ -223,18 +235,30 @@ pub struct RowFit {
     pub author: bool,
     pub date: bool,
     pub id: bool,
+    /// The slot the id column reserves for its checks' mark: [`row_fit::MARK_W`]
+    /// while the repository is on GitHub, else none.
+    pub mark: f32,
+}
+
+impl RowFit {
+    /// The id column's width: the id, and its mark's slot when reserved.
+    pub fn id_w(&self) -> f32 {
+        row_fit::ID_W + self.mark
+    }
 }
 
 /// The columns of a history `w` wide (`None`: not measured yet, every
 /// column at its natural width) whose listing wants `refs` for its chips
-/// and `graph` for its lanes. Starting from every column natural, while
+/// and `graph` for its lanes, its ids with their checks' `mark` or not.
+/// Starting from every column natural, while
 /// the summary is under [`row_fit::SUMMARY_MIN`]: the date drops, the refs
 /// shrink toward [`row_fit::REFS_MIN`], the id drops, the author drops, the
 /// graph caps toward [`row_fit::GRAPH_MIN`]; the first step that reaches the
 /// minimum ends it. A shrinking step takes only the deficit.
-pub fn row_fit(w: Option<f32>, refs: f32, graph: f32) -> RowFit {
-    use row_fit::{AUTHOR_W, DATE_W, GAP, GRAPH_MIN, ID_W, REFS_MIN, SUMMARY_MIN};
-    let mut fit = RowFit { refs, graph, author: true, date: true, id: true };
+pub fn row_fit(w: Option<f32>, refs: f32, graph: f32, mark: bool) -> RowFit {
+    use row_fit::{AUTHOR_W, DATE_W, GAP, GRAPH_MIN, REFS_MIN, SUMMARY_MIN};
+    let mark = if mark { row_fit::MARK_W } else { 0.0 };
+    let mut fit = RowFit { refs, graph, author: true, date: true, id: true, mark };
     let Some(w) = w else { return fit };
     let summary = |f: &RowFit| {
         w - GAP
@@ -242,7 +266,7 @@ pub fn row_fit(w: Option<f32>, refs: f32, graph: f32) -> RowFit {
             - f.graph
             - if f.author { GAP + AUTHOR_W } else { 0.0 }
             - if f.date { GAP + DATE_W } else { 0.0 }
-            - if f.id { GAP + ID_W } else { 0.0 }
+            - if f.id { GAP + f.id_w() } else { 0.0 }
     };
     let short = |f: &RowFit| SUMMARY_MIN - summary(f);
     let steps: [fn(&mut RowFit, f32); 5] = [
@@ -602,7 +626,7 @@ mod tests {
     #[test]
     fn rows_give_way_in_order_until_the_summary_has_its_room() {
         use super::{RowFit, row_fit};
-        let fit = |w: f32| row_fit(Some(w), 160.0, 208.0);
+        let fit = |w: f32| row_fit(Some(w), 160.0, 208.0, true);
         let summary = |w: f32, f: RowFit| {
             w - 12.0
                 - f.refs
@@ -619,18 +643,21 @@ mod tests {
         ];
         for (w, date, refs, id, author, graph, room) in table {
             let f = fit(w);
-            assert_eq!(f, RowFit { refs, graph, author, date, id }, "at {w}");
+            assert_eq!(f, RowFit { refs, graph, author, date, id, mark: row_fit::MARK_W }, "at {w}");
             assert!((summary(w, f) - room).abs() < 0.01, "at {w}: {}", summary(w, f));
         }
         // Not measured: every column.
-        assert_eq!(row_fit(None, 160.0, 208.0), RowFit { refs: 160.0, graph: 208.0, author: true, date: true, id: true });
+        assert_eq!(
+            row_fit(None, 160.0, 208.0, true),
+            RowFit { refs: 160.0, graph: 208.0, author: true, date: true, id: true, mark: row_fit::MARK_W }
+        );
         // No refs reserve nothing, and a narrow listing keeps its width.
-        assert_eq!(row_fit(Some(400.0), 0.0, 32.0).refs, 0.0);
-        assert_eq!(row_fit(Some(300.0), 50.0, 32.0).refs, 50.0);
-        assert_eq!(row_fit(Some(300.0), 50.0, 32.0).graph, 32.0);
+        assert_eq!(row_fit(Some(400.0), 0.0, 32.0, true).refs, 0.0);
+        assert_eq!(row_fit(Some(300.0), 50.0, 32.0, true).refs, 50.0);
+        assert_eq!(row_fit(Some(300.0), 50.0, 32.0, true).graph, 32.0);
         // The fixture of tests/history_refs.rs at 1100 × 800.
-        let f = row_fit(Some(400.0), 145.0, 32.0);
-        assert_eq!(f, RowFit { refs: 72.0, graph: 32.0, author: true, date: false, id: false });
+        let f = row_fit(Some(400.0), 145.0, 32.0, true);
+        assert_eq!(f, RowFit { refs: 72.0, graph: 32.0, author: true, date: false, id: false, mark: row_fit::MARK_W });
         // Widening replays the steps in reverse: nothing shrinks or hides
         // as the width grows.
         let mut last = fit(200.0);
@@ -640,5 +667,21 @@ mod tests {
             assert!((f.date || !last.date) && (f.id || !last.id) && (f.author || !last.author), "at {w}");
             last = f;
         }
+    }
+
+    #[test]
+    fn the_id_reserves_its_mark_only_on_github() {
+        use super::row_fit;
+        use super::row_fit as rf;
+        let on = row_fit(Some(1140.0), 160.0, 208.0, true);
+        let off = row_fit(Some(1140.0), 160.0, 208.0, false);
+        assert_eq!(on.id_w(), rf::ID_W + rf::MARK_W);
+        assert_eq!(off.id_w(), rf::ID_W);
+        // Without the mark the id gives up its slot, and a narrower
+        // listing keeps its id where the mark would have dropped it.
+        // open-webui at 660: the id drops with the mark (the table above), and
+        // stays without it (a summary of 252).
+        let at = |mark| row_fit(Some(660.0), 160.0, 208.0, mark);
+        assert!(!at(true).id && at(false).id);
     }
 }

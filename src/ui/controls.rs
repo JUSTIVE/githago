@@ -222,7 +222,7 @@ pub fn dock_action(
             drop(still.timing(1.0, if reduce_motion() { 0.0 } else { motion::FAST }, Easing::EaseOut));
         }
     });
-    let fill = move || if running() { theme().accent } else { theme().accent.opacity(0.0) };
+    let fill = move || if running() { t::dock_running() } else { t::dock_running().opacity(0.0) };
     base_button()
         .accessibility_label(move || Some(name()))
         .on_press(on_press)
@@ -1067,37 +1067,41 @@ pub fn status_mark_bound(status: impl Fn() -> Option<(Status, SharedString)> + '
 /// A check in a list (a commit's details, the PR pane): its status mark
 /// on the 12 pt spine, its name, its state in a word at the end, and an
 /// external glyph when it has a page, which a press opens.
-pub fn check_row(status: Status, name: &str, state: &str, url: Option<String>) -> nsh_base::ButtonElement {
-    let has_page = url.is_some();
+pub fn check_row(status: Status, name: &str, state: &str, url: Option<String>) -> AnyElement {
     let spoken = format!("{name}, {state}");
-    base_button()
-        .on_press(move || {
-            if let Some(url) = &url {
-                drop(open_url(url.clone()));
-            }
-        })
-        .disabled(!has_page)
-        .role(if has_page { AccessibilityRole::Link } else { AccessibilityRole::Text })
-        .accessibility_label(spoken)
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .h(px(size::LIST_ROW))
-        .pl_3()
-        .pr_3()
-        .transition_colors()
-        .duration(motion::INSTANT)
-        .when(has_page, |b| b.hover(|s| s.bg(move || theme().muted)).active(|s| s.bg(move || theme().secondary)))
-        .focus_visible(focus_ring_inset)
-        .child(icon(status.glyph(), size::GLYPH_SM).text_color(move || status.tone()).accessibility_elements_hidden(true))
-        .child(Type::Body.apply(text(name.to_owned())).flex_1().min_w(px(0.0)).truncate())
-        .child(Type::Meta.apply(text(state.to_owned())).flex_shrink_0())
-        .child(
-            icon(Icon::External, size::GLYPH_SM)
-                .text_color(move || theme().muted_foreground)
-                .accessibility_elements_hidden(true)
-                .when(!has_page, Styled::hidden),
-        )
+    let has_page = url.is_some();
+    let line = move || {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .h(px(size::LIST_ROW))
+            .pl_3()
+            .pr_3()
+            .child(icon(status.glyph(), size::GLYPH_SM).text_color(move || status.tone()).accessibility_elements_hidden(true))
+            .child(Type::Body.apply(text(name.to_owned())).flex_1().min_w(px(0.0)).truncate().accessibility_elements_hidden(true))
+            .child(Type::Meta.apply(text(state.to_owned())).flex_shrink_0().accessibility_elements_hidden(true))
+            .when(has_page, |v| {
+                v.child(
+                    icon(Icon::External, size::GLYPH_SM).text_color(move || theme().muted_foreground).accessibility_elements_hidden(true),
+                )
+            })
+    };
+    match url {
+        // A check with no page is a line to read, not a control.
+        None => line().role(AccessibilityRole::Text).label(spoken).into_element(),
+        Some(url) => base_button()
+            .on_press(move || drop(open_url(url.clone())))
+            .role(AccessibilityRole::Link)
+            .accessibility_label(spoken)
+            .transition_colors()
+            .duration(motion::INSTANT)
+            .hover(|s| s.bg(move || theme().muted))
+            .active(|s| s.bg(move || theme().secondary))
+            .focus_visible(focus_ring_inset)
+            .child(line())
+            .into_element(),
+    }
 }
 
 /// A line of facts under a pane's title: a glyph in `tone` and a Meta
@@ -2954,6 +2958,17 @@ pub fn commit_line(
             ),
         )
 }
+
+/// A [`commit_line`] whose commit is not here (a pull request's commit
+/// missing from the history read): dimmed while `away`, with `why` as its
+/// tooltip, saying what a press does instead.
+pub fn away_line(line: View, away: impl Fn() -> bool + Copy + 'static, why: &'static str) -> View {
+    line.opacity(move || if away() { AWAY } else { 1.0 }).tooltip(hint_if(move || SharedString::from(why), away))
+}
+
+/// How faint an [`away_line`] is: clearly quieter than its neighbours, its
+/// words still read.
+const AWAY: f32 = 0.55;
 
 /// The blame gutter's columns (docs/design/finding-things.md, section 2):
 /// sha, author, age, and the line number after the gutter.

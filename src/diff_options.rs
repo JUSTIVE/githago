@@ -2,7 +2,7 @@
 //! D4): unified or split, which whitespace changes it leaves out, how many
 //! unchanged lines it shows around each change, all kept in Settings; and
 //! what a patch read with them says about itself before it is drawn (too
-//! large to draw at once, lines too long to highlight words within). Plain
+//! large to draw at once). Plain
 //! Rust: the diff pane (`shell/diff.rs`) and the store read it.
 
 /// Unified (one over the other) or split (side by side).
@@ -164,37 +164,17 @@ impl DiffOptions {
 pub const LARGE_BYTES: usize = 2 * 1024 * 1024;
 /// A patch over this many lines waits for Show anyway.
 pub const LARGE_LINES: usize = 20_000;
-/// A changed line longer than this (characters) gets no highlight of the
-/// words changed within it.
-pub const INLINE_MAX_CHARS: usize = 500;
-
 /// What a patch says about itself before it is drawn, read off the engine
 /// thread with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PatchFacts {
     pub bytes: usize,
     pub lines: usize,
-    /// A changed (`+` or `-`) line is longer than [`INLINE_MAX_CHARS`].
-    pub long_lines: bool,
 }
 
 impl PatchFacts {
     pub fn of(patch: &str) -> Self {
-        let mut lines = 0;
-        let mut long_lines = false;
-        for line in patch.lines() {
-            lines += 1;
-            if !long_lines
-                && line.len() > INLINE_MAX_CHARS
-                && (line.starts_with('+') || line.starts_with('-'))
-                && !line.starts_with("+++ ")
-                && !line.starts_with("--- ")
-                && line.chars().count() > INLINE_MAX_CHARS + 1
-            {
-                long_lines = true;
-            }
-        }
-        Self { bytes: patch.len(), lines, long_lines }
+        Self { bytes: patch.len(), lines: patch.lines().count() }
     }
 
     /// Too large to draw before the user asks.
@@ -207,13 +187,14 @@ impl PatchFacts {
     pub fn notice(self) -> String {
         format!("This diff is large ({}, {} lines).", byte_size(self.bytes as u64), thousands(self.lines))
     }
+}
 
-    /// Whether the words changed within a pair of changed lines are
-    /// highlighted: not when a changed line is too long for it to be worth
-    /// it (a minified or generated file).
-    pub fn highlights_words(self) -> bool {
-        !self.long_lines
-    }
+/// Whether a finished diff load still answers what is shown: the source
+/// and the options' git arguments it was `asked` with are the ones `now`.
+/// One that does not is dropped, so an older load landing last never
+/// replaces the diff of a newer source or option.
+pub fn still_asked<S: PartialEq>(asked: &(S, Vec<String>), now: (Option<&S>, &[String])) -> bool {
+    now.0 == Some(&asked.0) && now.1 == asked.1.as_slice()
 }
 
 /// `1.2 KB`, `3.1 MB`, `512 bytes`.
@@ -289,24 +270,28 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_counts_its_size_and_long_changed_lines() {
+    fn a_patch_counts_its_size() {
         let short = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
         let f = PatchFacts::of(short);
         assert_eq!(f.lines, 6);
         assert_eq!(f.bytes, short.len());
-        assert!(!f.large() && f.highlights_words());
+        assert!(!f.large());
+    }
 
-        // An unchanged line of any length keeps the highlight; a changed
-        // one over the cap loses it; exactly the cap keeps it.
-        let long = "x".repeat(INLINE_MAX_CHARS + 1);
-        assert!(PatchFacts::of(&format!("@@ -1 +1 @@\n {long}\n-a\n+b\n")).highlights_words());
-        assert!(!PatchFacts::of(&format!("@@ -1 +1 @@\n-{long}\n+b\n")).highlights_words());
-        assert!(!PatchFacts::of(&format!("@@ -1 +1 @@\n-a\n+{long}\n")).highlights_words());
-        let at_cap = "x".repeat(INLINE_MAX_CHARS);
-        assert!(PatchFacts::of(&format!("@@ -1 +1 @@\n-a\n+{at_cap}\n")).highlights_words());
-        // Characters, not bytes: 500 three-byte characters are not long.
-        let wide = "가".repeat(INLINE_MAX_CHARS);
-        assert!(PatchFacts::of(&format!("@@ -1 +1 @@\n-a\n+{wide}\n")).highlights_words());
+    #[test]
+    fn a_load_for_another_source_or_options_is_dropped() {
+        let args = |o: DiffOptions| o.git_args();
+        let ws = DiffOptions { whitespace: Whitespace::All, ..DiffOptions::default() };
+        let asked = ("a.txt", args(DiffOptions::default()));
+        assert!(still_asked(&asked, (Some(&"a.txt"), &args(DiffOptions::default()))));
+        // The whitespace option changed while it read: an older load.
+        assert!(!still_asked(&asked, (Some(&"a.txt"), &args(ws))));
+        // Another file, or the diff closed.
+        assert!(!still_asked(&asked, (Some(&"b.txt"), &args(DiffOptions::default()))));
+        assert!(!still_asked(&asked, (None, &args(DiffOptions::default()))));
+        // The layout is no argument: a load stays good across it.
+        let split = DiffOptions { layout: Layout::Split, ..DiffOptions::default() };
+        assert!(still_asked(&asked, (Some(&"a.txt"), &args(split))));
     }
 
     #[test]
@@ -315,9 +300,9 @@ mod tests {
         let f = PatchFacts::of(&many);
         assert!(f.large());
         assert_eq!(f.notice(), "This diff is large (58.6 KB, 20,001 lines).");
-        let big = PatchFacts { bytes: LARGE_BYTES + 1, lines: 10, long_lines: false };
+        let big = PatchFacts { bytes: LARGE_BYTES + 1, lines: 10 };
         assert!(big.large());
-        assert!(!PatchFacts { bytes: LARGE_BYTES, lines: LARGE_LINES, long_lines: false }.large());
+        assert!(!PatchFacts { bytes: LARGE_BYTES, lines: LARGE_LINES }.large());
     }
 
     #[test]
