@@ -2,13 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use nsh_base::DiffLayout;
 use nsh_core::prelude::*;
 
 use crate::ui::controls::glide;
 
 use crate::actions::CommitAction;
+use crate::diff_options::{DiffOptions, PatchFacts};
 use crate::find;
+use crate::image_diff::ImagePair;
 use crate::git::{self, BranchOp, Commit, CommitDetail, DiffSource, Discard, FileChange, Op, Remote, Snapshot, StashOp};
 use crate::github::{self, Hub};
 use crate::graph::{self, Row};
@@ -82,6 +83,24 @@ pub enum Load<T> {
     Loading,
     Ready(T),
     Failed(SharedString),
+}
+
+/// What a patch brings with it, read with it off the engine thread
+/// ([`Store::patch_extra`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PatchExtra {
+    pub facts: PatchFacts,
+    /// An image's old and new versions, instead of "binary file" (D4).
+    pub images: Option<ImagePair>,
+    /// Show anyway was pressed on this file's large diff.
+    pub forced: bool,
+}
+
+impl PatchExtra {
+    /// The patch waits behind a notice: large, and not asked for.
+    pub fn held(&self) -> bool {
+        self.facts.large() && !self.forced && self.images.is_none()
+    }
 }
 
 impl<T> Load<T> {
@@ -359,7 +378,9 @@ pub struct Store {
     pub diff_opens: Signal<u64>,
     /// The diff viewer's patch.
     pub patch: Signal<Load<SharedString>>,
-    pub diff_layout: Signal<DiffLayout>,
+    /// What came with the patch (its size, an image's versions) and
+    /// whether a large one was asked to show anyway.
+    pub patch_extra: Signal<PatchExtra>,
     pub filter: Signal<String>,
     pub file_view: Signal<FileView>,
     pub summary: Signal<String>,
@@ -410,6 +431,11 @@ pub struct Progress {
     /// The files resolved (a Take, Mark resolved) in this operation: what
     /// Abort warns about and Restore conflict offers.
     pub resolved: Signal<Vec<String>>,
+    /// The diff viewer's options, as Settings keeps them (defaults when
+    /// there are no settings): changed by `Prefs::update`, read by every
+    /// tab's diff. Hunks and lines stage only with git's defaults
+    /// (`DiffOptions::stages_parts`).
+    pub options: Memo<DiffOptions>,
 }
 
 /// What the store asks the views to scroll into view or focus. Behind
@@ -535,6 +561,8 @@ impl Store {
             }
             found
         });
+        let settings = use_context::<crate::prefs::Prefs>().map(|p| p.values);
+        let diff_options = computed(move || settings.map_or_else(DiffOptions::default, |s| s.with(|s| s.diff)));
         let this = Self {
             dir: stored(dir),
             snapshot,
@@ -553,7 +581,7 @@ impl Store {
             diff: signal(None),
             diff_opens: signal(0),
             patch: signal(Load::Loading),
-            diff_layout: signal(DiffLayout::Unified),
+            patch_extra: signal(PatchExtra::default()),
             filter: signal(String::new()),
             file_view: signal(FileView::Path),
             summary: signal(String::new()),
@@ -589,6 +617,7 @@ impl Store {
                     hunk: signal(None),
                     stash: signal(None),
                     resolved: signal(Vec::new()),
+                    options: diff_options,
                 },
                 search,
                 Inspect::new(),
@@ -710,17 +739,45 @@ impl Store {
 
     /// Loads the patch whenever the diff's source changes, and again when
     /// the repository is read again (the work tree may have changed).
+    /// The diff options' git arguments (D3) count too: a new layout
+    /// alone reads nothing. With the patch, off the engine thread, come
+    /// its size (a large one waits for Show anyway) and, for an image,
+    /// both its versions (D4).
     fn follow_diff(&self) {
         let this = *self;
+        let options = computed(move || this.diff_options().with(|o| o.git_args()));
         effect(move || {
             this.snapshot.with(|_| ());
             let Some(source) = this.diff.get() else { return };
+            let options = options.get();
             let root = this.root();
             spawn(async move {
-                let result = blocking(move || source.load(&root).map(SharedString::from)).await;
-                this.patch.set(Load::of(result));
+                let result = blocking(move || {
+                    let patch = source.load_with(&root, &options)?;
+                    let facts = PatchFacts::of(&patch);
+                    let images = source.load_images(&root, &patch);
+                    Ok::<_, String>((SharedString::from(patch), facts, images))
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                batch(|| match result {
+                    Ok((patch, facts, images)) => {
+                        this.patch_extra.update(|e| {
+                            e.facts = facts;
+                            e.images = images;
+                        });
+                        this.patch.set(Load::Ready(patch));
+                    }
+                    Err(e) => this.patch.set(Load::Failed(e.into())),
+                });
             });
         });
+    }
+
+    /// Show anyway, on a large diff's notice: drawn until another file's
+    /// diff opens.
+    pub fn show_large_diff(&self) {
+        self.patch_extra.update(|e| e.forced = true);
     }
 
     /// Reads the repository again, off the engine thread. Loads overlap
@@ -1881,6 +1938,7 @@ impl Store {
         let progress = self.progress();
         batch(|| {
             self.patch.set(Load::Loading);
+            self.patch_extra.set(PatchExtra::default());
             self.diff.set(Some(source));
             progress.lines.set(None);
             progress.hunk.set(None);
@@ -1894,6 +1952,11 @@ impl Store {
     /// The open diff's line selection, focused hunk and a stopped stash.
     pub fn progress(&self) -> Progress {
         self.handles.with(|h| h.1)
+    }
+
+    /// The diff viewer's options ([`Progress::options`]).
+    pub fn diff_options(&self) -> Memo<DiffOptions> {
+        self.progress().options
     }
 
     /// What is in progress (tracked): a merge, rebase, cherry-pick,

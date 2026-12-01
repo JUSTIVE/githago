@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use nsh_base::{DiffLayout, diff_view, theme};
+use nsh_base::{diff_view, theme};
 use nsh_core::prelude::*;
 
 use crate::find::{self, Blame, FileCommit};
@@ -86,12 +86,7 @@ fn header(store: Store, moves: DiffMotion) -> impl IntoElement {
                 .flex_row()
                 .gap_1()
                 .style_when(move || !history(), Styled::hidden)
-                .child(segment(Icon::Unified, "Unified", move || store.diff_layout.get() == DiffLayout::Unified, move || {
-                    store.diff_layout.set(DiffLayout::Unified);
-                }))
-                .child(segment(Icon::Split, "Split", move || store.diff_layout.get() == DiffLayout::Split, move || {
-                    store.diff_layout.set(DiffLayout::Split);
-                })),
+                .child(crate::shell::diff::layout_segments(store)),
         )
         .child(
             view()
@@ -148,7 +143,7 @@ fn history_body(store: Store) -> impl IntoElement {
         .child(
             diff_view()
                 .patch(patch)
-                .layout(move || store.diff_layout.get())
+                .layout(move || crate::shell::diff::layout(store))
                 .flex_1()
                 .style_when(move || patch().is_none(), Styled::hidden),
         )

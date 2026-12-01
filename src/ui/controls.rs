@@ -902,6 +902,48 @@ pub fn skeleton_bar(width: impl Into<Length>) -> View {
     view().w(width).h(px(10.0)).flex_shrink_0().rounded(radius::sm()).bg(t::skeleton)
 }
 
+/// One version of an image in its diff (D4): its side's name in Label, the
+/// picture fitted in a `secondary` well (or `missing` there, in Meta, when
+/// there is no picture), and its size and dimensions in Meta under it. A
+/// group named "Before, 1.2 KB · 640 × 480".
+pub fn image_version(
+    side: &'static str,
+    src: impl Fn() -> Option<SharedString> + Copy + 'static,
+    caption: impl Fn() -> SharedString + Copy + 'static,
+    missing: impl Fn() -> SharedString + Copy + 'static,
+) -> View {
+    let spoken = move || {
+        let what = if caption().is_empty() { missing() } else { caption() };
+        SharedString::from(format!("{side}, {what}"))
+    };
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .gap_2()
+        .role(AccessibilityRole::Group)
+        .label(spoken)
+        .child(Type::Eyebrow.apply(text(side.to_uppercase())))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .p_4()
+                .items_center()
+                .justify_center()
+                .rounded(radius::md())
+                .bg(move || theme().secondary)
+                .child(
+                    image(move || nsh_core::element::ImageSrc::from(src().unwrap_or_default()))
+                        .object_fit(ResizeMode::ScaleDown)
+                        .max_w(relative(1.0))
+                        .max_h(relative(1.0))
+                        .style_when(move || src().is_none(), Styled::hidden),
+                )
+                .child(Type::Meta.apply(text(missing)).style_when(move || src().is_some(), Styled::hidden)),
+        )
+        .child(Type::Meta.apply(text(caption)).truncate().style_when(move || caption().is_empty(), Styled::hidden))
+}
+
 /// A pane's empty state: a title (Title, or Hero for the window), a hint
 /// in Meta and an optional action under it, centred at a third of the
 /// pane's height.

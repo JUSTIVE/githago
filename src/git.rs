@@ -1149,6 +1149,8 @@ pub fn snapshot(root: &Path, paths: Option<&[String]>, message: &str) -> Result<
     Ok(stash)
 }
 
+pub use crate::image_diff::Version;
+
 /// What a diff shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffSource {
@@ -1199,9 +1201,16 @@ impl DiffSource {
     ///
     /// git's reason.
     pub fn load_raw(&self, root: &Path) -> Option<Result<Vec<u8>, String>> {
+        self.load_raw_with(root, &[])
+    }
+
+    /// [`DiffSource::load_raw`] with `options` after its `-U3` (a later
+    /// `-U<n>` wins).
+    fn load_raw_with(&self, root: &Path, options: &[String]) -> Option<Result<Vec<u8>, String>> {
         const FLAGS: [&str; 6] = ["--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/"];
         let with = |head: &[&str], tail: &[&str]| -> Vec<String> {
-            head.iter().chain(FLAGS.iter()).chain(tail).map(|s| (*s).to_owned()).collect()
+            let head = head.iter().chain(FLAGS.iter()).map(|s| (*s).to_owned());
+            head.chain(options.iter().cloned()).chain(tail.iter().map(|s| (*s).to_owned())).collect()
         };
         let (args, ok) = match self {
             Self::Unstaged(p) => (with(&[LITERAL, "diff"], &["-M", "--", p]), 0),
@@ -1220,9 +1229,31 @@ impl DiffSource {
     ///
     /// git's reason, or why the file can't be read.
     pub fn load(&self, root: &Path) -> Result<String, String> {
-        if let Some(raw) = self.load_raw(root) {
+        self.load_with(root, &[])
+    }
+
+    /// [`DiffSource::load`] with `options` (`DiffOptions::git_args`:
+    /// whitespace left out, another context size) given to git right
+    /// after its command. With none, a work-tree diff is byte for byte the
+    /// one staging reads ([`DiffSource::load_raw`]). A conflict's regions
+    /// take none.
+    ///
+    /// # Errors
+    ///
+    /// git's reason, or why the file can't be read.
+    pub fn load_with(&self, root: &Path, options: &[String]) -> Result<String, String> {
+        if let Some(raw) = self.load_raw_with(root, options) {
             return raw.map(|b| String::from_utf8_lossy(&b).into_owned());
         }
+        // `args` with `options` after the command (`diff`, `show`,
+        // `diff-tree`, `stash show`), before revisions and paths.
+        let run = |args: &[&str]| -> Result<String, String> {
+            let command = args.iter().position(|a| matches!(*a, "diff" | "show" | "diff-tree")).map_or(0, |i| i + 1);
+            let mut all: Vec<&str> = args[..command].to_vec();
+            all.extend(options.iter().map(String::as_str));
+            all.extend(&args[command..]);
+            git(root, &all)
+        };
         match self {
             Self::Unstaged(_) | Self::Staged(_) | Self::Untracked(_) => unreachable!("read raw above"),
             // A conflict's regions; nothing when none is left. A binary
@@ -1238,19 +1269,20 @@ impl DiffSource {
                 }
                 Ok(crate::hunks::conflict_patch(p, &bytes))
             }
-            Self::AgainstWorkTree(id) => git(root, &["diff", "-M", id]),
-            Self::Stash { id, path: None } => git(root, &["stash", "show", "-p", "-M", "--include-untracked", id])
-                .or_else(|_| git(root, &["stash", "show", "-p", "-M", id])),
+            Self::AgainstWorkTree(id) => run(&["diff", "-M", id]),
+            Self::Stash { id, path: None } => {
+                run(&["stash", "show", "-p", "-M", "--include-untracked", id]).or_else(|_| run(&["stash", "show", "-p", "-M", id]))
+            }
             // `stash show` takes no path: the stash against its base, then
             // its untracked part (a root commit, `^3`) for a new file.
             Self::Stash { id, path: Some(p) } => {
                 let base = format!("{id}^1");
-                let tracked = git(root, &[LITERAL, "diff", "-M", &base, id, "--", p])?;
+                let tracked = run(&[LITERAL, "diff", "-M", &base, id, "--", p])?;
                 let untracked = format!("{id}^3");
                 if !tracked.trim().is_empty() || git(root, &["rev-parse", "--verify", "--quiet", &untracked]).is_err() {
                     return Ok(tracked);
                 }
-                git(root, &[LITERAL, "show", "--format=", "--patch", &untracked, "--", p])
+                run(&[LITERAL, "show", "--format=", "--patch", &untracked, "--", p])
             }
             Self::Commit { id, parent, path } => {
                 let mut args = match parent {
@@ -1261,9 +1293,52 @@ impl DiffSource {
                     args.insert(0, LITERAL);
                     args.extend(["--", p.as_str()]);
                 }
-                git(root, &args)
+                run(&args)
             }
         }
+    }
+
+    /// Where the old and new versions of the file it shows are, for an
+    /// image's diff (D4); `old_path` is its path before a rename, when the
+    /// patch says so. `None` for everything against the work tree, a whole
+    /// commit or stash, and a conflict (whose sides are taken whole). A
+    /// version that is not there (an added file's old side) reads as
+    /// none.
+    pub fn image_versions(&self, old_path: Option<&str>) -> Option<(Option<Version>, Option<Version>)> {
+        let path = self.path()?.to_owned();
+        let old = old_path.unwrap_or(&path).to_owned();
+        let blob = |rev: &str, p: &str| Some(Version::Blob(format!("{rev}:{p}")));
+        Some(match self {
+            // `:path` is the index's.
+            Self::Unstaged(_) => (blob("", &old), Some(Version::WorkTree(path))),
+            Self::Staged(_) => (blob("HEAD", &old), blob("", &path)),
+            Self::Untracked(_) => (None, Some(Version::WorkTree(path))),
+            Self::Commit { id, parent, .. } => (parent.as_deref().and_then(|p| blob(p, &old)), blob(id, &path)),
+            Self::Stash { id, .. } => (blob(&format!("{id}^1"), &old), blob(id, &path)),
+            Self::AgainstWorkTree(_) | Self::Conflict(_) => return None,
+        })
+    }
+
+    /// An image's two versions (D4), read: `None` when it shows no single
+    /// image file, or neither version is an image. A new file of a stash
+    /// is in its untracked part (`^3`).
+    pub fn load_images(&self, root: &Path, patch: &str) -> Option<crate::image_diff::ImagePair> {
+        let file = self.path()?;
+        let by_name = crate::image_diff::image_type(file);
+        let binary = patch.lines().any(|l| l.starts_with("Binary files ") || l == "GIT binary patch");
+        if by_name.is_none() && !binary {
+            return None;
+        }
+        let old_path = patch.lines().find_map(|l| l.strip_prefix("rename from "));
+        let (old, new) = self.image_versions(old_path)?;
+        let read = |v: &Option<Version>| v.as_ref().and_then(|v| crate::image_diff::read(root, v, by_name));
+        let mut pair = crate::image_diff::ImagePair { old: read(&old), new: read(&new) };
+        if pair.new.is_none()
+            && let Self::Stash { id, .. } = self
+        {
+            pair.new = read(&Some(Version::Blob(format!("{id}^3:{file}"))));
+        }
+        (pair.old.is_some() || pair.new.is_some()).then_some(pair)
     }
 }
 
@@ -2253,6 +2328,89 @@ mod tests {
             .load(&dir)
             .unwrap();
         assert!(patch.contains("-one") && patch.contains("+two"), "{patch}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The diff options (D3) reach every kind of diff; with none, a
+    /// work-tree diff is the one staging reads.
+    #[test]
+    fn diff_options_reach_git() {
+        use std::fmt::Write as _;
+
+        use crate::diff_options::{Context, DiffOptions, Whitespace};
+        let dir = std::env::temp_dir().join(format!("githago-diff-options-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet", "-b", "main"]).unwrap();
+        git(&dir, &["config", "user.name", "Test"]).unwrap();
+        git(&dir, &["config", "user.email", "test@example.com"]).unwrap();
+        let body: String = (1..=30).fold(String::new(), |mut s, n| {
+            let _ = writeln!(s, "line {n}");
+            s
+        });
+        std::fs::write(dir.join("a.txt"), &body).unwrap();
+        Op::Stage(vec![]).run(&dir).unwrap();
+        Op::Commit { message: "First".into(), amend: false }.run(&dir).unwrap();
+        // Line 5 indented (whitespace only), line 20 changed.
+        let changed = body.replace("line 5\n", "    line 5\n").replace("line 20\n", "LINE 20\n");
+        std::fs::write(dir.join("a.txt"), &changed).unwrap();
+        let opts = |whitespace, context| DiffOptions { whitespace, context, ..DiffOptions::default() }.git_args();
+        let source = DiffSource::Unstaged("a.txt".into());
+
+        let plain = source.load_with(&dir, &[]).unwrap();
+        assert_eq!(plain.as_bytes(), source.load_raw(&dir).unwrap().unwrap(), "no options: the diff staging reads");
+        assert!(plain.contains("+    line 5"), "{plain}");
+        let ignored = source.load_with(&dir, &opts(Whitespace::All, Context::Three)).unwrap();
+        assert!(!ignored.contains("line 5\n+") && !ignored.contains("+    line 5") && ignored.contains("+LINE 20"), "{ignored}");
+        assert!(source.load_with(&dir, &opts(Whitespace::Amount, Context::Three)).unwrap().contains("+    line 5"), "-b keeps new indentation");
+
+        let zero = source.load_with(&dir, &opts(Whitespace::Show, Context::None)).unwrap();
+        assert!(zero.contains("@@ -20 +20 @@"), "{zero}");
+        let whole = source.load_with(&dir, &opts(Whitespace::Show, Context::WholeFile)).unwrap();
+        assert!(whole.contains("@@ -1,30 +1,30 @@"), "{whole}");
+
+        // A commit's diff takes them after its command too.
+        Op::Stage(vec![]).run(&dir).unwrap();
+        Op::Commit { message: "Second".into(), amend: false }.run(&dir).unwrap();
+        let id = git(&dir, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+        let parent = Some(git(&dir, &["rev-parse", "HEAD~1"]).unwrap().trim().to_owned());
+        let commit = DiffSource::Commit { id, parent, path: Some("a.txt".into()) };
+        let shown = commit.load_with(&dir, &opts(Whitespace::All, Context::Ten)).unwrap();
+        assert!(!shown.contains("+    line 5") && shown.contains("@@ -10,21 +10,21 @@"), "{shown}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An image's versions, for each kind of diff of one file (D4).
+    #[test]
+    fn image_versions_by_source() {
+        use crate::image_diff::tests::png;
+        let dir = std::env::temp_dir().join(format!("githago-diff-images-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet", "-b", "main"]).unwrap();
+        git(&dir, &["config", "user.name", "Test"]).unwrap();
+        git(&dir, &["config", "user.email", "test@example.com"]).unwrap();
+        std::fs::write(dir.join("logo.png"), png(16, 8)).unwrap();
+        Op::Stage(vec![]).run(&dir).unwrap();
+        Op::Commit { message: "First".into(), amend: false }.run(&dir).unwrap();
+        std::fs::write(dir.join("logo.png"), png(32, 24)).unwrap();
+        std::fs::write(dir.join("new.png"), png(4, 4)).unwrap();
+
+        let source = DiffSource::Unstaged("logo.png".into());
+        let pair = source.load_images(&dir, &source.load(&dir).unwrap()).unwrap();
+        assert_eq!(pair.old.as_ref().and_then(|s| s.dimensions), Some((16, 8)));
+        assert_eq!(pair.new.as_ref().and_then(|s| s.dimensions), Some((32, 24)));
+        let untracked = DiffSource::Untracked("new.png".into());
+        let pair = untracked.load_images(&dir, &untracked.load(&dir).unwrap()).unwrap();
+        assert!(pair.old.is_none());
+        assert_eq!(pair.new.map(|s| (s.mime, s.dimensions)), Some(("image/png", Some((4, 4)))));
+
+        Op::Stage(vec!["logo.png".into()]).run(&dir).unwrap();
+        let staged = DiffSource::Staged("logo.png".into());
+        let pair = staged.load_images(&dir, &staged.load(&dir).unwrap()).unwrap();
+        assert_eq!((pair.old.unwrap().dimensions, pair.new.unwrap().dimensions), (Some((16, 8)), Some((32, 24))));
+        assert_eq!(DiffSource::Unstaged("a.txt".into()).load_images(&dir, "+text\n"), None, "not an image");
+        assert_eq!(DiffSource::AgainstWorkTree("HEAD".into()).image_versions(None), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

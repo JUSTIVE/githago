@@ -2,7 +2,9 @@
 
 pub mod actions;
 mod commands;
+pub mod diff_options;
 mod find;
+pub mod image_diff;
 pub mod git;
 pub mod github;
 pub mod graph;

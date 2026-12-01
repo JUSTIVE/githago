@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::diff_options::DiffOptions;
 use crate::git::PullStrategy;
 use crate::ui::theme::Accent;
 
@@ -83,6 +84,9 @@ pub struct Settings {
     /// the stash pane, a file's history), set by dragging its leading
     /// edge: [`side_pane::MIN`] to [`side_pane::MAX`].
     pub side_pane_width: f32,
+    /// The diff viewer's layout, whitespace and context (D1, D3), chosen
+    /// in its header.
+    pub diff: DiffOptions,
 }
 
 impl Default for Settings {
@@ -94,6 +98,7 @@ impl Default for Settings {
             pull: PullStrategy::FastForward,
             auto_fetch_minutes: None,
             side_pane_width: side_pane::DEFAULT,
+            diff: DiffOptions::default(),
         }
     }
 }
@@ -246,9 +251,15 @@ mod tests {
             pull: PullStrategy::Rebase,
             auto_fetch_minutes: Some(15),
             side_pane_width: 512.0,
+            diff: DiffOptions {
+                layout: crate::diff_options::Layout::Split,
+                whitespace: crate::diff_options::Whitespace::All,
+                context: crate::diff_options::Context::Ten,
+            },
         };
         settings.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(r#""layout": "split""#) && text.contains(r#""whitespace": "all""#), "{text}");
         assert!(text.contains(r#""pull": "rebase""#), "{text}");
         assert!(text.contains(r#""accent": "teal""#), "{text}");
         assert!(text.contains(r#""appearance": "dark""#), "{text}");
