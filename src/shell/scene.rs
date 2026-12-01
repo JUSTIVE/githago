@@ -13,6 +13,7 @@
 //! | `load-error` | the error bar, as a failed read of the repository leaves it |
 //! | `loading` | a load in flight for good: the Refresh glyph turning |
 //! | `first-load` | the first read held for good: the skeletons |
+//! | `history-fanned` | the first commit with two or more refs selected, the list with the keyboard: its ref stack fanned out |
 //! | `wip` | the work in progress selected (shoot a repository with changes) |
 //! | `empty-window` | no repository open |
 //! | `empty-repo` | the history (shoot a fresh `git init`: "No commits yet") |
@@ -127,6 +128,14 @@ pub fn apply(store: Store) {
         "loading" => {
             store.loading.set(true);
             store.refreshing.set(true);
+        }
+        "history-fanned" => {
+            let remote = store.snapshot.with_untracked(|s| s.remote.clone());
+            let row = store.with_listed_untracked(|c| c.iter().position(|c| c.decorations(&remote).len() >= 2));
+            if let Some(row) = row {
+                store.select_row(Some(row));
+                store.focus().history.set(true);
+            }
         }
         "wip" => store.select(None),
         "dock-counts" | "dock-running" => {
