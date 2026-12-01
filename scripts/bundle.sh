@@ -86,11 +86,13 @@ EOF
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
 # Ad-hoc ("-") unless SIGN_IDENTITY names a real identity, which also
-# gets the hardened runtime that notarization requires.
+# gets the hardened runtime that notarization requires. The bundle holds
+# one executable and no nested code, so a real identity signs it alone:
+# --deep is not for distribution signing (Apple, TN2206).
 if [ "$identity" = "-" ]; then
   codesign --force --deep -s - "$app"
 else
-  codesign --force --deep --options runtime --timestamp -s "$identity" "$app"
+  codesign --force --options runtime --timestamp -s "$identity" "$app"
 fi
 codesign -v "$app"
 
