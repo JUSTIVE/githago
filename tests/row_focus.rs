@@ -138,9 +138,20 @@ fn the_focus_follows_a_rows_own_action() -> Result<(), String> {
     app.wait(Duration::from_millis(200))?;
     assert_eq!(focused(&mut app)?.as_deref(), Some("Delete branch b-renamed?"), "the renamed row");
 
-    // ⌘⌫ deletes it (merged: one alert): the next row has the focus.
-    act(&mut app)?;
-    app.wait_for_gone("label:b-renamed", WAIT)?;
+    // ⌘⌫ deletes it (merged: one alert): the next row has the focus. The
+    // rename's own read may still hold the busy gate, which ignores the
+    // key; pressing again until the row goes is safe for the same reason
+    // (a delete under way holds the gate too).
+    let start = std::time::Instant::now();
+    loop {
+        act(&mut app)?;
+        if app.wait_for_gone("label:b-renamed", Duration::from_millis(1500)).is_ok() {
+            break;
+        }
+        if start.elapsed() > WAIT {
+            return Err("b-renamed was never deleted".into());
+        }
+    }
     app.wait(Duration::from_millis(200))?;
     assert_eq!(focused(&mut app)?.as_deref(), Some("Delete branch b-three?"), "the next row");
 
