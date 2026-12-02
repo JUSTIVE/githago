@@ -101,6 +101,9 @@ fn step_bar(now: Option<usize>, n: usize, key: &str) -> Option<usize> {
     })
 }
 
+/// The widest a bar gets.
+const BAR_MAX: f32 = 28.0;
+
 fn paint_bars(counts: &[usize], max: usize, width: f32, height: f32, hovered: Option<usize>, grow: &AnimatedValue) -> Painter {
     let mut p = Painter::new();
     if width <= 0.0 || counts.is_empty() {
@@ -110,7 +113,9 @@ fn paint_bars(counts: &[usize], max: usize, width: f32, height: f32, hovered: Op
     p = p.fill_color(color(theme().border)).fill_rect(0.0, base, width, 1.0);
     let slot = width / counts.len() as f32;
     let gap = (slot * 0.25).min(4.0);
-    let bar = (slot - gap).max(1.0);
+    // A few buckets (a young repository, a short range) keep bars a bar's
+    // width, centred in their slot, not one block across the chart.
+    let bar = (slot - gap).clamp(1.0, BAR_MAX);
     let corner = radius::sm().0.min(bar / 2.0);
     // Raised from the baseline: drawn upward from 0, scaled by `grow`.
     p = p.save().translate(0.0, base).scale(1.0, grow);
@@ -123,7 +128,7 @@ fn paint_bars(counts: &[usize], max: usize, width: f32, height: f32, hovered: Op
             Some(at) if at != i => series().opacity(0.45),
             _ => series(),
         };
-        let x = i as f32 * slot + gap / 2.0;
+        let x = i as f32 * slot + (slot - bar) / 2.0;
         p = p
             .begin_path()
             .round_rect_corners(
