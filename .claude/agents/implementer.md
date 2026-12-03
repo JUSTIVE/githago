@@ -48,3 +48,5 @@ Do not commit or push; the workflow does that after review.
 Report: the files changed and why, the commands you ran and their results (test
 counts, clippy warning count), screenshots you took (paths), and anything you could
 not do or verify.
+
+Close every githago window you launch yourself (`cargo run`, `target/debug/githago`, the bundled app) before you return: kill the pid you started. `scripts/shot.sh` closes its own.

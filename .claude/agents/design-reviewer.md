@@ -30,3 +30,5 @@ Report findings as a list, each with: severity (`blocker`: breaks a criterion or
 system; `major`: visibly wrong; `minor`: polish), where (file:line or screenshot path
 and region), what is wrong, and what it should be. Then the criteria you verified as
 met, with the screenshot that shows each. Do not edit files.
+
+Close every githago window you launch yourself (`cargo run`, `target/debug/githago`, the bundled app) before you return: kill the pid you started. `scripts/shot.sh` closes its own.

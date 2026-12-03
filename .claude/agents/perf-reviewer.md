@@ -39,3 +39,5 @@ Report findings, each with: severity (`blocker`: visible stutter or freezes on a
 repository; `major`: measurable regression; `minor`), where (file:line), the
 measurement (before / after, repository, machine notes), why, and a suggested fix.
 Then what you measured and found fine.
+
+Close every githago window you launch yourself (`cargo run`, `target/debug/githago`, the bundled app) before you return: kill the pid you started. `scripts/shot.sh` closes its own.

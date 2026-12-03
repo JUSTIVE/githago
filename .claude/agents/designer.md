@@ -54,3 +54,5 @@ the feature itself; that is the implementer's job.
 
 Report: the brief's path, a one-paragraph summary, the acceptance criteria, and any
 `ui`/`theme.json` changes you made.
+
+Close every githago window you launch yourself (`cargo run`, `target/debug/githago`, the bundled app) before you return: kill the pid you started. `scripts/shot.sh` closes its own.
