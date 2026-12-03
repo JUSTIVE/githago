@@ -133,15 +133,26 @@ pub fn rail_selection() -> AdaptiveColor {
 pub fn selection() -> AdaptiveColor {
     theme().selection()
 }
-/// A dock action's fill while it runs: the accent's tint in dark; in
-/// light, where that tint (and the selection, a step from it) all but
-/// vanishes on the `secondary` pill, the accent itself at
-/// [`DOCK_RUNNING_LIGHT`], a step stronger.
-pub fn dock_running() -> AdaptiveColor {
-    AdaptiveColor { light: theme().primary.opacity(DOCK_RUNNING_LIGHT).light, dark: theme().accent.dark }
+/// Inverted floating dock surface: dark charcoal in light mode, crisp white in dark mode.
+pub fn dock_bg() -> AdaptiveColor {
+    token("dock-bg")
 }
-/// The accent's share of a running dock action's fill in light.
-pub const DOCK_RUNNING_LIGHT: f32 = 0.12;
+pub fn dock_border() -> AdaptiveColor {
+    token("dock-border")
+}
+pub fn dock_fg() -> AdaptiveColor {
+    token("dock-fg")
+}
+pub fn dock_muted() -> AdaptiveColor {
+    token("dock-muted")
+}
+pub fn dock_hover() -> AdaptiveColor {
+    token("dock-hover")
+}
+/// A dock action's fill while it runs: primary accent tint over the inverted dock surface.
+pub fn dock_running() -> AdaptiveColor {
+    theme().primary.opacity(0.22)
+}
 
 /// The color of graph lane `i`. The eight hues are ordered so that
 /// neighbouring lanes alternate warm and cool; each holds at least 3:1
@@ -380,9 +391,9 @@ pub const PALETTE_MAX_H: f32 = 480.0;
 /// graph"). One canvas per row draws it.
 pub mod graph {
     /// The pitch of a lane while the graph has up to [`ROOMY_LANES`] lanes.
-    pub const PITCH: f32 = 22.0;
+    pub const PITCH: f32 = 24.0;
     /// The narrowest pitch: wider graphs keep it and grow.
-    pub const PITCH_MIN: f32 = 12.0;
+    pub const PITCH_MIN: f32 = 16.0;
     /// Up to this many lanes the graph keeps [`PITCH`]; past it the pitch
     /// shrinks so the graph stays [`ROOMY_LANES`] × [`PITCH`] wide, down to
     /// [`PITCH_MIN`].
@@ -391,8 +402,8 @@ pub mod graph {
     pub const INSET: f32 = 12.0;
     /// A lane's stroke.
     pub const LINE: f32 = 2.0;
-    /// A commit's disc at [`PITCH`]; see [`node`] for narrower pitches.
-    pub const NODE: f32 = 10.0;
+    /// A commit's avatar dot diameter at [`PITCH`]; see [`node`] for narrower pitches.
+    pub const NODE: f32 = 18.0;
     /// The ring around HEAD's node: its stroke and the gap inside it.
     pub const HEAD_RING: f32 = 1.5;
     pub const HEAD_GAP: f32 = 2.0;
@@ -407,10 +418,10 @@ pub mod graph {
         if lanes <= ROOMY_LANES { PITCH } else { (PITCH * ROOMY_LANES as f32 / lanes as f32).max(PITCH_MIN) }
     }
 
-    /// A commit's disc (and a merge's ring) at `pitch`: 10 pt, never
-    /// closer than 2 pt to a neighbouring lane's line, never under 6 pt.
+    /// A commit's avatar dot (and a merge's ring) at `pitch`: 18 pt, never
+    /// closer than 4 pt to a neighbouring lane's line, never under 12 pt.
     pub fn node(pitch: f32) -> f32 {
-        NODE.min(pitch - 2.0).max(6.0)
+        NODE.min(pitch - 4.0).max(12.0)
     }
 
     /// The graph column's width for `lanes` lanes.
@@ -419,9 +430,8 @@ pub mod graph {
         lanes.max(1) as f32 * pitch(lanes.max(1)) + 2.0 * INSET
     }
 
-    /// A merge's ring is never under this across, so its hollow stays at
-    /// least 4 pt wide at the narrowest pitch.
-    pub const MERGE_MIN: f32 = 8.0;
+    /// A merge's ring is never under this across.
+    pub const MERGE_MIN: f32 = 12.0;
     /// A merge ring's stroke once the pitch has narrowed its node.
     pub const MERGE_LINE_THIN: f32 = 1.5;
 
@@ -652,10 +662,10 @@ mod tests {
 
     #[test]
     fn the_graph_column_has_one_width_for_every_row() {
-        // 24 lanes at pitch 12 (min pitch).
-        assert_eq!(pitch(24), 12.0);
-        assert_eq!(width(24), 24.0 * 12.0 + 2.0 * INSET);
-        assert_eq!(width(1), 22.0 + 2.0 * INSET);
+        // 24 lanes at pitch 16 (min pitch).
+        assert_eq!(pitch(24), 16.0);
+        assert_eq!(width(24), 24.0 * 16.0 + 2.0 * INSET);
+        assert_eq!(width(1), 24.0 + 2.0 * INSET);
         assert_eq!(width(0), width(1));
     }
 

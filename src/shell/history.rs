@@ -351,13 +351,6 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: bool, enter: Option<&Parts>) -
             .line_dash(&[]);
     }
     p = pop_at(end_part(p, enter), enter, x, m);
-    let r = g::mark(geo.pitch, merge) / 2.0;
-    p = if merge {
-        let stroke = g::merge_line(geo.pitch);
-        p.begin_path().arc(x, m, r - stroke / 2.0, 0.0, TAU).line_width(stroke).stroke_color(ink(lane)).stroke()
-    } else {
-        p.begin_path().arc(x, m, r, 0.0, TAU).fill_color(ink(lane)).fill()
-    };
     if info.head {
         p = p
             .begin_path()
@@ -367,6 +360,67 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: bool, enter: Option<&Parts>) -
             .stroke();
     }
     end_part(p, enter)
+}
+
+/// Author avatar badge positioned directly over the commit's graph dot.
+fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Parts>) -> View {
+    let geom = computed(move || {
+        let lanes = store.lanes.get();
+        info.with(|i| {
+            let i = i.as_ref()?;
+            let merge = i.row.is_merge();
+            let geo = g::geometry(lanes, i.head, merge);
+            let lane = i.row.lane as usize;
+            let d = g::mark(geo.pitch, merge);
+            let x = geo.x(lane) - d / 2.0;
+            let y = geo.mid() - d / 2.0;
+            Some((x, y, d, lane, i.hue, merge, i.first_letter.clone()))
+        })
+    });
+    let dot = view()
+        .absolute()
+        .left(move || px(geom.with(|g| g.as_ref().map_or(0.0, |g| g.0))))
+        .top(move || px(geom.with(|g| g.as_ref().map_or(0.0, |g| g.1))))
+        .w(move || px(geom.with(|g| g.as_ref().map_or(0.0, |g| g.2))))
+        .h(move || px(geom.with(|g| g.as_ref().map_or(0.0, |g| g.2))))
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .style_when(move || geom.with(Option::is_none), Styled::hidden)
+        .bg(move || {
+            geom.with(|g| match g {
+                Some((_, _, _, _, _, true, _)) => theme().background,
+                Some((_, _, _, _, hue, false, _)) => t::avatar_color(*hue),
+                None => theme().background.opacity(0.0),
+            })
+        })
+        .style_with(move |s| {
+            let merge = geom.with(|g| g.as_ref().is_some_and(|g| g.5));
+            let lane = geom.with(|g| g.as_ref().map_or(0, |g| g.3));
+            if merge {
+                s.border_2().border_color(move || t::lane(lane))
+            } else {
+                s.border_1().border_color(move || t::lane(lane))
+            }
+        })
+        .child(
+            text(move || geom.with(|g| g.as_ref().map(|g| g.6.clone()).unwrap_or_default()))
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .number_of_lines(1)
+                .text_color(move || {
+                    geom.with(|g| match g {
+                        Some((_, _, _, _, hue, true, _)) => t::avatar_color(*hue),
+                        _ => theme().primary_foreground,
+                    })
+                }),
+        );
+    match enter {
+        Some(e) => dot.bind_opacity(&e.alpha),
+        None => dot,
+    }
 }
 
 /// The work in progress's graph: a hollow muted ring in HEAD's column,
@@ -679,18 +733,25 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                 .into_element()
         })))
         .child(
-            canvas(move || {
-                let lanes = store.lanes.get();
-                let wip = wip_above.get();
-                // Drawn plainly once the entrance is over.
-                let enter = enter.as_ref().filter(|_| untracked(|| store.wave()));
-                info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip && i.head, enter)))
-            })
-            .w(move || px(fit.get().graph))
-            .h(px(t::ROW_H))
-            .flex_shrink_0()
-            .overflow_hidden()
-            .accessibility_elements_hidden(true),
+            view()
+                .relative()
+                .w(move || px(fit.get().graph))
+                .h(px(t::ROW_H))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .accessibility_elements_hidden(true)
+                .child(
+                    canvas(move || {
+                        let lanes = store.lanes.get();
+                        let wip = wip_above.get();
+                        // Drawn plainly once the entrance is over.
+                        let enter = enter.as_ref().filter(|_| untracked(|| store.wave()));
+                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip && i.head, enter)))
+                    })
+                    .w(percentage(1.0))
+                    .h(percentage(1.0)),
+                )
+                .child(graph_avatar_dot(store, info, enter)),
         )
         // The author, date and id give way to the summary as the history
         // narrows; the row's label still says them.

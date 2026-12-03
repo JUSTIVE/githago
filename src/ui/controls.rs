@@ -117,7 +117,9 @@ fn press(scale: f32) -> f32 {
 /// dims to 0.4 while disabled.
 fn icon_frame(label: SharedString, sz: IconSize) -> nsh_base::ButtonElement {
     let dock = sz == IconSize::Dock;
-    let wash = move || if dock { theme().input } else { theme().secondary };
+    let wash = move || if dock { t::dock_hover() } else { theme().secondary };
+    let rest_fg = move || if dock { t::dock_muted() } else { theme().muted_foreground };
+    let hover_fg = move || if dock { t::dock_fg() } else { theme().foreground };
     base_button()
         .accessibility_label(label)
         .items_center()
@@ -125,9 +127,9 @@ fn icon_frame(label: SharedString, sz: IconSize) -> nsh_base::ButtonElement {
         .size(px(sz.box_size()))
         .flex_shrink_0()
         .rounded(if dock { px(t::dock::BUTTON / 2.0) } else { radius::md() })
-        .text_color(move || theme().muted_foreground)
+        .text_color(rest_fg)
         .map(|b| if dock { b.transition().duration(motion::INSTANT).ease_out() } else { b.transition_colors().duration(motion::INSTANT) })
-        .hover(move |s| s.bg(wash).text_color(move || theme().foreground))
+        .hover(move |s| s.bg(wash).text_color(hover_fg))
         .active(move |s| s.bg(wash).scale(press(motion::PRESS_ICON)))
         .focus_visible(focus_ring)
         .disabled_style(move |s| s.opacity(if dock { 0.4 } else { 0.35 }).bg(move || theme().background.opacity(0.0)))
@@ -179,9 +181,9 @@ pub fn dock_bar(label: &'static str, groups: impl IntoIterator<Item = View>) -> 
         .h(px(t::dock::H))
         .px(px(t::dock::PAD))
         .rounded(px(t::dock::H / 2.0))
-        .bg(move || theme().secondary)
+        .bg(t::dock_bg)
         .border_1()
-        .border_color(move || theme().input)
+        .border_color(t::dock_border)
         .role(AccessibilityRole::Toolbar)
         .label(label)
         .children(groups)
@@ -236,13 +238,13 @@ pub fn dock_action(
         .px(px(t::dock::ACTION_PX))
         .flex_shrink_0()
         .rounded(px(t::dock::BUTTON / 2.0))
-        .text_color(move || theme().foreground)
+        .text_color(t::dock_fg)
         .bg(fill)
         .transition()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(move || theme().input))
-        .active(|s| s.bg(move || theme().input).scale(press(motion::PRESS)))
+        .hover(|s| s.bg(t::dock_hover))
+        .active(|s| s.bg(t::dock_hover).scale(press(motion::PRESS)))
         .focus_visible(focus_ring)
         .disabled_style(move |s| s.bg(fill).opacity(move || if running() { 1.0_f32 } else { 0.4 }))
         .child(
