@@ -102,7 +102,10 @@ phase('Implement')
 const briefNote = design
   ? `Build it from the design brief at ${design.brief_path}. Its acceptance criteria:\n- ${design.acceptance.join('\n- ')}\n`
   : 'There is no design brief: this is a change without a visible surface.\n'
-let impl = await agent(`Implement this githago change:\n\n${request}\n\n${briefNote}`, {
+const TESTS_RULE =
+  '\nReport tests_passed true when every test passes, or when the only failing tests also fail on HEAD without the change ' +
+  '(check that by running them on HEAD, e.g. in a scratch worktree); name those pre-existing failures in test_summary.'
+let impl = await agent(`Implement this githago change:\n\n${request}\n\n${briefNote}${TESTS_RULE}`, {
   label: 'implementer',
   phase: 'Implement',
   ...IMPL_OPTS,
@@ -168,7 +171,7 @@ while (open.length && round < maxRounds) {
   const list = open.map((f, i) => `${i + 1}. [${f.reviewer} · ${f.severity}] ${f.where}: ${f.problem}\n   fix: ${f.fix}${f.evidence ? `\n   evidence: ${f.evidence}` : ''}`).join('\n')
   const fixed = await agent(
     `Fix these review findings on the uncommitted githago change (${request}). ` +
-      `Fix the cause, not the check; if you disagree with a finding, leave it and say why.\n\n${list}`,
+      `Fix the cause, not the check; if you disagree with a finding, leave it and say why.${TESTS_RULE}\n\n${list}`,
     { label: `implementer fix (round ${round})`, phase: 'Fix', ...IMPL_OPTS, schema: IMPL },
   )
   if (!fixed) break
