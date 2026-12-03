@@ -22,13 +22,13 @@ Where githago spends time:
 
 Measure, don't guess:
 - `cargo build --release`, then time the work on a big repository
-  (`/Users/ben/git/personal/open-webui`, thousands of commits and tags), e.g. a small
+  (`/Users/biscuit/git/cookieplace/crepe`, thousands of commits and tags), e.g. a small
   bench in the scratchpad that calls `githago::git::Snapshot::load` and
   `githago::graph::layout` and prints durations, or `/usr/bin/time -l` for peak memory.
 - Count git processes: wrap `git` with a logging shim earlier in `PATH` for one run.
 - nsh's trace: `nsh test --trace` / the testing guide
   (`/Users/ben/git/personal/_vendor/nsh/skills/nsh/references/rust-testing.md`), or a
-  headless test that times a flow.
+  headless test that times a flow (the nsh skills live at `/Users/ben/git/personal/_vendor/nsh/skills/` on the author's machine; where that folder is missing, use the crate source under `~/.cargo/registry/src/*/nsh-*-0.6.1/` and githago's own code as the reference instead).
 Compare against the parent commit (`git stash` or a worktree) when the question is
 "did this change make it slower".
 

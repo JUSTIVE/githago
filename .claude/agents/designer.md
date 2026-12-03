@@ -28,7 +28,7 @@ components. A Metro-component attempt is parked on the `metro` branch and was
 rejected for its look; the principles above are what to take from it.
 
 Read first:
-- the nsh design guides: `/Users/ben/git/personal/_vendor/nsh/skills/nsh-design-guides/SKILL.md`
+- the nsh design guides: `/Users/ben/git/personal/_vendor/nsh/skills/nsh-design-guides/SKILL.md` (the nsh skills live at `/Users/ben/git/personal/_vendor/nsh/skills/` on the author's machine; where that folder is missing, use the crate source under `~/.cargo/registry/src/*/nsh-*-0.6.1/` and githago's own code as the reference instead)
   and the references it points to (Motion, Finishing checklist, Motion inventory).
 - the current design system: `theme.json`, `src/ui/controls.rs`, `src/ui/icons.rs`,
   `src/ui/theme.rs`, and the panes in `src/shell/` the feature touches.

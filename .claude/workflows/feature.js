@@ -12,16 +12,19 @@ export const meta = {
 }
 
 // args: a string (the request), or
-//   { request, visual = true, repo, maxRounds = 2, ship = true }
+//   { request, visual = true, repo, maxRounds = 2, ship = true, implModel = 'sonnet', implEffort = 'medium' }
 // visual: false skips the designer and the design reviewer (logic-only work).
-// repo: the repository screenshots use (default: open-webui, a large one).
+// repo: the repository screenshots use (default: crepe, a large one).
+// implModel / implEffort: the model and effort of every implementer call
+// (build, fixes, commit); the designer and reviewers inherit the session's.
 const input = typeof args === 'string' ? { request: args } : (args || {})
 const request = input.request
 if (!request) throw new Error('feature: pass the request, e.g. {request: "Show stash diffs"}')
 const visual = input.visual !== false
-const repo = input.repo || '/Users/ben/git/personal/open-webui'
+const repo = input.repo || '/Users/biscuit/git/cookieplace/crepe'
 const maxRounds = input.maxRounds ?? 2
 const ship = input.ship !== false
+const IMPL_OPTS = { agentType: 'implementer', model: input.implModel || 'sonnet', effort: input.implEffort || 'medium' }
 
 const DESIGN = {
   type: 'object',
@@ -102,7 +105,7 @@ const briefNote = design
 let impl = await agent(`Implement this githago change:\n\n${request}\n\n${briefNote}`, {
   label: 'implementer',
   phase: 'Implement',
-  agentType: 'implementer',
+  ...IMPL_OPTS,
   schema: IMPL,
 })
 if (!impl) throw new Error('feature: the implementer did not finish')
@@ -166,7 +169,7 @@ while (open.length && round < maxRounds) {
   const fixed = await agent(
     `Fix these review findings on the uncommitted githago change (${request}). ` +
       `Fix the cause, not the check; if you disagree with a finding, leave it and say why.\n\n${list}`,
-    { label: `implementer fix (round ${round})`, phase: 'Fix', agentType: 'implementer', schema: IMPL },
+    { label: `implementer fix (round ${round})`, phase: 'Fix', ...IMPL_OPTS, schema: IMPL },
   )
   if (!fixed) break
   impl = { ...fixed, files: [...new Set([...impl.files, ...fixed.files])] }
@@ -195,7 +198,7 @@ if (open.length) {
       `TLA+ models and their results, performance numbers${visual ? ', design criteria' : ''}. Name no review that did not run. ` +
       `End with the line: Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n` +
       `- git push to the current branch's upstream.\nFiles: ${impl.files.join(', ')}`,
-    { label: 'commit and push', phase: 'Ship', agentType: 'implementer', schema: SHIPPED },
+    { label: 'commit and push', phase: 'Ship', ...IMPL_OPTS, schema: SHIPPED },
   )
 }
 

@@ -22,12 +22,15 @@ designer ─▶ implementer ─▶ ┌ design-reviewer ┐
 Run it from Claude Code by asking for the `feature` workflow, with arguments:
 
 ```json
-{ "request": "Show a stash's diff when it is selected", "visual": true, "repo": "/path/to/a/repo", "maxRounds": 2, "ship": true }
+{ "request": "Show a stash's diff when it is selected", "visual": true, "repo": "/path/to/a/repo", "maxRounds": 2, "ship": true, "implModel": "sonnet", "implEffort": "medium" }
 ```
 
 - `visual: false` skips the designer and the design reviewer, for changes with
   nothing to see.
 - `ship: false` stops before committing.
+- `implModel` / `implEffort` (default `sonnet` / `medium`): the model and effort
+  of every implementer call (build, fixes, commit). The designer and the
+  reviewers run on the session's model.
 - It does not ship while a blocker or major finding is open or the tests fail;
   the result lists what is left.
 

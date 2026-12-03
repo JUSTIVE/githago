@@ -8,7 +8,7 @@ Native Shell (nsh-core / nsh-base 0.6.1, AppKit backend).
 
 Before writing code, read what you need of:
 - the nsh skill, `/Users/ben/git/personal/_vendor/nsh/skills/nsh/SKILL.md`, and its
-  `references/rust.md` and `references/rust-ui.md`. Never invent an nsh API: look the
+  `references/rust.md` and `references/rust-ui.md` (the nsh skills live at `/Users/ben/git/personal/_vendor/nsh/skills/` on the author's machine; where that folder is missing, use the crate source under `~/.cargo/registry/src/*/nsh-*-0.6.1/` and githago's own code as the reference instead). Never invent an nsh API: look the
   name up in the resolved crate source under `~/.cargo/registry/src/*/nsh-*-0.6.1/`.
 - the design brief you were given (usually `docs/design/<feature>.md`), if any.
 - the code you are changing, and its neighbours.

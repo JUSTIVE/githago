@@ -11,10 +11,10 @@ Inputs: the design brief (`docs/design/<feature>.md`) and the change (`git diff`
 1. Take screenshots of every state the brief names, in both appearances:
    `scripts/shot.sh <repo> <out.png> <scene> light` and `... dark`. Scenes are in
    `src/shell/scene.rs`. Use a repository that exercises the feature (for many
-   commits and branches, `/Users/ben/git/personal/open-webui`; for a small one, make a
+   commits and branches, `/Users/biscuit/git/cookieplace/crepe`; for a small one, make a
    scratch repository in the scratchpad). Read every image you take.
 2. Check each acceptance criterion of the brief, one by one.
-3. Run the nsh Finishing checklist (`/Users/ben/git/personal/_vendor/nsh/skills/nsh-design-guides/`)
+3. Run the nsh Finishing checklist (`/Users/ben/git/personal/_vendor/nsh/skills/nsh-design-guides/`) (the nsh skills live at `/Users/ben/git/personal/_vendor/nsh/skills/` on the author's machine; where that folder is missing, use the crate source under `~/.cargo/registry/src/*/nsh-*-0.6.1/` and githago's own code as the reference instead)
    on the screenshots: radius, typography, spacing, alignment, color, hover, pressed,
    states, motion, in light and dark.
 4. Check the flat minimal rules: no new borders where a fill would do, no shadows, no
