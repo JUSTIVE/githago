@@ -197,7 +197,8 @@ if (open.length) {
       `and what the reviews that ran (${REVIEWERS.map((r) => r.key).join(', ')}) checked: ` +
       `TLA+ models and their results, performance numbers${visual ? ', design criteria' : ''}. Name no review that did not run. ` +
       `End with the line: Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n` +
-      `- git push to the current branch's upstream.\nFiles: ${impl.files.join(', ')}`,
+      `- git push to the current branch's upstream; if git cannot read credentials, push with gh's helper for that one command: ` +
+      `git -c credential.helper= -c credential.helper='!gh auth git-credential' push\nFiles: ${impl.files.join(', ')}`,
     { label: 'commit and push', phase: 'Ship', ...IMPL_OPTS, schema: SHIPPED },
   )
 }
