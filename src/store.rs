@@ -515,6 +515,9 @@ struct Marks {
     /// A key's step past the last loaded row, applied when the next page
     /// of the same list lands ([`KeyStep`]).
     pending: Option<KeyWait>,
+    /// A commit id requested via `select_and_reveal` that is past the
+    /// currently loaded page; kept while paging older commits until found.
+    pending_reveal: Option<String>,
 }
 
 /// A key's step waiting for a page: the step, the rows its list had, and
@@ -1872,16 +1875,22 @@ impl Store {
     }
 
     /// Selects commit `id` (a full or abbreviated sha) and scrolls its row
-    /// into view: a press from outside the history (a ref, a parent). A
-    /// commit the history does not show is not selected.
+    /// into view: a press from outside the history (a ref, a parent). If
+    /// the commit is older than the currently loaded page, loads more pages
+    /// until it appears and then selects and scrolls to it.
     pub fn select_and_reveal(&self, id: &str) {
-        let Some(id) = self.with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(id)).map(|c| c.id.clone())) else {
+        if let Some(found) = self.with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(id)).map(|c| c.id.clone())) {
+            self.marks.with(|m| m.pending_reveal = None);
+            batch(|| {
+                self.select(Some(found.clone()));
+                self.focus().reveal.set(Some(found));
+            });
             return;
-        };
-        batch(|| {
-            self.select(Some(id.clone()));
-            self.focus().reveal.set(Some(id));
-        });
+        }
+        if untracked(|| self.listed_more()) {
+            self.marks.with(|m| m.pending_reveal = Some(id.to_owned()));
+            self.load_more();
+        }
     }
 
     /// The history row of commit `id` (a full or abbreviated sha), now.
@@ -1982,6 +1991,19 @@ impl Store {
             let len = this.with_listed(<[Commit]>::len);
             let more = this.listed_more();
             untracked(|| {
+                if let Some(target) = this.marks.with(|m| m.pending_reveal.clone()) {
+                    if let Some(found) = this.with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(&target)).map(|c| c.id.clone())) {
+                        this.marks.with(|m| m.pending_reveal = None);
+                        batch(|| {
+                            this.select(Some(found.clone()));
+                            this.focus().reveal.set(Some(found));
+                        });
+                    } else if more {
+                        this.load_more();
+                    } else {
+                        this.marks.with(|m| m.pending_reveal = None);
+                    }
+                }
                 let Some(KeyWait { step, at, list }) = this.marks.with(|m| m.pending.clone()) else { return };
                 if list != this.listed_list() {
                     this.marks.with(|m| m.pending = None);

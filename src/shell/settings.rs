@@ -14,7 +14,7 @@ use nsh_core::prelude::*;
 use crate::git::PullStrategy;
 use crate::github::SignIn;
 use crate::prefs::{Prefs, prefs};
-use crate::settings::{AUTO_FETCH_MINUTES, Appearance, Page};
+use crate::settings::{AUTO_FETCH_MINUTES, Appearance, AuthorDisplay, Page};
 use crate::store::Load;
 use crate::ui::controls::{
     Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, page_list, radio, remote_row, repository_row, setting,
@@ -154,7 +154,26 @@ fn appearance(prefs: Prefs) -> View {
             .collect::<Vec<_>>(),
     );
     let name = Type::Meta.apply(text(move || accent().name()));
-    page("Appearance", note(prefs), [view().child(looks), setting("Accent", None, view().gap_2().child(swatches).child(name))])
+    let author_selected = move || {
+        let chosen = prefs.get(|s| s.author_display);
+        AuthorDisplay::ALL.iter().position(|a| *a == chosen).unwrap_or(0)
+    };
+    let author_mode = choice(
+        "Author column",
+        AuthorDisplay::ALL.into_iter().map(|a| (None, a.name(), a.name())).collect(),
+        author_selected,
+        move |i| prefs.update(|s| s.author_display = AuthorDisplay::ALL[i]),
+        None,
+    );
+    page(
+        "Appearance",
+        note(prefs),
+        [
+            view().child(looks),
+            setting("Accent", None, view().gap_2().child(swatches).child(name)),
+            setting("Author column", Some("How authors appear in the commit history."), author_mode),
+        ],
+    )
 }
 
 fn repositories(prefs: Prefs, ws: Workspace) -> View {
@@ -175,7 +194,13 @@ fn repositories(prefs: Prefs, ws: Workspace) -> View {
             },
         ))
         .child(when(empty, || Type::Meta.apply(text("No repositories open."))));
-    let open = button("Open repository…", Variant::Default, Size::Md, move || ws.pick()).element_ref(&open_ref).self_start();
+    let open = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .self_start()
+        .child(button("Open repository…", Variant::Default, Size::Md, move || ws.pick()).element_ref(&open_ref))
+        .child(button("Clone from GitHub…", Variant::Default, Size::Md, move || ws.ask_clone()));
     let reopen = switch(
         "Reopen repositories at launch",
         Some("Opens the tabs you had when githago last quit."),

@@ -9,41 +9,85 @@ use nsh_base::theme;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::prelude::*;
 
+use crate::actions::CommitAction;
 use crate::entrance;
 use crate::find::{self, Author, Branches, Scope};
 use crate::git::{Change, DiffSource, RefKind};
 use crate::graph::{self, Row, Seg};
+use crate::prefs::Prefs;
+use crate::settings::{AuthorDisplay, HistoryColumns, history_cols};
 use crate::store::{Store, commits_text, store};
 use crate::ui::controls::{
-    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, icon_button,
-    matched_text, ref_chip, ref_stack, search_field, skeleton, skeleton_bar,
+    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, hint_bound,
+    icon_button, matched_text, ref_chip_interactive, ref_stack, search_field, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
-use crate::ui::theme::row_fit::{AUTHOR_W, DATE_W, GAP, MARK_GAP};
-use crate::ui::theme::{self as t, RowFit, graph as g, motion, row_fit, size, typography::Type};
+use crate::ui::theme::row_fit::{GAP, MARK_GAP};
+use crate::ui::theme::{self as t, graph as g, motion, row_fit, size, typography::Type};
 
 const AVATAR: f32 = 20.0;
 /// Before the chips in the refs column; they run up to the graph.
 const REFS_INSET: f32 = 4.0;
-/// The chips a commit's refs reserve room for in the column: the stack
-/// fans out into that room; past it, names truncate and a count stands
-/// for the cards left over.
-const MAX_CHIPS: usize = 2;
+/// Height of the resizable column header bar above the commit list.
+const HEADER_H: f32 = 28.0;
 /// How long after its last move the list counts as at rest (ms), when a
-/// ref stack's column may open again.
+/// ref stack's popover may open again.
 const SCROLL_REST: u64 = 120;
 
 /// What a row needs of its list: its element (the viewport a ref stack's
-/// column stays in) and whether it is at rest.
+/// popover stays in) and whether it is at rest.
 #[derive(Clone, Copy)]
 struct ListView {
     area: ElementRef,
     rest: Signal<bool>,
 }
 
-/// The columns every row of the history takes at its width
-/// (docs/design/history-rows.md).
-type Fit = Memo<RowFit>;
+/// Resolved column widths for every history row (refs is always fixed,
+/// others respect user resize overrides).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct RowCols {
+    refs: f32,
+    graph: f32,
+    author_w: f32,
+    author: bool,
+    date_w: f32,
+    date: bool,
+    id_w: f32,
+    id: bool,
+    mark: f32,
+}
+
+fn resolve_cols(width: Option<f32>, cols: HistoryColumns, lanes: usize, author_display: AuthorDisplay, on_github: bool) -> RowCols {
+    let mark = if on_github { row_fit::MARK_W } else { 0.0 };
+    let refs = cols.refs;
+    let graph = cols.graph.unwrap_or_else(|| g::width(lanes));
+    let author_w = cols.author.unwrap_or_else(|| author_display.default_width());
+    let date_w = cols.date;
+    let id_w = cols.id + mark;
+    let mut out = RowCols { refs, graph, author_w, author: true, date_w, date: true, id_w, id: true, mark };
+    let Some(w) = width else { return out };
+    let summary_room = |c: &RowCols| {
+        w - GAP
+            - c.refs
+            - c.graph
+            - if c.author { GAP + c.author_w } else { 0.0 }
+            - if c.date { GAP + c.date_w } else { 0.0 }
+            - if c.id { GAP + c.id_w } else { 0.0 }
+    };
+    // Keep refs fixed; only drop trailing meta columns if the viewport is very narrow.
+    if summary_room(&out) < 160.0 {
+        out.date = false;
+    }
+    if summary_room(&out) < 140.0 {
+        out.id = false;
+    }
+    if summary_room(&out) < 120.0 {
+        out.author = false;
+    }
+    out
+}
+
+type Fit = Memo<RowCols>;
 
 /// The rows the entrance covers when neither the history nor the window
 /// has a height yet.
@@ -171,30 +215,6 @@ fn text_part<V: nsh_core::element::Element>(v: V, enter: Option<Parts>) -> V {
     }
 }
 
-/// The width a commit's chips want: its first [`MAX_CHIPS`] chips whole,
-/// 4 pt apart, then `+N`.
-fn chip_set_width(chips: &[crate::git::Decoration]) -> f32 {
-    const GAP: f32 = 4.0;
-    let shown = chips.iter().take(MAX_CHIPS).map(|d| controls::ref_chip_width(&d.name, d.remote_too)).collect::<Vec<_>>();
-    let mut w = shown.iter().sum::<f32>() + GAP * shown.len().saturating_sub(1) as f32;
-    let more = chips.len().saturating_sub(MAX_CHIPS);
-    if more > 0 {
-        w += GAP + measure_text("400 12px system-ui", &format!("+{more}")).0;
-    }
-    w
-}
-
-/// The refs column the listing wants: its widest chip set and the inset,
-/// up to [`row_fit::REFS_MAX`]; 0 when no listed commit has a ref. Only
-/// decorated commits are measured.
-fn listed_refs_width(store: Store) -> f32 {
-    let remote = store.snapshot.with(|s| s.remote.clone());
-    let widest = store.with_listed(|commits| {
-        commits.iter().filter(|c| !c.refs.is_empty()).map(|c| chip_set_width(&c.decorations(&remote))).fold(0.0, f32::max)
-    });
-    if widest > 0.0 { (widest + REFS_INSET).min(row_fit::REFS_MAX) } else { 0.0 }
-}
-
 /// `YYYY-MM-DD` of a Unix time, in UTC.
 pub fn format_date(secs: i64) -> String {
     // Howard Hinnant's days-to-civil.
@@ -217,7 +237,9 @@ struct RowInfo {
     id: SharedString,
     row: Row,
     summary: SharedString,
+    author: SharedString,
     initials: SharedString,
+    first_letter: SharedString,
     hue: usize,
     date: SharedString,
     short: SharedString,
@@ -252,12 +274,15 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
             label.push_str(", ");
             label.push_str(n);
         }
+        let hue_key = if c.author.trim().is_empty() { &c.email } else { &c.author };
         Some(RowInfo {
             id: c.id.clone().into(),
             row,
             summary: c.summary.clone().into(),
+            author: c.author.clone().into(),
             initials: controls::initials(&c.author).into(),
-            hue: controls::hue_of(&c.email),
+            first_letter: controls::first_letter(&c.author).into(),
+            hue: controls::hue_of(hue_key),
             date: date.into(),
             short: c.short_id().to_owned().into(),
             chips,
@@ -462,14 +487,29 @@ fn refs_column(fit: Fit) -> View {
         .style_when(move || fit.get().refs <= 0.0, Styled::hidden)
 }
 
-/// The refs of a row: one chip alone; two or more as a stack of cards
-/// (HEAD's branch on top) that spreads into a floating column of whole
-/// chips while the mouse is over it or the row has the keyboard (`open`),
-/// at most `room` wide (the refs and graph columns) and kept inside the
-/// list `area`, folded while the list scrolls (`rest` false). Collapsed, names truncate down to a chip's floor, and what
-/// still does not fit clips at the leading end. Neither covers the
-/// summary.
+/// Checks out a branch chip on `commit_id` when double-clicked.
+fn checkout_chip(store: Store, commit_id: String, kind: ChipKind, name: String) {
+    if store.busy.get_untracked() {
+        return;
+    }
+    match kind {
+        ChipKind::Local => {
+            super::commit_menu::checkout(store, commit_id, name.clone(), CommitAction::CheckoutBranch(name));
+        }
+        ChipKind::Remote => {
+            super::sidebar::checkout_remote(store, commit_id, name);
+        }
+        ChipKind::Tag => {}
+    }
+}
+
+/// The refs of a row: one chip alone (with full-name tooltip and ellipsis);
+/// two or more as a compact stack with a clean popover listing all refs.
+/// Double-clicking a branch chip checks it out.
+#[allow(clippy::too_many_arguments)]
 fn chips_view(
+    store: Store,
+    commit_id: &str,
     chips: &[crate::git::Decoration],
     lane: usize,
     selected: impl Fn() -> bool + Copy + 'static,
@@ -483,32 +523,78 @@ fn chips_view(
         RefKind::Remote => ChipKind::Remote,
         RefKind::Tag => ChipKind::Tag,
     };
+    let cid = commit_id.to_owned();
     match chips {
         [] => view().hidden(),
-        [d] => view().flex_row().items_center().flex_shrink(1.0).min_w(px(0.0)).max_w(percentage(1.0)).overflow_hidden().child(ref_chip(
-            kind(d.kind),
-            &d.name,
-            lane,
-            d.head,
-            d.remote_too,
-            selected,
-        )),
+        [d] => {
+            let k = kind(d.kind);
+            let name = d.name.clone();
+            let head = d.head;
+            view()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(percentage(1.0))
+                .overflow_hidden()
+                .child(ref_chip_interactive(k, &d.name, lane, head, d.remote_too, selected, move || {
+                    if !head && matches!(k, ChipKind::Local | ChipKind::Remote) {
+                        checkout_chip(store, cid.clone(), k, name.clone());
+                    }
+                }))
+        }
         _ => {
             let labels = chips
                 .iter()
                 .map(|d| RefLabel { kind: kind(d.kind), name: d.name.clone(), head: d.head, remote_too: d.remote_too })
                 .collect::<Vec<_>>();
-            // The stack keeps the column's inset, as a single chip does: its
-            // top card sits where that chip would.
-            ref_stack(&labels, lane, selected, open, rest, room, area)
+            ref_stack(&labels, lane, selected, open, rest, room, area, move |k, name| {
+                checkout_chip(store, cid.clone(), k, name);
+            })
         }
     }
 }
 
+/// Author cell in the history row, honoring the 3-level `AuthorDisplay`
+/// preference (Avatar / First letter / Avatar + letter) with full-name tooltip.
+fn author_cell(info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit) -> View {
+    let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
+    let hue = move || info.with(|i| i.as_ref().map_or(0, |i| i.hue));
+    let mode = move || prefs.get(|s| s.author_display);
+    view()
+        .w(move || px(fit.get().author_w))
+        .ml(px(GAP))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .overflow_hidden()
+        .tooltip(hint_bound(field(|i| i.author.clone())))
+        .style_when(move || !fit.get().author, Styled::hidden)
+        .child(
+            avatar_bound(field(|i| i.initials.clone()), hue, AVATAR, Tone::Tint)
+                .style_when(move || mode() == AuthorDisplay::Initial, Styled::hidden),
+        )
+        .child(
+            Type::Body
+                .apply(text(field(|i| i.first_letter.clone())))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || t::avatar_color(hue()))
+                .number_of_lines(1)
+                .flex_shrink_0()
+                .style_when(move || mode() == AuthorDisplay::Avatar, Styled::hidden),
+        )
+}
+
 fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, entrance: Entrance, list: ListView) -> impl IntoElement {
+    let prefs = crate::prefs::prefs();
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
-    let chips = computed(move || info.with(|i| i.as_ref().map(|i| (i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
+    let chips = computed(move || {
+        info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.row.lane as usize)).unwrap_or_default())
+    });
     let wip_above = computed(move || at.index() == 0 && store.wip_shows());
     // One memo per row: a new selection reruns the bindings of the row it
     // leaves and the row it lands on, not every binding of every row.
@@ -577,8 +663,10 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         // node; then the summary.
         .child(text_part(refs_column(fit), enter).child(dynamic(move || {
             chips
-                .with(|(c, lane)| {
+                .with(|(id, c, lane)| {
                     chips_view(
+                        store,
+                        id,
                         c,
                         *lane,
                         selected,
@@ -607,19 +695,13 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         // The author, date and id give way to the summary as the history
         // narrows; the row's label still says them.
         .child(text_part(view(), enter).flex_1().min_w(px(0.0)).flex_row().items_center().child(summary_view(store, info)))
-        .child(text_part(
-            avatar_bound(field(|i| i.initials.clone()), move || info.with(|i| i.as_ref().map_or(0, |i| i.hue)), AVATAR, Tone::Tint)
-                .ml(px(GAP + (AUTHOR_W - AVATAR) / 2.0))
-                .mr(px((AUTHOR_W - AVATAR) / 2.0))
-                .style_when(move || !fit.get().author, Styled::hidden),
-            enter,
-        ))
+        .child(text_part(author_cell(info, prefs, fit), enter))
         .child(text_part(
             Type::Meta
                 .apply(text(field(|i| i.date.clone())))
                 .tabular_nums()
                 .text_right()
-                .w(px(DATE_W))
+                .w(move || px(fit.get().date_w))
                 .ml(px(GAP))
                 .flex_shrink_0()
                 .style_when(move || !fit.get().date, Styled::hidden),
@@ -628,7 +710,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         .child(
             text_part(view(), enter)
                 .style_when(move || !fit.get().id, Styled::hidden)
-                .w(move || px(fit.get().id_w()))
+                .w(move || px(fit.get().id_w))
                 .ml(px(GAP))
                 .flex_shrink_0()
                 .flex_row()
@@ -729,17 +811,17 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
                 .overflow_hidden(),
             )
             .child(view().flex_1().min_w(px(0.0)).child(skeleton_bar(percentage(width))))
-            .child(view().w(px(AUTHOR_W)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().author, Styled::hidden))
+            .child(view().w(move || px(fit.get().author_w)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().author, Styled::hidden))
             .child(
                 view()
-                    .w(px(DATE_W))
+                    .w(move || px(fit.get().date_w))
                     .ml(px(GAP))
                     .flex_shrink_0()
                     .items_end()
                     .style_when(move || !fit.get().date, Styled::hidden)
                     .child(skeleton_bar(px(64.0))),
             )
-            .child(view().w(move || px(fit.get().id_w())).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().id, Styled::hidden))
+            .child(view().w(move || px(fit.get().id_w)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().id, Styled::hidden))
     })))
 }
 
@@ -772,13 +854,18 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
     let visible = stored(None::<(usize, usize)>);
     effect(move || {
         let Some(id) = store.focus().reveal.get() else { return };
-        // A key's step scrolls at once; a reveal from outside eases.
+        // A key's step scrolls at once; a reveal from outside (branch/tag click)
+        // scrolls smoothly to the center of the viewport.
         let instant = store.focus().instant.replace(false);
         let Some(row) = store.row_of(&id) else { return };
+        if !instant {
+            list.scroll_to_index(row as u32, percentage(0.5), px(0.0), !reduce_motion());
+            return;
+        }
         let shown = visible.with(|v| v.is_some_and(|(a, b)| (a..=b).contains(&row)));
         if !shown {
             let above = visible.with(|v| v.is_some_and(|(a, _)| row < a));
-            list.scroll_to_index(row as u32, percentage(if above { 0.0 } else { 1.0 }), px(0.0), !instant && !reduce_motion());
+            list.scroll_to_index(row as u32, percentage(if above { 0.0 } else { 1.0 }), px(0.0), false);
         }
     });
     let keys = KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
@@ -932,8 +1019,296 @@ enum Shows {
     Commits,
 }
 
+/// A draggable vertical resize handle placed at a column boundary in the
+/// history header. Double-clicking resets the column to its default width.
+fn col_resize_handle(
+    leading: bool,
+    on_grab: impl Fn() + 'static,
+    on_drag: impl Fn(f32) + 'static,
+    on_drop: impl Fn() + 'static,
+    on_reset: impl Fn() + 'static,
+) -> View {
+    let hovered = signal(false);
+    let dragging = signal(false);
+    let hot = move || hovered.get() || dragging.get();
+    let ended = std::rc::Rc::new(move || {
+        if dragging.get_untracked() {
+            dragging.set(false);
+            on_drop();
+        }
+    });
+    let released = ended.clone();
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .when(leading, |v| v.left(px(-4.0)))
+        .when(!leading, |v| v.right(px(-4.0)))
+        .w(px(8.0))
+        .items_center()
+        .justify_center()
+        .cursor(Cursor::ColResize)
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .on_press(move |e: &PressEvent| {
+            if e.clicks == 2 {
+                on_reset();
+            }
+        })
+        .claim_touches(TouchClaim::on_start())
+        .keep_touches(true)
+        .on_responder_grant(move |_: &ResponderEvent| {
+            dragging.set(true);
+            on_grab();
+        })
+        .on_responder_move(move |e: &ResponderEvent| on_drag(e.gesture.delta.x.0))
+        .on_responder_release(move |_: &ResponderEvent| released())
+        .on_responder_terminate(move |_: &ResponderEvent| ended())
+        .child(
+            view()
+                .w(px(2.0))
+                .h(px(14.0))
+                .rounded_full()
+                .transition_colors()
+                .duration(motion::INSTANT)
+                .bg(move || if hot() { theme().primary } else { theme().border }),
+        )
+}
+
+/// Resizable column header bar at the top of the commit history.
+fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: Fit) -> View {
+    let save = move || {
+        let next = cols.get_untracked();
+        prefs.update(|s| s.history_columns = next);
+    };
+
+    let refs_start = stored(0.0_f32);
+    let refs_handle = col_resize_handle(
+        false,
+        move || {
+            refs_start.replace(cols.get_untracked().refs);
+        },
+        move |dx| {
+            let w = history_cols::clamp(
+                refs_start.get() + dx,
+                history_cols::REFS_MIN,
+                history_cols::REFS_MAX,
+                history_cols::REFS_DEFAULT,
+            );
+            cols.update(|c| c.refs = w);
+        },
+        save,
+        move || {
+            cols.update(|c| c.refs = history_cols::REFS_DEFAULT);
+            save();
+        },
+    );
+
+    let graph_start = stored(0.0_f32);
+    let graph_handle = col_resize_handle(
+        false,
+        move || {
+            let cur = cols.get_untracked().graph.unwrap_or_else(|| g::width(store.lanes.get_untracked()));
+            graph_start.replace(cur);
+        },
+        move |dx| {
+            let w = history_cols::clamp(
+                graph_start.get() + dx,
+                history_cols::GRAPH_MIN,
+                history_cols::GRAPH_MAX,
+                history_cols::GRAPH_MIN,
+            );
+            cols.update(|c| c.graph = Some(w));
+        },
+        save,
+        move || {
+            cols.update(|c| c.graph = None);
+            save();
+        },
+    );
+
+    let author_start = stored(0.0_f32);
+    let author_handle = col_resize_handle(
+        true,
+        move || {
+            let cur = cols
+                .get_untracked()
+                .author
+                .unwrap_or_else(|| prefs.get(|s| s.author_display).default_width());
+            author_start.replace(cur);
+        },
+        move |dx| {
+            let w = history_cols::clamp(
+                author_start.get() - dx,
+                history_cols::AUTHOR_MIN,
+                history_cols::AUTHOR_MAX,
+                prefs.get(|s| s.author_display).default_width(),
+            );
+            cols.update(|c| c.author = Some(w));
+        },
+        save,
+        move || {
+            cols.update(|c| c.author = None);
+            save();
+        },
+    );
+
+    let date_start = stored(0.0_f32);
+    let date_handle = col_resize_handle(
+        true,
+        move || {
+            date_start.replace(cols.get_untracked().date);
+        },
+        move |dx| {
+            let w = history_cols::clamp(
+                date_start.get() - dx,
+                history_cols::DATE_MIN,
+                history_cols::DATE_MAX,
+                history_cols::DATE_DEFAULT,
+            );
+            cols.update(|c| c.date = w);
+        },
+        save,
+        move || {
+            cols.update(|c| c.date = history_cols::DATE_DEFAULT);
+            save();
+        },
+    );
+
+    let id_start = stored(0.0_f32);
+    let id_handle = col_resize_handle(
+        true,
+        move || {
+            id_start.replace(cols.get_untracked().id);
+        },
+        move |dx| {
+            let w = history_cols::clamp(
+                id_start.get() - dx,
+                history_cols::ID_MIN,
+                history_cols::ID_MAX,
+                history_cols::ID_DEFAULT,
+            );
+            cols.update(|c| c.id = w);
+        },
+        save,
+        move || {
+            cols.update(|c| c.id = history_cols::ID_DEFAULT);
+            save();
+        },
+    );
+
+    let author_tip = move || {
+        let mode = prefs.get(|s| s.author_display);
+        SharedString::from(format!("Author: {} (click to cycle)", mode.name()))
+    };
+
+    view()
+        .h(px(HEADER_H))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .pr(px(GAP))
+        .bg(move || theme().background)
+        .border_b_1()
+        .border_color(move || theme().border)
+        .child(
+            view()
+                .relative()
+                .w(move || px(fit.get().refs))
+                .h(percentage(1.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .pl(px(REFS_INSET))
+                .pr(px(8.0))
+                .child(Type::Eyebrow.apply(text("REFS")).truncate())
+                .child(refs_handle),
+        )
+        .child(
+            view()
+                .relative()
+                .w(move || px(fit.get().graph))
+                .h(percentage(1.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .px_1()
+                .child(Type::Eyebrow.apply(text("GRAPH")).truncate())
+                .child(graph_handle),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .h(percentage(1.0))
+                .flex_row()
+                .items_center()
+                .child(Type::Eyebrow.apply(text("DESCRIPTION")).truncate()),
+        )
+        .child(
+            view()
+                .relative()
+                .w(move || px(fit.get().author_w))
+                .ml(px(GAP))
+                .h(percentage(1.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .tooltip(hint_bound(author_tip))
+                .style_when(move || !fit.get().author, Styled::hidden)
+                .child(
+                    view()
+                        .flex_1()
+                        .h(percentage(1.0))
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .role(AccessibilityRole::Button)
+                        .label("Cycle author display mode")
+                        .on_press(move || {
+                            prefs.update(|s| s.author_display = s.author_display.next());
+                        })
+                        .hover(|s| s.text_color(move || theme().foreground))
+                        .child(Type::Eyebrow.apply(text("AUTHOR")).truncate()),
+                )
+                .child(author_handle),
+        )
+        .child(
+            view()
+                .relative()
+                .w(move || px(fit.get().date_w))
+                .ml(px(GAP))
+                .h(percentage(1.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .style_when(move || !fit.get().date, Styled::hidden)
+                .child(Type::Eyebrow.apply(text("DATE")).truncate())
+                .child(date_handle),
+        )
+        .child(
+            view()
+                .relative()
+                .w(move || px(fit.get().id_w))
+                .ml(px(GAP))
+                .h(percentage(1.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .style_when(move || !fit.get().id, Styled::hidden)
+                .child(Type::Eyebrow.apply(text("COMMIT")).truncate())
+                .child(id_handle),
+        )
+}
+
 pub fn history() -> impl IntoElement {
     let store = store();
+    let prefs = crate::prefs::prefs();
     let entrance = Entrance::new();
     // The entrance belongs to the first read only: it starts as the read
     // lands (with the rows, which settle what it covers if they come
@@ -977,15 +1352,19 @@ pub fn history() -> impl IntoElement {
         });
     });
     let search = store.search();
-    // The history's width, measured, and the columns its rows take there
-    // (docs/design/history-rows.md): stable for a listing, so scrolling
-    // never slides a row.
+    // User-resizable columns, kept live while dragging and persisted on drop.
+    let cols = signal(prefs.values.with_untracked(|s| s.history_columns));
+    effect(move || {
+        let saved = prefs.get(|s| s.history_columns);
+        if cols.get_untracked() != saved {
+            cols.set(saved);
+        }
+    });
     let width = signal(None::<f32>);
-    let refs = computed(move || listed_refs_width(store));
-    // The id column holds the checks' mark once the repository is on GitHub.
     let mark = move || store.hubbing().on_github.get();
-    let fit = computed(move || t::row_fit(width.get(), refs.get(), g::width(store.lanes.get()), mark()));
-    let skeleton_fit = computed(move || t::row_fit(width.get(), row_fit::REFS_MIN, g::width(1), mark()));
+    let author_display = move || prefs.get(|s| s.author_display);
+    let fit = computed(move || resolve_cols(width.get(), cols.get(), store.lanes.get(), author_display(), mark()));
+    let skeleton_fit = computed(move || resolve_cols(width.get(), cols.get(), 1, author_display(), mark()));
     let shows = computed(move || match (store.loaded.get(), store.load_error.with(Option::is_some)) {
         (false, false) => Shows::Loading,
         (false, true) => Shows::Failed,
@@ -1025,6 +1404,7 @@ pub fn history() -> impl IntoElement {
         .min_w(px(0.0))
         .bg(move || theme().background)
         .child(when(move || search.open.get(), move || search_band(store)))
+        .child(column_header(store, prefs, cols, fit))
         .child(
             view()
                 .flex_1()

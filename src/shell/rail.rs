@@ -14,8 +14,8 @@ use nsh_core::{element::desktop::title_bar, prelude::*};
 use crate::prefs::{Prefs, prefs};
 use crate::store::Store;
 use crate::ui::controls::{
-    PaletteGlyph, PaletteRow, PaletteRows, RailFold, focus_ring, fold_toggle, glide, hint_if, icon_button, monogram, rail_item,
-    recents_card, tilde,
+    PaletteGlyph, PaletteRow, PaletteRows, RailFold, Size, Variant, button as ui_button, field_error, flat_input, focus_ring, fold_toggle,
+    glide, hint_if, icon_button, monogram, rail_item, recents_card, tilde,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
@@ -249,6 +249,7 @@ fn selection(ws: Workspace, prefs: Prefs) -> impl IntoElement {
 enum Pick {
     Recent(Recent),
     Folder,
+    Clone,
 }
 
 /// What a query shows: the rows, their side table, what each does and
@@ -294,6 +295,10 @@ fn recent_rows(query: &str, recents: &[Recent]) -> Rows {
     items.push(CommandItem::new(id.clone(), "Choose folder…"));
     table.insert(id.clone(), PaletteRow { glyph: PaletteGlyph::Icon(Icon::Folder), verb: "Choose".into(), ..PaletteRow::default() });
     picks.push((id, Pick::Folder));
+    let clone_id: SharedString = "clone:".into();
+    items.push(CommandItem::new(clone_id.clone(), "Clone from GitHub…"));
+    table.insert(clone_id.clone(), PaletteRow { glyph: PaletteGlyph::Icon(Icon::Github), verb: "Clone".into(), ..PaletteRow::default() });
+    picks.push((clone_id, Pick::Clone));
     (items, PaletteRows(Rc::new(table)), picks, none)
 }
 
@@ -341,6 +346,9 @@ fn recents_step(ws: Workspace, prefs: Prefs, at: ElementRef) -> impl IntoElement
                 at.focus();
                 ws.pick();
             }
+            Pick::Clone => {
+                ws.ask_clone();
+            }
         }
     };
     let none = computed(move || answer.with(|a| a.0.3));
@@ -375,6 +383,7 @@ pub fn rail() -> impl IntoElement {
     // to its row (nsh cannot say what had it before).
     let back = element_ref();
     let open_at = element_ref();
+    let clone_at = element_ref();
     let seen = stored(untracked(|| prefs.closes.get()));
     effect(move || {
         let n = prefs.closes.get();
@@ -383,6 +392,7 @@ pub fn rail() -> impl IntoElement {
         }
     });
     let stepping = move || ws.recents.with(Option::is_some);
+    let cloning = move || ws.cloning.get();
     let collapsed = move || prefs.get(|s| s.rail_collapsed);
     view()
         .w(move || px(width(fold)))
@@ -412,6 +422,10 @@ pub fn rail() -> impl IntoElement {
         ))))
         .child(rail_item(Icon::Plus, "Open repository", "Open repository (⌘O)", stepping, fold, open_at, move || ws.ask_open()))
         .child(
+            rail_item(Icon::Github, "Clone from GitHub", "Clone from GitHub", cloning, fold, clone_at, move || ws.ask_clone())
+                .mt(px(TAB_GAP)),
+        )
+        .child(
             rail_item(Icon::Settings, "Settings", "Settings (⌘,)", move || prefs.shown.get(), fold, back, move || prefs.open())
                 .mt(px(TAB_GAP)),
         )
@@ -424,6 +438,186 @@ pub fn rail() -> impl IntoElement {
                 .child(fold_toggle(collapsed, move || prefs.update(|s| s.rail_collapsed = !s.rail_collapsed))),
         )
         .child(when(stepping, move || recents_step(ws, prefs, open_at)))
+}
+
+/// Modal dialog for cloning a repository from GitHub (`owner/repo` or URL)
+/// into a chosen local folder and opening it immediately.
+pub fn clone_dialog() -> impl IntoElement {
+    let ws = workspace();
+    let prefs = prefs();
+    let source = signal(String::new());
+    let parent = signal(crate::workspace::default_clone_parent());
+    let running = signal(false);
+    let error = signal(None::<String>);
+    let input_ref = element_ref();
+    set_timeout(Duration::ZERO, move || input_ref.focus());
+
+    let parsed = computed(move || source.with(|s| crate::workspace::normalize_clone_source(s)));
+    let destination = computed(move || {
+        let (_, name) = parsed.get()?;
+        Some(parent.with(|p| p.join(name)))
+    });
+    let can_clone = move || !running.get() && parsed.with(Option::is_some);
+
+    let close = move || {
+        if !running.get_untracked() {
+            ws.close_clone();
+        }
+    };
+    on_key("escape", move |_| close());
+
+    let start_clone = Rc::new(move || {
+        if running.get_untracked() {
+            return;
+        }
+        let Some((url, name)) = parsed.get_untracked() else {
+            error.set(Some("Enter owner/repo or a valid git URL.".to_owned()));
+            return;
+        };
+        let dest = parent.with_untracked(|p| p.join(&name));
+        running.set(true);
+        error.set(None);
+        spawn(async move {
+            let dest_clone = dest.clone();
+            let result = blocking(move || crate::workspace::clone_repository(&url, &dest_clone))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            running.set(false);
+            match result {
+                Ok(()) => {
+                    ws.close_clone();
+                    prefs.leave();
+                    ws.open(dest);
+                }
+                Err(e) => {
+                    error.set(Some(e));
+                }
+            }
+        });
+    });
+
+    let choose_folder = move || {
+        if running.get_untracked() {
+            return;
+        }
+        spawn(async move {
+            if let Ok(Some(mut paths)) = pick_paths(nsh_core::file_dialog::OpenDialog::folders()).await
+                && let Some(dir) = paths.pop()
+            {
+                parent.set(dir);
+            }
+        });
+    };
+
+    let enter_clone = start_clone.clone();
+    let click_clone = start_clone.clone();
+
+    let scrim = motion().entering(motion::fade());
+    let card = motion().entering(motion::enter(
+        motion::FAST,
+        Easing::EaseOut,
+        &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER)],
+    ));
+
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .items_center()
+        .justify_center()
+        .bg(move || theme().foreground.opacity(0.22))
+        .bind_motion(&scrim)
+        .on_press(close)
+        .child(
+            view()
+                .w(px(440.0))
+                .p_5()
+                .gap_3()
+                .rounded(radius::lg())
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .role(AccessibilityRole::Dialog)
+                .label("Clone from GitHub")
+                .bind_motion(&card)
+                .on_press(|| {})
+                .child(Type::Title.apply(text("Clone from GitHub")))
+                .child(
+                    view()
+                        .gap_1p5()
+                        .child(Type::Meta.apply(text("Repository (owner/repo or URL)")))
+                        .child(
+                            flat_input("owner/repo or https://github.com/owner/repo")
+                                .value(move || source.get())
+                                .on_change(move |v: &str| {
+                                    error.set(None);
+                                    source.set(v.to_owned());
+                                })
+                                .on_submit(move |_: &str| enter_clone())
+                                .disabled(move || running.get())
+                                .element_ref(&input_ref),
+                        ),
+                )
+                .child(
+                    view()
+                        .gap_1p5()
+                        .child(Type::Meta.apply(text("Destination folder")))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Type::Body
+                                        .apply(text(move || SharedString::from(tilde(&parent.get()))))
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(radius::md())
+                                        .bg(move || theme().secondary),
+                                )
+                                .child(
+                                    ui_button("Choose…", Variant::Default, Size::Md, choose_folder)
+                                        .disabled(move || running.get()),
+                                ),
+                        )
+                        .child(
+                            Type::Meta
+                                .apply(text(move || {
+                                    SharedString::from(
+                                        destination
+                                            .get()
+                                            .map(|d| format!("Clones into {}", tilde(&d)))
+                                            .unwrap_or_default(),
+                                    )
+                                }))
+                                .truncate()
+                                .style_when(move || destination.with(Option::is_none), Styled::hidden),
+                        ),
+                )
+                .child(field_error(move || error.get()))
+                .child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .mt_1()
+                        .child(ui_button("Cancel", Variant::Ghost, Size::Md, close).disabled(move || running.get()))
+                        .child(
+                            ui_button(
+                                move || SharedString::from(if running.get() { "Cloning…" } else { "Clone" }),
+                                Variant::Primary,
+                                Size::Md,
+                                move || click_clone(),
+                            )
+                            .disabled(move || !can_clone()),
+                        ),
+                ),
+        )
 }
 
 #[cfg(test)]
@@ -439,18 +633,18 @@ mod tests {
         let list = [recent("/w/alpha", Some(3)), recent("/w/beta", None), recent("/other/gamma", None)];
         let (items, rows, picks, none) = recent_rows("", &list);
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
-        assert_eq!(labels, ["alpha", "beta", "gamma", "Choose folder…"]);
+        assert_eq!(labels, ["alpha", "beta", "gamma", "Choose folder…", "Clone from GitHub…"]);
         assert!(!none);
         assert_eq!(rows.0[&items[0].id].trailing.as_ref(), "Open", "already open: marked");
         assert_eq!(rows.0[&items[1].id].trailing.as_ref(), "");
-        assert!(matches!(picks.last(), Some((_, Pick::Folder))));
+        assert!(matches!(picks.last(), Some((_, Pick::Clone))));
         let (items, rows, _, _) = recent_rows("bet", &list);
-        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["beta", "Choose folder…"]);
+        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["beta", "Choose folder…", "Clone from GitHub…"]);
         assert!(!rows.0[&items[0].id].ranges.is_empty(), "the name's match is lit");
         let (items, _, _, _) = recent_rows("other", &list);
-        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["gamma", "Choose folder…"], "by its path");
+        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["gamma", "Choose folder…", "Clone from GitHub…"], "by its path");
         let (items, _, _, none) = recent_rows("zzqx", &list);
         assert!(none);
-        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["Choose folder…"]);
+        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["Choose folder…", "Clone from GitHub…"]);
     }
 }

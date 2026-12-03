@@ -153,6 +153,7 @@ pub fn lane(i: usize) -> AdaptiveColor {
 
 /// The fill of a ref chip on lane `i`: the lane's hue, faint. Its text is
 /// `foreground`, so it reads in both appearances.
+#[allow(dead_code)]
 pub fn lane_tint(i: usize) -> AdaptiveColor {
     lane(i).opacity(LANE_TINT)
 }
@@ -167,6 +168,37 @@ pub fn stack_edge(i: usize, depth: usize) -> AdaptiveColor {
 }
 /// The strength of [`stack_edge`] one card deep.
 pub const STACK_EDGE_TINT: f32 = 0.56;
+
+/// A person's avatar color from a 16-hue palette tuned for both light and
+/// dark appearances.
+pub fn avatar_color(i: usize) -> AdaptiveColor {
+    const NAMES: [&str; 16] = [
+        "avatar-0",
+        "avatar-1",
+        "avatar-2",
+        "avatar-3",
+        "avatar-4",
+        "avatar-5",
+        "avatar-6",
+        "avatar-7",
+        "avatar-8",
+        "avatar-9",
+        "avatar-10",
+        "avatar-11",
+        "avatar-12",
+        "avatar-13",
+        "avatar-14",
+        "avatar-15",
+    ];
+    token(NAMES[i % NAMES.len()])
+}
+
+/// The tinted background of an avatar in `Tone::Tint`: crisp pastel in light
+/// and deep translucent hue in dark.
+pub fn avatar_tint(i: usize) -> AdaptiveColor {
+    let base = avatar_color(i);
+    AdaptiveColor { light: base.opacity(0.16).light, dark: base.opacity(0.24).dark }
+}
 
 /// A skeleton's bars while content is genuinely loading.
 pub fn skeleton() -> AdaptiveColor {
@@ -192,14 +224,16 @@ pub mod radius {
 }
 
 /// The height of a history row (the WIP row too).
-pub const ROW_H: f32 = 32.0;
+pub const ROW_H: f32 = 34.0;
 /// The refs column's widest, at a history row's leading edge before the
 /// graph: a row's branch and tag chips, right-aligned toward the graph.
 /// The column is as wide as the listing's widest chip set, up to this, and
 /// gives way to the summary (see [`row_fit()`]).
+#[allow(dead_code)]
 pub const REFS_W: f32 = 160.0;
 
 /// How a history row gives its message room (docs/design/history-rows.md).
+#[allow(dead_code)]
 pub mod row_fit {
     /// The summary the rule protects.
     pub const SUMMARY_MIN: f32 = 240.0;
@@ -228,6 +262,7 @@ pub mod row_fit {
 
 /// What a history row shows at one width: the refs and graph columns'
 /// widths and whether the author, date and id columns show.
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct RowFit {
     pub refs: f32,
@@ -240,6 +275,7 @@ pub struct RowFit {
     pub mark: f32,
 }
 
+#[allow(dead_code)]
 impl RowFit {
     /// The id column's width: the id, and its mark's slot when reserved.
     pub fn id_w(&self) -> f32 {
@@ -255,6 +291,7 @@ impl RowFit {
 /// shrink toward [`row_fit::REFS_MIN`], the id drops, the author drops, the
 /// graph caps toward [`row_fit::GRAPH_MIN`]; the first step that reaches the
 /// minimum ends it. A shrinking step takes only the deficit.
+#[allow(dead_code)]
 pub fn row_fit(w: Option<f32>, refs: f32, graph: f32, mark: bool) -> RowFit {
     use row_fit::{AUTHOR_W, DATE_W, GAP, GRAPH_MIN, REFS_MIN, SUMMARY_MIN};
     let mark = if mark { row_fit::MARK_W } else { 0.0 };
@@ -343,16 +380,15 @@ pub const PALETTE_MAX_H: f32 = 480.0;
 /// graph"). One canvas per row draws it.
 pub mod graph {
     /// The pitch of a lane while the graph has up to [`ROOMY_LANES`] lanes.
-    pub const PITCH: f32 = 16.0;
-    /// The narrowest pitch: wider graphs keep it and grow (open-webui's
-    /// 24 lanes draw at it, 208 pt wide).
-    pub const PITCH_MIN: f32 = 8.0;
+    pub const PITCH: f32 = 22.0;
+    /// The narrowest pitch: wider graphs keep it and grow.
+    pub const PITCH_MIN: f32 = 12.0;
     /// Up to this many lanes the graph keeps [`PITCH`]; past it the pitch
     /// shrinks so the graph stays [`ROOMY_LANES`] × [`PITCH`] wide, down to
     /// [`PITCH_MIN`].
     pub const ROOMY_LANES: usize = 12;
     /// Space before the first lane and after the last.
-    pub const INSET: f32 = 8.0;
+    pub const INSET: f32 = 12.0;
     /// A lane's stroke.
     pub const LINE: f32 = 2.0;
     /// A commit's disc at [`PITCH`]; see [`node`] for narrower pitches.
@@ -616,10 +652,10 @@ mod tests {
 
     #[test]
     fn the_graph_column_has_one_width_for_every_row() {
-        // open-webui: 24 lanes at pitch 8.
-        assert_eq!(pitch(24), 8.0);
-        assert_eq!(width(24), 208.0);
-        assert_eq!(width(1), 16.0 + 2.0 * INSET);
+        // 24 lanes at pitch 12 (min pitch).
+        assert_eq!(pitch(24), 12.0);
+        assert_eq!(width(24), 24.0 * 12.0 + 2.0 * INSET);
+        assert_eq!(width(1), 22.0 + 2.0 * INSET);
         assert_eq!(width(0), width(1));
     }
 

@@ -6,7 +6,7 @@ use nsh_core::prelude::*;
 
 use crate::github::{CheckState, Issue, PullRequest};
 use crate::store::{Load, Store};
-use crate::ui::controls::{Size, Status, Variant, empty_row, glyph_button, icon_button, item_row, section};
+use crate::ui::controls::{Size, Status, Variant, empty_row, glyph_button, icon_button, item_row, sticky_section};
 use crate::ui::icons::Icon;
 use crate::ui::theme::size;
 
@@ -45,10 +45,16 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
     });
     let open = signal(true);
     let unavailable = notice(store);
-    section(
+    sticky_section(
         "PULL REQUESTS",
         move || pulls.with(Vec::len),
         open,
+        None,
+        move || {
+            let n = pulls.with(Vec::len);
+            // Toolbar row + PR rows (44pt each) or notice row.
+            size::LIST_ROW + (n.max(1) as f32) * 44.0
+        },
         view()
             .child(notice_row(unavailable))
             .child(
@@ -97,10 +103,12 @@ pub fn issues(store: Store) -> impl IntoElement {
         _ => Vec::new(),
     });
     let open = signal(false);
-    section(
+    sticky_section(
         "ISSUES",
         move || issues.with(Vec::len),
         open,
+        None,
+        move || (issues.with(Vec::len).max(1) as f32) * 44.0,
         view().child(notice_row(notice(store))).child(each(
             issues,
             |i: &Issue| i.number,

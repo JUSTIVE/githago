@@ -8,14 +8,16 @@ use std::rc::Rc;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use crate::actions::CommitAction;
 use crate::git::Ref;
 use crate::shell::github;
 use crate::store::{RowFocus, Store, store};
 use crate::ui::controls::{
-    RowMeta, empty_row, field, section, section_with_header, sidebar_row, sidebar_row_meta, skeleton, skeleton_bar, with_hint,
+    RowMeta, empty_row, field, sidebar_row, sidebar_row_meta, skeleton, skeleton_bar, sticky_section, with_double_click, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::{self as t, size, typography::Type};
+use crate::workspace::workspace;
 
 fn matches(filter: &str, name: &str) -> bool {
     filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
@@ -91,9 +93,29 @@ fn loaded(store: Store, list: impl IntoElement + 'static) -> impl IntoElement {
         .child(when(move || !store.loaded.get(), skeleton_list))
 }
 
+/// Checks out a remote branch `name` (at `target`): if a local branch with
+/// the same short name already exists, checks out that local branch; otherwise
+/// creates a tracking branch via `CheckoutTracking`.
+pub(super) fn checkout_remote(store: Store, target: String, name: String) {
+    if store.busy.get_untracked() {
+        return;
+    }
+    let short = name.split_once('/').map_or(name.as_str(), |(_, n)| n).to_owned();
+    let local_exists = store.snapshot.with_untracked(|s| s.local.iter().any(|r| r.name == short));
+    let is_head = store.snapshot.with_untracked(|s| s.head.as_deref() == Some(short.as_str()));
+    if local_exists && is_head {
+        return;
+    }
+    if local_exists {
+        super::commit_menu::checkout(store, target, short.clone(), CommitAction::CheckoutBranch(short));
+    } else {
+        super::commit_menu::checkout(store, target, name.clone(), CommitAction::CheckoutTracking(name));
+    }
+}
+
 /// The refs of one kind that pass the filter. A press selects the commit
 /// a ref points at and scrolls the history to it. REMOTE rows have a menu
-/// (`menu`): Merge into HEAD's branch (A8).
+/// (`menu`): Merge into HEAD's branch (A8), and double-click checks them out.
 fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git::Snapshot) -> &Vec<Ref>, menu: bool) -> impl IntoElement {
     let items = computed(move || {
         let filter = store.filter.get();
@@ -109,12 +131,22 @@ fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git:
                     let r = r.get_untracked();
                     let target = r.target.clone();
                     let mine = target.clone();
+                    let dbl_target = target.clone();
+                    let dbl_name = r.name.clone();
+                    let on_press = with_double_click(
+                        move || store.select_and_reveal(&target),
+                        move || {
+                            if menu {
+                                checkout_remote(store, dbl_target.clone(), dbl_name.clone());
+                            }
+                        },
+                    );
                     let row = sidebar_row(
                         glyph,
                         r.name.clone(),
                         r.is_head,
                         move || store.selected.with(|s| s.as_deref() == Some(mine.as_str())),
-                        move || store.select_and_reveal(&target),
+                        on_press,
                     );
                     if menu {
                         let name = r.name.clone();
@@ -199,10 +231,26 @@ fn local_list(store: Store, header: ElementRef) -> impl IntoElement {
                         RowMeta { shown: shown.into(), spoken: spoken.into() }
                     };
                     let selected = move || r.with(|r| store.selected.with(|s| s.as_deref() == Some(r.target.as_str())));
-                    let row = sidebar_row_meta(Icon::Branch, name.clone(), first.is_head, meta, selected, move || {
-                        store.select_and_reveal(&r.with(|r| r.target.clone()));
-                    })
-                    .element_ref(&refs.row(name.clone()));
+                    let dbl_name = name.clone();
+                    let is_head = first.is_head;
+                    let on_press = with_double_click(
+                        move || {
+                            store.select_and_reveal(&r.with(|r| r.target.clone()));
+                        },
+                        move || {
+                            if !is_head && !store.busy.get_untracked() {
+                                let target = r.with_untracked(|r| r.target.clone());
+                                super::commit_menu::checkout(
+                                    store,
+                                    target,
+                                    dbl_name.clone(),
+                                    CommitAction::CheckoutBranch(dbl_name.clone()),
+                                );
+                            }
+                        },
+                    );
+                    let row = sidebar_row_meta(Icon::Branch, name.clone(), first.is_head, meta, selected, on_press)
+                        .element_ref(&refs.row(name.clone()));
                     let (open_name, remove_name) = (name.clone(), name);
                     with_menu(
                         row,
@@ -320,60 +368,140 @@ pub fn sidebar() -> impl IntoElement {
                 ),
         )
         .child(
-            scroll().flex_1().child(
-                view()
-                    .pb_3()
-                    .child(section_with_header(
-                        "LOCAL",
-                        count(|s| s.local.len()),
-                        local_open,
-                        local_header,
-                        local_list(store, local_header),
-                    ))
-                    .child(section(
-                        "REMOTE",
-                        count(|s| s.remote.len()),
-                        remote_open,
-                        ref_list(store, Icon::Cloud, "No remote branches", |s| &s.remote, true),
-                    ))
-                    .child(section("TAGS", count(|s| s.tags.len()), tags_open, ref_list(store, Icon::Tag, "No tags", |s| &s.tags, false)))
-                    .child(section(
-                        "WORKTREES",
-                        count(|s| s.worktrees.len()),
-                        worktrees_open,
-                        loaded(
-                            store,
-                            view().child(each(
-                                worktrees,
-                                |w: &crate::git::Worktree| w.path.clone(),
-                                move |w, _| {
-                                    let w = w.get_untracked();
-                                    let folder = w.path.rsplit('/').next().unwrap_or_default().to_owned();
-                                    let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
-                                    let path = w.path.clone();
-                                    sidebar_row(
-                                        Icon::Worktree,
-                                        w.branch.unwrap_or_else(|| "detached".into()),
-                                        current,
-                                        || false,
-                                        move || {
-                                            drop(reveal_path(std::path::PathBuf::from(path.clone())));
-                                        },
-                                    )
-                                    .child(Type::Meta.apply(text(folder)).truncate().max_w(px(80.0)))
-                                },
-                            )),
-                        ),
-                    ))
-                    .child(section_with_header(
-                        "STASHES",
-                        count(|s| s.stashes.len()),
-                        stashes_open,
-                        stashes_header,
-                        stash_list(store, stashes_header),
-                    ))
-                    .child(github::pull_requests(store))
-                    .child(github::issues(store)),
-            ),
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .child(sticky_section(
+                    "LOCAL",
+                    count(|s| s.local.len()),
+                    local_open,
+                    Some(local_header),
+                    move || {
+                        if !store.loaded.get() {
+                            return 2.0 * size::LIST_ROW;
+                        }
+                        let filter = store.filter.get();
+                        let n = store.snapshot.with(|s| s.local.iter().filter(|r| matches(&filter, &r.name)).count());
+                        (n.max(1) as f32) * size::LIST_ROW
+                    },
+                    local_list(store, local_header),
+                ))
+                .child(sticky_section(
+                    "REMOTE",
+                    count(|s| s.remote.len()),
+                    remote_open,
+                    None,
+                    move || {
+                        if !store.loaded.get() {
+                            return 2.0 * size::LIST_ROW;
+                        }
+                        let filter = store.filter.get();
+                        let n = store.snapshot.with(|s| s.remote.iter().filter(|r| matches(&filter, &r.name)).count());
+                        (n.max(1) as f32) * size::LIST_ROW
+                    },
+                    ref_list(store, Icon::Cloud, "No remote branches", |s| &s.remote, true),
+                ))
+                .child(sticky_section(
+                    "TAGS",
+                    count(|s| s.tags.len()),
+                    tags_open,
+                    None,
+                    move || {
+                        if !store.loaded.get() {
+                            return 2.0 * size::LIST_ROW;
+                        }
+                        let filter = store.filter.get();
+                        let n = store.snapshot.with(|s| s.tags.iter().filter(|r| matches(&filter, &r.name)).count());
+                        (n.max(1) as f32) * size::LIST_ROW
+                    },
+                    ref_list(store, Icon::Tag, "No tags", |s| &s.tags, false),
+                ))
+                .child(sticky_section(
+                    "WORKTREES",
+                    count(|s| s.worktrees.len()),
+                    worktrees_open,
+                    None,
+                    move || {
+                        if !store.loaded.get() {
+                            return 2.0 * size::LIST_ROW;
+                        }
+                        (store.snapshot.with(|s| s.worktrees.len()).max(1) as f32) * size::LIST_ROW
+                    },
+                    loaded(
+                        store,
+                        view().child(each(
+                            worktrees,
+                            |w: &crate::git::Worktree| w.path.clone(),
+                            move |w, _| {
+                                let w = w.get_untracked();
+                                let folder = w.path.rsplit('/').next().unwrap_or_default().to_owned();
+                                let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
+                                let branch = w.branch.clone();
+                                let path = w.path.clone();
+                                let row = sidebar_row(
+                                    Icon::Worktree,
+                                    w.branch.unwrap_or_else(|| "detached".into()),
+                                    current,
+                                    || false,
+                                    move || {
+                                        // Scroll to the worktree's branch commit (never open Finder on click).
+                                        let target = store.snapshot.with_untracked(|s| {
+                                            branch
+                                                .as_deref()
+                                                .and_then(|b| s.local.iter().find(|r| r.name == b).map(|r| r.target.clone()))
+                                                .or_else(|| {
+                                                    if current {
+                                                        s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone())
+                                                    } else {
+                                                        None
+                                                    }
+                                                })
+                                        });
+                                        if let Some(id) = target {
+                                            store.select_and_reveal(&id);
+                                        }
+                                    },
+                                )
+                                .child(Type::Meta.apply(text(folder)).truncate().max_w(px(80.0)));
+                                with_menu(
+                                    row,
+                                    move |at| {
+                                        use nsh_core::element::desktop::{MenuItem, popup_menu_at};
+                                        let ws = workspace();
+                                        let open_path = std::path::PathBuf::from(path.clone());
+                                        let finder_path = std::path::PathBuf::from(path.clone());
+                                        let items = vec![
+                                            MenuItem::new("Open in new tab").on_select(move || ws.open(open_path.clone())),
+                                            MenuItem::new("Reveal in Finder").on_select(move || {
+                                                drop(reveal_path(finder_path.clone()));
+                                            }),
+                                        ];
+                                        let menu = popup_menu_at(items, at);
+                                        spawn(async move {
+                                            menu.await;
+                                        });
+                                    },
+                                    || {},
+                                )
+                            },
+                        )),
+                    ),
+                ))
+                .child(sticky_section(
+                    "STASHES",
+                    count(|s| s.stashes.len()),
+                    stashes_open,
+                    Some(stashes_header),
+                    move || {
+                        if !store.loaded.get() {
+                            return 2.0 * size::LIST_ROW;
+                        }
+                        (store.snapshot.with(|s| s.stashes.len()).max(1) as f32) * size::LIST_ROW
+                    },
+                    stash_list(store, stashes_header),
+                ))
+                .child(github::pull_requests(store))
+                .child(github::issues(store)),
         )
 }

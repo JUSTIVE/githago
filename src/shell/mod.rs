@@ -224,6 +224,7 @@ pub fn window() -> impl IntoElement {
         )
         // ⌘K's palette, over everything, rail included.
         .child(palette::palette_layer())
+        .child(when(move || ws.cloning.get(), rail::clone_dialog))
 }
 
 /// No repository open: a headline and the way to open one.
@@ -245,7 +246,15 @@ fn empty() -> impl IntoElement {
             .child(view().flex_grow(1.0))
             .child(Type::Hero.apply(text("No repository open")))
             .child(Type::Body.apply(text("Open a folder that holds a git repository.")).mt_2().text_color(move || theme().muted_foreground))
-            .child(button("Open repository…", Variant::Primary, Size::Lg, move || ws.pick()).element_ref(&open).mt_6())
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .mt_6()
+                    .child(button("Open repository…", Variant::Primary, Size::Lg, move || ws.pick()).element_ref(&open))
+                    .child(button("Clone from GitHub…", Variant::Default, Size::Lg, move || ws.ask_clone())),
+            )
             .child(Type::Meta.apply(text("⌘O")).mt_2())
             .child(view().flex_grow(2.0)),
     )

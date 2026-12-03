@@ -47,6 +47,8 @@ pub struct Workspace {
     /// The Open repository step: the recent repositories it lists while
     /// it is shown.
     pub recents: Signal<Option<Vec<Recent>>>,
+    /// Whether the "Clone from GitHub" dialog is open.
+    pub cloning: Signal<bool>,
     /// Folders shown or opened, waiting to be put first in `recent`: one
     /// task resolves them in order, off the engine thread.
     noting: Stored<Vec<PathBuf>>,
@@ -156,6 +158,66 @@ pub fn is_repository(dir: &Path) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// Normalizes a GitHub shorthand (`owner/repo`) or git URL into
+/// `(clone_url, repository_folder_name)`.
+pub fn normalize_clone_source(input: &str) -> Option<(String, String)> {
+    let raw = input.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = if raw.contains("://") || raw.starts_with("git@") {
+        raw.to_owned()
+    } else {
+        // Accept `owner/repo` or `github.com/owner/repo`.
+        let stripped = raw.strip_prefix("github.com/").unwrap_or(raw).trim_matches('/');
+        let mut parts = stripped.split('/');
+        let owner = parts.next()?;
+        let repo = parts.next()?;
+        if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+            return None;
+        }
+        let repo_clean = repo.strip_suffix(".git").unwrap_or(repo);
+        if repo_clean.is_empty() {
+            return None;
+        }
+        format!("https://github.com/{owner}/{repo_clean}.git")
+    };
+    let tail = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = tail.strip_suffix(".git").unwrap_or(tail).to_owned();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some((url, name))
+}
+
+/// Clones `url` into `dest` using `git clone`.
+pub fn clone_repository(url: &str, dest: &Path) -> Result<(), String> {
+    if dest.exists() {
+        return Err(format!("Destination already exists: {}", dest.display()));
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let out = std::process::Command::new("git")
+        .args(["clone", "--", url])
+        .arg(dest)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        Err(if err.is_empty() { "git clone failed.".to_owned() } else { err })
+    }
+}
+
+/// Default parent folder for cloning repositories (`~/git` if it exists, else `~`).
+pub fn default_clone_parent() -> PathBuf {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let git_dir = home.join("git");
+    if git_dir.is_dir() { git_dir } else { home }
+}
+
 impl Workspace {
     /// The workspace of `saved`, saved to `file` as it changes.
     pub fn new(saved: Saved, file: Option<PathBuf>) -> Self {
@@ -169,6 +231,7 @@ impl Workspace {
             dirty: stored(false),
             recent: signal(saved.recent),
             recents: signal(None),
+            cloning: signal(false),
             noting: stored(Vec::new()),
             noting_busy: stored(false),
         };
@@ -323,6 +386,17 @@ impl Workspace {
         if self.recents.with_untracked(Option::is_some) {
             self.recents.set(None);
         }
+    }
+
+    /// Opens the Clone from GitHub dialog.
+    pub fn ask_clone(&self) {
+        self.close_recents();
+        self.cloning.set(true);
+    }
+
+    /// Closes the Clone from GitHub dialog.
+    pub fn close_clone(&self) {
+        self.cloning.set(false);
     }
 
     /// Opens the recent repository `dir`, or shows its tab if it is open;
@@ -490,6 +564,24 @@ pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_clone_source_handles_shorthand_and_urls() {
+        assert_eq!(
+            normalize_clone_source("octocat/hello-world"),
+            Some(("https://github.com/octocat/hello-world.git".to_owned(), "hello-world".to_owned()))
+        );
+        assert_eq!(
+            normalize_clone_source("https://github.com/octocat/hello-world.git"),
+            Some(("https://github.com/octocat/hello-world.git".to_owned(), "hello-world".to_owned()))
+        );
+        assert_eq!(
+            normalize_clone_source("git@github.com:octocat/hello-world.git"),
+            Some(("git@github.com:octocat/hello-world.git".to_owned(), "hello-world".to_owned()))
+        );
+        assert_eq!(normalize_clone_source(""), None);
+        assert_eq!(normalize_clone_source("not a url"), None);
+    }
 
     #[test]
     fn saved_lists_round_trip() {

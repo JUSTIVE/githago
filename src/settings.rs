@@ -45,6 +45,99 @@ pub enum FileView {
     Tree,
 }
 
+/// How the author column in the commit history is displayed (3 levels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorDisplay {
+    /// Round color avatar badge only.
+    #[default]
+    Avatar,
+    /// Single first character of the author's name only.
+    Initial,
+    /// Round color avatar badge followed by the first character.
+    AvatarAndInitial,
+}
+
+impl AuthorDisplay {
+    pub const ALL: [AuthorDisplay; 3] = [AuthorDisplay::Avatar, AuthorDisplay::Initial, AuthorDisplay::AvatarAndInitial];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            AuthorDisplay::Avatar => "Avatar",
+            AuthorDisplay::Initial => "First letter",
+            AuthorDisplay::AvatarAndInitial => "Avatar + letter",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            AuthorDisplay::Avatar => AuthorDisplay::Initial,
+            AuthorDisplay::Initial => AuthorDisplay::AvatarAndInitial,
+            AuthorDisplay::AvatarAndInitial => AuthorDisplay::Avatar,
+        }
+    }
+
+    /// Default width of the author column for this display mode.
+    pub fn default_width(self) -> f32 {
+        match self {
+            AuthorDisplay::Avatar | AuthorDisplay::Initial => 32.0,
+            AuthorDisplay::AvatarAndInitial => 52.0,
+        }
+    }
+}
+
+/// User-adjusted column widths for the history table.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HistoryColumns {
+    /// Fixed width of the refs (branches/tags) column.
+    pub refs: f32,
+    /// Optional user-pinned width of the graph column (`None`: auto from lanes).
+    pub graph: Option<f32>,
+    /// Optional user-pinned width of the author column (`None`: mode default).
+    pub author: Option<f32>,
+    /// Width of the date column.
+    pub date: f32,
+    /// Width of the commit id column (excluding the GitHub check mark).
+    pub id: f32,
+}
+
+impl Default for HistoryColumns {
+    fn default() -> Self {
+        Self {
+            refs: history_cols::REFS_DEFAULT,
+            graph: None,
+            author: None,
+            date: history_cols::DATE_DEFAULT,
+            id: history_cols::ID_DEFAULT,
+        }
+    }
+}
+
+pub mod history_cols {
+    pub const REFS_DEFAULT: f32 = 148.0;
+    pub const REFS_MIN: f32 = 64.0;
+    pub const REFS_MAX: f32 = 360.0;
+
+    pub const GRAPH_MIN: f32 = 64.0;
+    pub const GRAPH_MAX: f32 = 480.0;
+
+    pub const AUTHOR_MIN: f32 = 28.0;
+    pub const AUTHOR_MAX: f32 = 160.0;
+
+    pub const DATE_DEFAULT: f32 = 84.0;
+    pub const DATE_MIN: f32 = 64.0;
+    pub const DATE_MAX: f32 = 160.0;
+
+    pub const ID_DEFAULT: f32 = 68.0;
+    pub const ID_MIN: f32 = 54.0;
+    pub const ID_MAX: f32 = 140.0;
+
+    pub fn clamp(v: f32, min: f32, max: f32, fallback: f32) -> f32 {
+        if v.is_finite() { v.clamp(min, max) } else { fallback }
+    }
+}
+
 /// A page of Settings, in the list on its leading side. More pages go
 /// into `ALL`; the list and the keys follow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -104,6 +197,10 @@ pub struct Settings {
     pub rail_collapsed: bool,
     /// Path or Tree, chosen in the Changes pane's header.
     pub file_view: FileView,
+    /// How the author column in the commit history is displayed.
+    pub author_display: AuthorDisplay,
+    /// User-resizable history column widths.
+    pub history_columns: HistoryColumns,
 }
 
 impl Default for Settings {
@@ -118,6 +215,8 @@ impl Default for Settings {
             diff: DiffOptions::default(),
             rail_collapsed: false,
             file_view: FileView::Path,
+            author_display: AuthorDisplay::default(),
+            history_columns: HistoryColumns::default(),
         }
     }
 }
@@ -206,6 +305,20 @@ impl Settings {
             self.auto_fetch_minutes = None;
         }
         self.side_pane_width = side_pane::clamp(self.side_pane_width, None);
+        self.history_columns.refs =
+            history_cols::clamp(self.history_columns.refs, history_cols::REFS_MIN, history_cols::REFS_MAX, history_cols::REFS_DEFAULT);
+        self.history_columns.graph = self
+            .history_columns
+            .graph
+            .map(|w| history_cols::clamp(w, history_cols::GRAPH_MIN, history_cols::GRAPH_MAX, history_cols::GRAPH_MIN));
+        self.history_columns.author = self
+            .history_columns
+            .author
+            .map(|w| history_cols::clamp(w, history_cols::AUTHOR_MIN, history_cols::AUTHOR_MAX, self.author_display.default_width()));
+        self.history_columns.date =
+            history_cols::clamp(self.history_columns.date, history_cols::DATE_MIN, history_cols::DATE_MAX, history_cols::DATE_DEFAULT);
+        self.history_columns.id =
+            history_cols::clamp(self.history_columns.id, history_cols::ID_MIN, history_cols::ID_MAX, history_cols::ID_DEFAULT);
         self
     }
 
@@ -277,6 +390,8 @@ mod tests {
             },
             rail_collapsed: true,
             file_view: FileView::Tree,
+            author_display: AuthorDisplay::AvatarAndInitial,
+            history_columns: HistoryColumns::default(),
         };
         settings.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();

@@ -708,7 +708,6 @@ pub fn section_header(title: &'static str, count: impl Fn() -> usize + Copy + 's
     let name = sentence(title);
     view()
         .on_press(move || {
-            glide(motion::BASE);
             open.update(|o| *o = !*o);
         })
         .role(AccessibilityRole::Button)
@@ -718,6 +717,7 @@ pub fn section_header(title: &'static str, count: impl Fn() -> usize + Copy + 's
         .items_center()
         .gap(px(6.0))
         .h(px(size::LIST_ROW))
+        .flex_shrink_0()
         .px_3()
         .text_color(move || theme().muted_foreground)
         .hover(|s| s.text_color(move || theme().foreground))
@@ -729,14 +729,19 @@ pub fn section_header(title: &'static str, count: impl Fn() -> usize + Copy + 's
 }
 
 /// A collapsible group of the sidebar: an Eyebrow title, a count and a
-/// chevron that turns. The body stays mounted and hides when closed; the
-/// sections below glide.
+/// chevron that turns. The body hides cleanly when closed.
+#[allow(dead_code)]
 pub fn section(title: &'static str, count: impl Fn() -> usize + Copy + 'static, open: Signal<bool>, body: impl IntoElement) -> View {
-    view().pb_2().child(section_header(title, count, open, false)).child(view().style_when(move || !open.get(), Styled::hidden).child(body))
+    view()
+        .pb_2()
+        .overflow_hidden()
+        .child(section_header(title, count, open, false))
+        .child(view().overflow_hidden().style_when(move || !open.get(), Styled::hidden).child(body))
 }
 
 /// [`section`] whose header carries `header`, so the focus can be put on
 /// it (the last row of a list gone, docs/design/everyday-git-1.md).
+#[allow(dead_code)]
 pub fn section_with_header(
     title: &'static str,
     count: impl Fn() -> usize + Copy + 'static,
@@ -746,8 +751,63 @@ pub fn section_with_header(
 ) -> View {
     view()
         .pb_2()
+        .overflow_hidden()
         .child(section_header(title, count, open, false).element_ref(&header))
-        .child(view().style_when(move || !open.get(), Styled::hidden).child(body))
+        .child(view().overflow_hidden().style_when(move || !open.get(), Styled::hidden).child(body))
+}
+
+/// A sticky accordion section for the sidebar: its header is always visible
+/// (`flex_shrink_0`), and when open its body scrolls inside the available
+/// space without pushing other section headers out of view.
+pub fn sticky_section(
+    title: &'static str,
+    count: impl Fn() -> usize + Copy + 'static,
+    open: Signal<bool>,
+    header: Option<ElementRef>,
+    ideal_body_h: impl Fn() -> f32 + Copy + 'static,
+    body: impl IntoElement,
+) -> View {
+    let mut hdr = section_header(title, count, open, false).bg(move || theme().sidebar);
+    if let Some(h) = header {
+        hdr = hdr.element_ref(&h);
+    }
+    view()
+        .overflow_hidden()
+        .border_t_1()
+        .border_color(move || theme().border.opacity(0.5))
+        .style_with(move |s| {
+            if open.get() {
+                let max_h = size::LIST_ROW + ideal_body_h().max(size::LIST_ROW) + 6.0;
+                s.flex_grow(1.0).flex_shrink(1.0).min_h(px(size::LIST_ROW)).max_h(px(max_h))
+            } else {
+                s.flex_grow(0.0).flex_shrink(0.0).h(px(size::LIST_ROW))
+            }
+        })
+        .child(hdr)
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .style_when(move || !open.get(), Styled::hidden)
+                .child(view().pb_1().child(body)),
+        )
+}
+
+/// Wraps a press handler so a second press within 350 ms invokes
+/// `on_double_click` while the first press runs `on_press` immediately.
+pub fn with_double_click(on_press: impl Fn() + 'static, on_double_click: impl Fn() + 'static) -> impl Fn() + 'static {
+    let last = stored(None::<nsh_core::time::Instant>);
+    move || {
+        let now = nsh_core::time::now();
+        let is_double = last.with(|l| l.is_some_and(|prev| now.saturating_duration_since(prev) <= Duration::from_millis(350)));
+        if is_double {
+            last.replace(None);
+            on_double_click();
+        } else {
+            last.replace(Some(now));
+            on_press();
+        }
+    }
 }
 
 /// A row of the sidebar's lists: a glyph on the 12 pt spine and a name.
@@ -1295,9 +1355,24 @@ pub enum Tone {
     Tint,
 }
 
-/// The hue an e-mail gets, the same everywhere.
-pub fn hue_of(email: &str) -> usize {
-    email.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))) as usize
+/// The hue a nickname or e-mail gets, uniformly distributed across the
+/// 16-hue avatar palette via FNV-1a + `SplitMix64` avalanche mixing.
+pub fn hue_of(key: &str) -> usize {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for ch in key.trim().chars().flat_map(char::to_lowercase) {
+        let mut buf = [0u8; 4];
+        for &b in ch.encode_utf8(&mut buf).as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    // SplitMix64 avalanche finalizer so similar names spread evenly.
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    h as usize
 }
 
 /// A person's initials: two at most, upper case.
@@ -1305,9 +1380,15 @@ pub fn initials(name: &str) -> String {
     name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
 }
 
-/// A round badge of a person's initials, in a color of their e-mail.
+/// A person's single first character (for compact 1-char display).
+pub fn first_letter(name: &str) -> String {
+    name.trim().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()
+}
+
+/// A round badge of a person's initials, in a color of their name/e-mail.
 pub fn avatar(name: &str, email: &str, size: f32, tone: Tone) -> View {
-    let hue = hue_of(email);
+    let key = if name.trim().is_empty() { email } else { name };
+    let hue = hue_of(key);
     view()
         .size(px(size))
         .flex_shrink_0()
@@ -1315,17 +1396,18 @@ pub fn avatar(name: &str, email: &str, size: f32, tone: Tone) -> View {
         .items_center()
         .justify_center()
         .accessibility_elements_hidden(true)
-        .bg(move || if tone == Tone::Solid { t::lane(hue) } else { t::lane_tint(hue) })
+        .bg(move || if tone == Tone::Solid { t::avatar_color(hue) } else { t::avatar_tint(hue) })
         .child(
             text(initials(name))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || if tone == Tone::Solid { theme().primary_foreground } else { theme().foreground }),
+                .text_color(move || if tone == Tone::Solid { theme().primary_foreground } else { t::avatar_color(hue) }),
         )
 }
 
 /// [`avatar`] in a recycled list cell: its initials and hue are bound.
 pub fn avatar_bound(initials: impl Fn() -> SharedString + 'static, hue: impl Fn() -> usize + 'static, size: f32, tone: Tone) -> View {
+    let hue = computed(hue);
     view()
         .size(px(size))
         .flex_shrink_0()
@@ -1333,12 +1415,12 @@ pub fn avatar_bound(initials: impl Fn() -> SharedString + 'static, hue: impl Fn(
         .items_center()
         .justify_center()
         .accessibility_elements_hidden(true)
-        .bg(move || if tone == Tone::Solid { t::lane(hue()) } else { t::lane_tint(hue()) })
+        .bg(move || if tone == Tone::Solid { t::avatar_color(hue.get()) } else { t::avatar_tint(hue.get()) })
         .child(
             text(initials)
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || if tone == Tone::Solid { theme().primary_foreground } else { theme().foreground }),
+                .text_color(move || if tone == Tone::Solid { theme().primary_foreground } else { t::avatar_color(hue.get()) }),
         )
 }
 
@@ -1369,23 +1451,10 @@ pub enum RefKind {
 /// A ref chip's geometry: its padding, glyphs, the gap between them and
 /// its name's widest.
 mod chip {
-    use super::measure_text;
     pub const PAD: f32 = 6.0;
     pub const GLYPH: f32 = 12.0;
     pub const GAP: f32 = 4.0;
     pub const NAME_MAX: f32 = 160.0;
-    /// A chip's width with its name shown up to `name_max` (1 pt spare
-    /// for rounding).
-    pub fn width(name: &str, remote_too: bool, name_max: f32) -> f32 {
-        let named = (measure_text("500 12px system-ui", name).0 + 1.0).min(name_max);
-        2.0 * PAD + GLYPH + GAP + named + if remote_too { GAP + GLYPH } else { 0.0 }
-    }
-}
-
-/// A [`ref_chip`]'s natural width: its name whole, up to the 160 pt a name
-/// truncates at.
-pub fn ref_chip_width(name: &str, remote_too: bool) -> f32 {
-    chip::width(name, remote_too, chip::NAME_MAX)
 }
 
 /// A ref's name on its commit's lane: a 20 pt chip tinted with the lane's
@@ -1396,10 +1465,28 @@ pub fn ref_chip_width(name: &str, remote_too: bool) -> f32 {
 /// on the selection's tint. Only the name gives way when space is short,
 /// down to [`size::CHIP_NAME_MIN`] (a shorter name stays whole).
 pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool, selected: impl Fn() -> bool + 'static) -> View {
-    // The chip's floor: its padding and glyphs, and as much of the name as
-    // `CHIP_NAME_MIN` (all of it when shorter; 1 pt spare for rounding).
-    let floor = chip::width(name, remote_too, size::CHIP_NAME_MIN);
-    chip_body(kind, name, lane, head, remote_too, selected, || chip::NAME_MAX).min_w(px(floor)).flex_shrink(1.0)
+    chip_body(kind, name, lane, head, remote_too, selected, || chip::NAME_MAX)
+        .min_w(px(0.0))
+        .max_w(percentage(1.0))
+        .flex_shrink(1.0)
+        .tooltip(hint(name.to_owned()))
+}
+
+/// [`ref_chip`] that also supports double-clicking to check out a branch.
+pub fn ref_chip_interactive(
+    kind: RefKind,
+    name: &str,
+    lane: usize,
+    head: bool,
+    remote_too: bool,
+    selected: impl Fn() -> bool + 'static,
+    on_double_click: impl Fn() + 'static,
+) -> View {
+    ref_chip(kind, name, lane, head, remote_too, selected).on_press(move |e: &PressEvent| {
+        if e.clicks == 2 {
+            on_double_click();
+        }
+    })
 }
 
 /// A [`ref_chip`]'s look, its name shown up to `name_max()` wide and not
@@ -1455,39 +1542,27 @@ pub struct RefLabel {
 }
 
 /// Between the cards of a fanned [`ref_stack`]'s column.
+#[cfg(test)]
 const FAN_GAP: f32 = 2.0;
 /// Round the cards of a fanned column, inside its plate.
+#[cfg(test)]
 const FAN_PAD: f32 = 3.0;
-/// The labels a fanned column shows at most; a `+N` card counts the rest.
-const FAN_MAX: usize = 6;
-/// How much later than the card before it each card of a fanned column
-/// sets out (ms).
-const FAN_STAGGER: f32 = 12.0;
-/// Between a row's edge and the plate of a fanned column's cards past it:
-/// the row's inset focus ring (2 pt inside the edge) stays whole.
+/// Between a row's edge and the plate of a fanned column's cards past it.
+#[cfg(test)]
 const FAN_RING_CLEAR: f32 = 1.0;
 
-/// How much further than its pitch the first card above or below the
-/// row of a fanned column (its top card on the row's middle, `row_h`
-/// tall) sits, so the plate under the cards past the row starts
-/// [`FAN_RING_CLEAR`] outside the row's edge (its focus ring) instead of
-/// across it.
+#[cfg(test)]
 fn fan_clear(row_h: f32) -> f32 {
-    // The first card below's top, from the row's top, at its pitch.
     let pitched = row_h / 2.0 + size::CHIP / 2.0 + FAN_GAP;
     (row_h + FAN_RING_CLEAR + FAN_PAD - pitched).max(0.0)
 }
 
-/// Where a card at `slot` sits, from the top card's top: its pitches, and
-/// `clear` more past the row.
+#[cfg(test)]
 fn fan_y(slot: i32, clear: f32) -> f32 {
     slot as f32 * (size::CHIP + FAN_GAP) + slot.signum() as f32 * clear
 }
 
-/// The plates of a fanned column whose slots run `lo..=hi`, as (top,
-/// height) from the column's top: one for the cards above the row, one
-/// for the top card, one for the cards below it; each the cards' extent
-/// and [`FAN_PAD`] round it, so none crosses the row's edges.
+#[cfg(test)]
 fn fan_plates(lo: i32, hi: i32, clear: f32) -> Vec<(f32, f32)> {
     let span = |a: i32, b: i32| (fan_y(a, clear) - fan_y(lo, clear), fan_y(b, clear) - fan_y(a, clear) + size::CHIP + 2.0 * FAN_PAD);
     let mut plates = Vec::with_capacity(3);
@@ -1501,13 +1576,7 @@ fn fan_plates(lo: i32, hi: i32, clear: f32) -> Vec<(f32, f32)> {
     plates
 }
 
-/// Where the `cards` past the top one go in a fanned column, each in card
-/// pitches from the top card (negative: above it), when `above` slots fit
-/// above the top card and `below` below it: alternately below and above,
-/// the first below; all below when the ones above would not fit there
-/// (near the list's top), all above when the ones below would not (near
-/// its bottom); with room for them on neither side, as many below as fit
-/// and the rest above.
+#[cfg(test)]
 fn fan_slots(cards: usize, above: usize, below: usize) -> Vec<i32> {
     let up = cards / 2;
     let down = cards - up;
@@ -1524,24 +1593,14 @@ fn fan_slots(cards: usize, above: usize, below: usize) -> Vec<i32> {
     }
 }
 
-/// A commit's refs when it has two or more (docs/design/history-rows.md
-/// §3.1): a stack of cards against the column's trailing edge, the first
-/// label on top (HEAD's branch, when it is here), up to
-/// [`size::STACK_LAYERS`] − 1 cards behind it each showing a
-/// [`size::STACK_EDGE`] edge below it in the lane's hue, and `+N` before
-/// the stack for the cards past that; the pile centred on the row. While
-/// the mouse is over it, or `open` holds (the row has the keyboard), the
-/// stack fades and the cards spread out from under the top
-/// card into a column of whole chips floating over the rows around (an
-/// overlay on a `background` plate, at most `room` wide), the top card on
-/// the row, the others alternately below and above it, or all to the side
-/// the list `area` has room on (see [`fan_slots`]); past [`FAN_MAX`]
-/// labels a `+N` card ends it. The column takes no pointer: a press or a
-/// hover there reaches the row under it, and the stack keeps its tooltip,
-/// which names them all. It folds while `rest` does not hold (the list
-/// scrolls) and opens only with the stack wholly inside `area`, so it
-/// never leaves the list. It is decoration: the row's label names every
-/// ref.
+/// Maximum number of chips shown in an expanded [`ref_stack`] popover.
+const STACK_POPOVER_MAX: usize = 12;
+
+/// A commit's refs when it has two or more: a compact stack of cards against
+/// the column's trailing edge (with ellipsis when narrow), and a clean
+/// single popover card below/above on hover (or keyboard focus) listing every
+/// ref with full names and double-click checkout support.
+#[allow(clippy::too_many_arguments)]
 pub fn ref_stack(
     labels: &[RefLabel],
     lane: usize,
@@ -1550,149 +1609,57 @@ pub fn ref_stack(
     rest: impl Fn() -> bool + 'static,
     room: impl Fn() -> f32 + 'static,
     area: ElementRef,
+    on_checkout: impl Fn(RefKind, String) + Clone + 'static,
 ) -> View {
     let n = labels.len();
     let behind = n.saturating_sub(1).min(size::STACK_LAYERS - 1);
-    let more = n.saturating_sub(size::STACK_LAYERS);
+    let more = n.saturating_sub(1);
     let edge = size::STACK_EDGE;
     let me = element_ref();
 
-    // The pointer on the stack (the column takes none: it passes to the
-    // stack and the rows under it).
-    let hovered = signal(false);
+    let stack_hovered = signal(false);
+    let popover_hovered = signal(false);
     let rest = computed(rest);
-    let fanned = computed(move || (hovered.get() || open()) && rest.get());
-
-    // The column's items: the labels it shows, then a count for the rest.
-    let shown_labels = n.min(FAN_MAX);
-    let counted = n - shown_labels;
-    let items = shown_labels + usize::from(counted > 0);
-    // Each label's width without its name, and its name's whole (1 pt
-    // spare for rounding; in the column, longer than a chip's usual 160).
-    let bare: Vec<f32> =
-        labels.iter().map(|l| 2.0 * chip::PAD + chip::GLYPH + if l.remote_too { chip::GAP + chip::GLYPH } else { 0.0 }).collect();
-    let whole: Vec<f32> = labels.iter().map(|l| measure_text("500 12px system-ui", &l.name).0 + 1.0).collect();
-    let count_w = 2.0 * chip::PAD + measure_text("400 12px system-ui", &format!("+{counted}")).0 + 1.0;
-    // A label's name at most this wide in the column, `room` less the
-    // plate's padding (0: its glyph alone), and its card's width.
     let room = computed(move || room().max(0.0));
-    let name_max = {
-        let bare = bare.clone();
-        move |i: usize| {
-            let max = room.get() - 2.0 * FAN_PAD - bare[i] - chip::GAP;
-            if max < chip::GLYPH { 0.0 } else { max }
-        }
-    };
-    let width = {
-        let (bare, whole, name_max) = (bare.clone(), whole.clone(), name_max.clone());
-        move |i: usize| {
-            if i >= shown_labels {
-                return count_w;
-            }
-            let max = name_max(i);
-            if max <= 0.0 { bare[i] } else { bare[i] + chip::GAP + whole[i].min(max) }
-        }
-    };
+    let want_open = computed(move || (stack_hovered.get() || popover_hovered.get() || open()) && rest.get());
 
-    // Where each item is: its slot (the top card's 0), and how far from
-    // the collapsed top card it starts (x, y), set when the fan opens.
-    let pitch = size::CHIP + FAN_GAP;
-    let slots = signal(vec![0_i32; items]);
-    // The room the cards past the row keep from its edges (`fan_clear`).
-    let clear = signal(0.0_f32);
-    let from_x: Vec<AnimatedValue> = (0..items).map(|_| animated_value(0.0)).collect();
-    let from_y: Vec<AnimatedValue> = (0..items).map(|_| animated_value(0.0)).collect();
-    // The collapsed pile is centred on the row: its top card is up half
-    // the edges below it.
-    let lift = behind as f32 * edge / 2.0;
-
-    // The fan's progress, 0 stacked to 1 fanned; the column shows from the
-    // moment it starts out until it is back in the stack.
-    let reduced = reduce_motion();
-    let p = animated_value(0.0);
+    // Keep the popover open briefly while the pointer moves from the stack to
+    // the popover, and only open when the row is wholly inside the list viewport.
     let shown = signal(false);
-    // Each change bumps the generation: a measure or a fold's timer acts
-    // only if no fan or fold came after it. Mounted fanned (a selected row
-    // scrolled into view), it opens at once; folded by the list moving, it
-    // goes at once, before it can ride its row out of the list.
-    let generation = stored(0_u64);
-    let was = stored(false);
-    let first = stored(true);
-    let (fx, fy, fw) = (from_x.clone(), from_y.clone(), width.clone());
+    let close_gen = stored(0_u64);
     effect(move || {
-        let on = fanned.get();
-        let instant = reduced || first.replace(false) || !untracked(|| rest.get());
-        if was.replace(on) == on {
-            return;
-        }
-        let mine = generation.with(|g| *g) + 1;
-        generation.replace(mine);
-        let current = move || generation.try_with(|g| *g == mine).unwrap_or(false);
+        let on = want_open.get();
+        let seq = close_gen.with(|g| {
+            *g += 1;
+            *g
+        });
         if on {
-            let (from_x, from_y, width) = (fx.clone(), fy.clone(), fw.clone());
             spawn(async move {
                 let stack = me.measure().await;
                 let viewport = area.measure().await;
-                if !current() {
+                if !close_gen.try_with(|g| *g == seq).unwrap_or(false) {
                     return;
                 }
-                // Only with the stack wholly in the list's viewport: a row
-                // cut at its edge (scrolled off, or under the header) opens
-                // when the list next comes to rest with it inside.
                 let inside = stack.zip(viewport).is_none_or(|(s, l)| {
                     let (top, bottom) = (l.page.y.0, l.page.y.0 + l.frame.size.height.0);
                     s.page.y.0 >= top - 0.5 && s.page.y.0 + s.frame.size.height.0 <= bottom + 0.5
                 });
-                if !inside {
-                    return;
-                }
-                // The stack is its row's height: the cards past the row
-                // keep clear of its edges.
-                let gap = stack.map_or(0.0, |s| fan_clear(s.frame.size.height.0));
-                // The slots above and below the top card inside the list
-                // (unbounded when either is not laid out).
-                let (above, below) = stack.zip(viewport).map_or((usize::MAX, usize::MAX), |(stack, l)| {
-                    let mid = stack.page.y.0 + stack.frame.size.height.0 / 2.0;
-                    let fit = |d: f32| ((d - size::CHIP / 2.0 - FAN_PAD - gap) / pitch).floor().max(0.0) as usize;
-                    (fit(mid - l.page.y.0), fit(l.page.y.0 + l.frame.size.height.0 - mid))
-                });
-                let mut at = vec![0];
-                at.extend(fan_slots(items - 1, above, below));
-                let stack_w = stack.map_or(0.0, |s| s.frame.size.width.0);
-                for i in 0..items {
-                    from_x[i].set((stack_w - FAN_PAD - untracked(|| width(i))).max(0.0));
-                    from_y[i].set(-fan_y(at[i], gap) - lift);
-                }
-                clear.set(gap);
-                slots.set(at);
-                shown.set(true);
-                if instant {
-                    p.set(1.0);
-                } else {
-                    p.timing(1.0, motion::FAST, Easing::EaseOut);
+                if inside {
+                    shown.set(true);
                 }
             });
-        } else if instant {
-            p.set(0.0);
+        } else if !untracked(|| rest.get()) {
             shown.set(false);
         } else {
-            p.timing(0.0, motion::FAST, Easing::EaseInOut);
-            set_timeout(Duration::from_millis(motion::FAST as u64), move || {
-                if current() {
+            set_timeout(Duration::from_millis(120), move || {
+                if close_gen.try_with(|g| *g == seq).unwrap_or(false) && !want_open.get_untracked() {
                     shown.set(false);
                 }
             });
         }
     });
-    let folded = p.interpolate(&[0.0, 1.0], &[1.0, 0.0]);
 
-    // The stack: the top card, and below it the lower edges of the cards
-    // behind, each `edge` further down (the 1 pt above it the row's own,
-    // so each reads as its own card) and narrowed by `inset` a side per
-    // card, fainter the deeper. The edges take no width, so a column no
-    // wider than the top card still shows them; the pile is centred on
-    // the row. The top card's name gives way down to its floor; past that
-    // the stack clips at the leading edge. It fades out as the fan opens.
+    let lift = behind as f32 * edge / 2.0;
     let inset = size::STACK_INSET;
     let edge_strip = |k: usize| {
         let k32 = k as f32;
@@ -1705,131 +1672,119 @@ pub fn ref_stack(
             .rounded_b(radius::sm())
             .bg(move || t::stack_edge(lane, k))
     };
+
     let top = &labels[0];
-    // What the stack does not show is counted inside its top card, at its
-    // trailing end, so the pile is one shape.
-    let count = (more > 0).then(|| format!("+{more}"));
-    let count_w = count.as_ref().map_or(0.0, |c| chip::GAP + 7.0 * c.chars().count() as f32);
-    let top_floor = chip::width(&top.name, top.remote_too, size::CHIP_NAME_MIN) + count_w;
-    let mut top_card = ref_chip(top.kind, &top.name, lane, top.head, top.remote_too, selected).min_w(px(top_floor));
-    if let Some(count) = count {
-        top_card = top_card
-            .child(text(count).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || theme().muted_foreground).flex_shrink_0());
+    let top_kind = top.kind;
+    let top_name = top.name.clone();
+    let top_head = top.head;
+    let top_checkout = on_checkout.clone();
+    let mut top_card = chip_body(top.kind, &top.name, lane, top.head, top.remote_too, selected, || chip::NAME_MAX)
+        .min_w(px(0.0))
+        .max_w(percentage(1.0))
+        .flex_shrink(1.0)
+        .on_press(move |e: &PressEvent| {
+            if e.clicks == 2 && !top_head && matches!(top_kind, RefKind::Local | RefKind::Remote) {
+                top_checkout(top_kind, top_name.clone());
+            }
+        });
+    if more > 0 {
+        top_card = top_card.child(
+            text(format!("+{more}"))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().muted_foreground)
+                .flex_shrink_0(),
+        );
     }
+
     let stack = view()
         .relative()
         .flex_row()
         .items_center()
         .flex_shrink(1.0)
-        .min_w(px(top_floor))
+        .min_w(px(0.0))
+        .max_w(percentage(1.0))
         .mb(px(2.0 * lift))
         .children((1..=behind).map(edge_strip))
         .child(top_card);
+
     let collapsed = view()
         .flex_row()
         .items_center()
         .justify_end()
-        .gap(px(4.0))
         .w(percentage(1.0))
         .h(percentage(1.0))
         .overflow_hidden()
-        .bind_opacity(&folded)
         .child(stack);
 
-    // The column, an overlay over the rows around: a `background` plate
-    // with a hairline, the cards on it at their slots (whole chips, in
-    // their lane's tint even on a selected row: the plate is not the
-    // selection), taking no pointer, each starting under the collapsed top card and sliding
-    // to its slot as it fades in, a little after the one before it. The
-    // top card is laid over the stack and drawn above the others.
-    let names = labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
     let id = format!("refs-{}", labels[0].name);
-    let labels: std::rc::Rc<[RefLabel]> = labels.into();
-    let column = {
-        let (from_x, from_y) = (from_x.clone(), from_y.clone());
-        move || {
-            let lo = move || slots.with(|s| s.iter().copied().min().unwrap_or(0));
-            let hi = move || slots.with(|s| s.iter().copied().max().unwrap_or(0));
-            // The top card is laid over the stack once it is laid out.
-            let top_ref = element_ref();
-            let laid = signal(false);
-            let widest = {
-                let width = width.clone();
-                move || (0..items).map(&width).fold(0.0, f32::max)
-            };
-            // A plate above the row, one on it and one below it (each
-            // shown while it has cards), none across the row's edges.
-            let plates = computed(move || {
-                let (lo, hi) = (lo(), hi());
-                let mut shown: [Option<(f32, f32)>; 3] = [None; 3];
-                let plates = fan_plates(lo, hi, clear.get());
-                let mut plates = plates.into_iter();
-                if lo < 0 {
-                    shown[0] = plates.next();
+    let labels_rc: std::rc::Rc<[RefLabel]> = labels.into();
+    let popover_checkout = on_checkout;
+
+    let popover = move || {
+        let arrive = if reduce_motion() {
+            motion()
+        } else {
+            motion().entering(motion::enter(
+                motion::FAST,
+                Easing::EaseOut,
+                &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, -3.0)],
+            ))
+        };
+        let shown_count = labels_rc.len().min(STACK_POPOVER_MAX);
+        let extra = labels_rc.len().saturating_sub(shown_count);
+        let mut rows = Vec::with_capacity(shown_count + usize::from(extra > 0));
+        for l in labels_rc.iter().take(shown_count) {
+            let kind = l.kind;
+            let name = l.name.clone();
+            let head = l.head;
+            let remote_too = l.remote_too;
+            let cb = popover_checkout.clone();
+            let chip = chip_body(kind, &l.name, lane, head, remote_too, || false, move || {
+                let bare = 2.0 * chip::PAD + chip::GLYPH + chip::GAP + if remote_too { chip::GAP + chip::GLYPH } else { 0.0 };
+                (room.get() - 14.0 - bare).max(32.0)
+            })
+            .max_w(percentage(1.0))
+            .tooltip(hint(l.name.clone()))
+            .on_press(move |e: &PressEvent| {
+                if e.clicks == 2 && !head && matches!(kind, RefKind::Local | RefKind::Remote) {
+                    cb(kind, name.clone());
                 }
-                shown[1] = plates.next();
-                if hi > 0 {
-                    shown[2] = plates.next();
-                }
-                shown
             });
-            let plate = move |k: usize| {
-                let at = move || plates.with(|p| p[k]);
+            rows.push(chip);
+        }
+        if extra > 0 {
+            rows.push(
                 view()
-                    .absolute()
-                    .top(move || px(at().map_or(0.0, |(top, _)| top)))
-                    .h(move || px(at().map_or(0.0, |(_, h)| h)))
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .rounded(radius::sm())
+                    .flex_row()
+                    .items_center()
+                    .h(px(size::CHIP))
+                    .px(px(chip::PAD))
+                    .child(Type::Meta.apply(text(format!("+{extra} more")))),
+            );
+        }
+        overlay()
+            .anchor(&me)
+            .placement(Placement::Bottom)
+            .align(Align::Start)
+            .offset(px(2.0))
+            .margin(px(8.0))
+            .child(
+                view()
+                    .items_start()
+                    .max_w(move || px(room.get().max(120.0)))
+                    .p(px(6.0))
+                    .gap(px(4.0))
+                    .rounded(radius::md())
+                    .bg(move || theme().popover)
                     .border_1()
                     .border_color(move || theme().border)
-                    .bg(move || theme().background)
-                    .bind_opacity(&p)
-                    .style_when(move || at().is_none(), Styled::hidden)
-            };
-            let mut cards = Vec::with_capacity(items);
-            for i in (0..items).rev() {
-                let width = width.clone();
-                let body = if i < shown_labels {
-                    let l = &labels[i];
-                    let name_max = name_max.clone();
-                    let max = computed(move || name_max(i));
-                    chip_body(l.kind, &l.name, lane, l.head, l.remote_too, || false, move || max.get())
-                } else {
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .h(px(size::CHIP))
-                        .px(px(chip::PAD))
-                        .child(Type::Meta.apply(text(format!("+{counted}"))).flex_shrink_0())
-                };
-                let start = if i == 0 { 0.0 } else { (FAN_STAGGER * (i - 1) as f32 / motion::FAST).min(0.5) };
-                let out = p.interpolate(&[start, 1.0], &[1.0, 0.0]);
-                let card = body
-                    .absolute()
-                    .left(px(FAN_PAD))
-                    .top(move || px(FAN_PAD + fan_y(slots.with(|s| s[i]), clear.get()) - fan_y(lo(), clear.get())))
-                    .w(move || px(width(i)))
-                    .bind_translate_x(&out.mul(&from_x[i]))
-                    .bind_translate_y(&out.mul(&from_y[i]));
-                cards.push(if i == 0 {
-                    card.element_ref(&top_ref).on_layout(move |_: &Bounds<Points>| laid.set(true))
-                } else {
-                    card.bind_opacity(&p.interpolate(&[start, 1.0], &[0.0, 1.0]))
-                });
-            }
-            overlay().anchor(&me).cover(&top_ref, move || laid.get()).pointer_events(PointerEvents::None).child(
-                view()
-                    .relative()
-                    .w(move || px(widest() + 2.0 * FAN_PAD))
-                    .h(move || px(fan_y(hi(), clear.get()) - fan_y(lo(), clear.get()) + size::CHIP + 2.0 * FAN_PAD))
-                    .accessibility_elements_hidden(true)
+                    .bind_motion(&arrive)
                     .test_id("ref-fan")
-                    .children((0..3).map(plate))
-                    .children(cards),
+                    .on_mouse_enter(move |_: &MouseEvent| popover_hovered.set(true))
+                    .on_mouse_leave(move |_: &MouseEvent| popover_hovered.set(false))
+                    .children(rows),
             )
-        }
     };
 
     view()
@@ -1843,11 +1798,10 @@ pub fn ref_stack(
         .element_ref(&me)
         .accessibility_elements_hidden(true)
         .test_id(&id)
-        .tooltip(hint(names))
-        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .on_mouse_enter(move |_: &MouseEvent| stack_hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| stack_hovered.set(false))
         .child(collapsed)
-        .child(when(move || shown.get(), column))
+        .child(when(move || shown.get(), popover))
 }
 
 /// A view that shows `content` only once `REVEAL_DELAY` has passed, so a
