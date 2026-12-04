@@ -189,6 +189,14 @@ pub fn apply(store: Store) {
                 store.focus().history.set(true);
             }
         }
+        // The first stash's row of the history, selected and centred.
+        "stash" => {
+            if let Some(id) = store.snapshot.with_untracked(|s| s.stashes.first().map(|s| s.id.clone())) {
+                store.select_stash_row(id.clone());
+                store.reveal_stash(&id);
+                store.focus().history.set(true);
+            }
+        }
         "insights" | "insights-all" => {
             if scene == "insights-all" {
                 store.set_insights_reach(crate::stats::Reach::All);

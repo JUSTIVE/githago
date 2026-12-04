@@ -201,6 +201,9 @@ pub struct Settings {
     pub author_display: AuthorDisplay,
     /// User-resizable history column widths.
     pub history_columns: HistoryColumns,
+    /// Each stash on the stash list is a row of the history, off the
+    /// commit it was made on (docs/design/stash-graph.md).
+    pub history_stashes: bool,
 }
 
 impl Default for Settings {
@@ -217,6 +220,7 @@ impl Default for Settings {
             file_view: FileView::Path,
             author_display: AuthorDisplay::default(),
             history_columns: HistoryColumns::default(),
+            history_stashes: true,
         }
     }
 }
@@ -392,6 +396,7 @@ mod tests {
             file_view: FileView::Tree,
             author_display: AuthorDisplay::AvatarAndInitial,
             history_columns: HistoryColumns::default(),
+            history_stashes: false,
         };
         settings.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
@@ -418,6 +423,7 @@ mod tests {
         assert_eq!(settings.auto_fetch_minutes, None, "an interval Settings does not offer is Off");
         assert_eq!(settings.side_pane_width, side_pane::DEFAULT, "a missing width is the default");
         assert_eq!(settings.file_view, FileView::Path, "a missing file view is Path");
+        assert!(settings.history_stashes, "stashes show in the history unless turned off");
         for (written, read) in [("100", side_pane::MIN), ("5000", side_pane::MAX), ("-3.5", side_pane::MIN), ("400.5", 400.5)] {
             std::fs::write(&file, format!(r#"{{"side_pane_width":{written}}}"#)).unwrap();
             assert_eq!(Settings::load(&file).0.side_pane_width, read, "{written}");

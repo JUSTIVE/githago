@@ -24,6 +24,13 @@ pub struct Row {
     pub links: u64,
     /// How many parents the commit has: 0 a root, 1 ordinary, 2+ a merge.
     pub parents: u8,
+    /// The row is a stash (docs/design/stash-graph.md), whose own lane
+    /// below its mark is a dashed connector.
+    pub stash: bool,
+    /// Lanes whose strokes here belong to a stash's connector: lanes from
+    /// above that began at a stash and have not yet reached its base, and
+    /// a stash row's own lane. They are drawn dashed.
+    pub dashed: u64,
 }
 
 impl Row {
@@ -48,19 +55,38 @@ impl Row {
 /// Lays out commits given newest first, in topological order, as
 /// `(id, parents)`.
 pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) -> Vec<Row> {
+    layout_kinds(commits.into_iter().map(|(id, parents)| (id, parents, false)))
+}
+
+/// [`layout`] with each entry's kind: `(id, parents, stash)`. A stash is
+/// laid out as a commit that nothing waits for, so it opens a lane of its
+/// own, which runs dashed to its base.
+pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool)>) -> Vec<Row> {
     // Each lane holds the id of the commit it is waiting for.
     let mut lanes: Vec<Option<&str>> = Vec::new();
+    // The lanes that began at a stash and are still on their way down.
+    let mut dashing = 0u64;
     let mut rows = Vec::new();
-    for (id, parents) in commits {
+    for (id, parents, stash) in commits {
         let top = mask(&lanes);
+        let from_above = dashing;
         let waiting: Vec<usize> = (0..lanes.len()).filter(|&i| lanes[i] == Some(id)).collect();
-        let lane = match waiting.first() {
-            Some(&i) => i,
+        // A commit takes a lane some other commit waits in. When only
+        // stashes wait for it (a stash on a branch tip), it keeps the lane
+        // it would have had without them, and their lanes turn in.
+        let plain = waiting.iter().copied().find(|&i| dashing & bit(i) == 0);
+        let lane = match plain {
+            Some(i) => i,
+            None if stash && base_unwaited(&lanes, dashing, parents) => {
+                // Nothing but stashes waits for its base: the base will
+                // take the first free lane, so the stash opens the next.
+                nth_free(&mut lanes, 1)
+            }
             None => free_slot(&mut lanes),
         };
         // Other lanes that waited for this commit end here, merging in.
         let mut merges_in = 0u64;
-        for &i in waiting.iter().skip(1) {
+        for &i in waiting.iter().filter(|&&i| i != lane) {
             lanes[i] = None;
             merges_in |= bit(i);
         }
@@ -69,7 +95,9 @@ pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) ->
         lanes[lane] = parents.next();
         let mut forks_out = 0u64;
         for parent in parents {
-            let target = if let Some(i) = lanes.iter().position(|l| *l == Some(parent)) {
+            // A lane still carrying a stash's connector is not its base's
+            // lane: forking into it would hand the stash's lane to the base.
+            let target = if let Some(i) = (0..lanes.len()).find(|&i| lanes[i] == Some(parent) && dashing & bit(i) == 0) {
                 i
             } else {
                 let i = free_slot(&mut lanes);
@@ -83,6 +111,12 @@ pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) ->
         }
         let bottom = mask(&lanes);
         let own = bit(lane);
+        // Lanes that ended here or were taken again are no longer a
+        // stash's; a stash's own lane begins one.
+        dashing &= !(waiting.iter().fold(0, |m, &i| m | bit(i)) | forks_out | own);
+        if stash && bottom & own != 0 {
+            dashing |= own;
+        }
         rows.push(Row {
             lane: lane.min(MAX_LANES - 1) as u8,
             top,
@@ -91,9 +125,64 @@ pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) ->
             forks_out: forks_out & !own,
             links: (merges_in | forks_out) & !own,
             parents: count,
+            stash,
+            dashed: (from_above & top) | if stash && bottom & own != 0 { own } else { 0 },
         });
     }
     rows
+}
+
+/// Where each stash goes among `commits` (newest first, topo order, as
+/// `(id, time)`): `(row to insert before, stash index)` sorted by row, and
+/// by stash index (list order, `stash@{0}` first) within a row.
+/// `stashes` are `(base, time)`.
+///
+/// A stash whose base is listed goes before the first row not newer than
+/// it, but never below its base. One whose base is not listed goes by
+/// time alone too, so the newest stashes show at once, wherever their
+/// bases are: while older rows may follow (`more`) only when the loaded
+/// rows reach back to its time (a row not newer than it is listed), else
+/// it waits for the page that does. Its place does not move when its
+/// base's page lands (the base is older than the stash).
+pub fn weave(commits: &[(&str, i64)], stashes: &[(&str, i64)], more: bool) -> Vec<(usize, usize)> {
+    let by_time = |time: i64| commits.iter().position(|&(_, t)| t <= time).unwrap_or(commits.len());
+    let mut out: Vec<(usize, usize)> = stashes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(base, time))| {
+            let at = by_time(time);
+            if let Some(b) = commits.iter().position(|&(id, _)| id == base) {
+                Some((b.min(at), i))
+            } else {
+                (!more || at < commits.len()).then_some((at, i))
+            }
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Whether a stash's base, `parents`' first, has no lane of a commit
+/// above waiting for it.
+fn base_unwaited(lanes: &[Option<&str>], dashing: u64, parents: &[String]) -> bool {
+    parents.first().is_some_and(|b| !(0..lanes.len()).any(|i| lanes[i] == Some(b.as_str()) && dashing & bit(i) == 0))
+}
+
+/// The `n`th (from 0) free slot, growing `lanes` to reach it.
+fn nth_free(lanes: &mut Vec<Option<&str>>, n: usize) -> usize {
+    let mut seen = 0;
+    for i in 0.. {
+        if i == lanes.len() {
+            lanes.push(None);
+        }
+        if lanes[i].is_none() {
+            if seen == n {
+                return i;
+            }
+            seen += 1;
+        }
+    }
+    unreachable!()
 }
 
 fn free_slot(lanes: &mut Vec<Option<&str>>) -> usize {
@@ -188,6 +277,8 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
     pub lane: usize,
+    /// A stash's connector: drawn dashed, in the muted ink, not the lane's.
+    pub dashed: bool,
     pub kind: Kind,
     pub start: P,
     pub segs: Vec<Seg>,
@@ -200,18 +291,25 @@ pub fn strokes(row: &Row, g: Geometry) -> Vec<Stroke> {
     let lane = row.lane as usize;
     let (h, m, xl) = (g.row_h, g.mid(), g.x(lane));
     let mut out = Vec::new();
-    let line = |at: usize, from: P, to: P| Stroke { lane: at, kind: Kind::Line, start: from, segs: vec![Seg::Line(to)] };
+    let dashed = |i: usize| row.dashed & bit(i) != 0;
+    let line = |at: usize, from: P, to: P, dashed: bool| Stroke {
+        lane: at,
+        dashed,
+        kind: Kind::Line,
+        start: from,
+        segs: vec![Seg::Line(to)],
+    };
     for i in lanes_of(row.top | row.bottom).filter(|&i| row.passes(i)) {
-        out.push(line(i, (g.x(i), 0.0), (g.x(i), h)));
+        out.push(line(i, (g.x(i), 0.0), (g.x(i), h), dashed(i)));
     }
     if row.top & bit(lane) != 0 {
-        out.push(line(lane, (xl, 0.0), (xl, m - g.edge)));
+        out.push(line(lane, (xl, 0.0), (xl, m - g.edge), dashed(lane) && !row.stash));
     }
     if row.bottom & bit(lane) != 0 {
-        out.push(line(lane, (xl, m + g.edge), (xl, h)));
+        out.push(line(lane, (xl, m + g.edge), (xl, h), row.stash));
     }
     for j in lanes_of(row.merges_in) {
-        out.push(join(g, lane, j, true));
+        out.push(Stroke { dashed: dashed(j), ..join(g, lane, j, true) });
     }
     for j in lanes_of(row.forks_out) {
         out.push(join(g, lane, j, false));
@@ -246,7 +344,7 @@ fn join(g: Geometry, lane: usize, j: usize, above: bool) -> Stroke {
         if (bend.0 - edge.0).abs() > f32::EPSILON {
             segs.push(Seg::Line(edge));
         }
-        Stroke { lane: j, kind: Kind::Curve, start: (xj, 0.0), segs }
+        Stroke { lane: j, dashed: false, kind: Kind::Curve, start: (xj, 0.0), segs }
     } else {
         // From the node's edge along the middle, turning down lane j.
         let mut segs = Vec::new();
@@ -257,7 +355,7 @@ fn join(g: Geometry, lane: usize, j: usize, above: bool) -> Stroke {
         if m + ry < h {
             segs.push(Seg::Line((xj, h)));
         }
-        Stroke { lane: j, kind: Kind::Curve, start: edge, segs }
+        Stroke { lane: j, dashed: false, kind: Kind::Curve, start: edge, segs }
     }
 }
 
@@ -411,6 +509,91 @@ mod tests {
     }
 
     #[test]
+    fn a_stash_opens_a_lane_and_runs_dashed_to_its_base() {
+        // s hangs off b on its own lane; main (c, b, a) is lane 0.
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("c", &["b"]), own("s", &["b"]), own("b", &["a"]), own("a", &[])];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 1)));
+        let s = rows[1];
+        assert!(s.stash);
+        assert_eq!(s.lane, 1, "its own lane, beside main's");
+        assert_eq!(s.top, 0b01, "nothing waits for a stash");
+        assert_eq!(s.bottom, 0b11);
+        assert_eq!(s.dashed, 0b10, "its own stub is a connector");
+        // Main's lane passing the stash is not dashed.
+        assert!(s.passes(0));
+        let g = Geometry { pitch: 24.0, row_h: 34.0, inset: 12.0, edge: 6.0 };
+        let lines = strokes(&s, g);
+        assert!(lines.iter().any(|k| k.lane == 0 && !k.dashed));
+        assert!(lines.iter().any(|k| k.lane == 1 && k.dashed));
+        // At the base the stash's lane turns in, dashed.
+        let b = rows[2];
+        assert_eq!(b.merges_in, 0b10);
+        assert_eq!(b.dashed, 0b10);
+        let curve = strokes(&b, g).into_iter().find(|k| k.kind == Kind::Curve).unwrap();
+        assert!(curve.dashed && curve.lane == 1);
+        // Below it, nothing is dashed any more.
+        assert_eq!(rows[3].dashed, 0);
+        // Plain commits are never stash rows.
+        assert!(!rows[0].stash && rows[0].dashed == 0);
+    }
+
+    #[test]
+    fn a_stash_without_its_base_stands_alone() {
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("s", &[]), own("a", &[])];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)));
+        assert_eq!((rows[0].top, rows[0].bottom, rows[0].dashed), (0, 0, 0));
+        assert!(rows[0].stash);
+    }
+
+    #[test]
+    fn two_stashes_on_one_base_take_adjacent_lanes() {
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("s0", &["b"]), own("s1", &["b"]), own("b", &[])];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i < 2)));
+        assert_eq!((rows[0].lane, rows[1].lane), (1, 2));
+        assert_eq!(rows[1].dashed, 0b110, "the first stash's lane passes, dashed, and its own begins");
+        assert_eq!(rows[2].lane, 0, "the base keeps its own lane");
+        assert_eq!(rows[2].merges_in, 0b110);
+    }
+
+    #[test]
+    fn a_stash_on_a_tip_branches_off_on_its_own_lane() {
+        // h (HEAD), b, a with a stash newer than all of them, on h.
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("s", &["h"]), own("h", &["b"]), own("b", &["a"]), own("a", &[])];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)));
+        let (s, h) = (rows[0], rows[1]);
+        assert_ne!(s.lane, h.lane);
+        assert_eq!(h.lane, 0, "the branch keeps its column");
+        assert_ne!(h.merges_in & bit(s.lane as usize), 0, "the stash turns in at its base");
+        assert_ne!(h.dashed & bit(s.lane as usize), 0);
+        assert_eq!(h.top & bit(0), 0, "nothing runs into HEAD's own lane from above");
+        assert!(rows[2..].iter().all(|r| r.lane == 0 && r.dashed == 0));
+        // With a newer commit above, nothing changes for the base.
+        let list = [own("n", &["h"]), own("s", &["h"]), own("h", &[])];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 1)));
+        assert_ne!(rows[1].lane, rows[2].lane);
+        assert_eq!(rows[2].lane, 0);
+    }
+
+    #[test]
+    fn stashes_are_placed_by_time_and_never_below_their_base() {
+        let commits = [("c", 30), ("b", 20), ("a", 10)];
+        // Newer than c: above it; between: before the older; and by list order.
+        assert_eq!(weave(&commits, &[("b", 40), ("b", 25), ("b", 15)], false), [(0, 0), (1, 1), (1, 2)]);
+        // Older base but a newer time than a row above it: kept above the base.
+        let skewed = [("b", 30), ("c", 10)];
+        assert_eq!(weave(&skewed, &[("b", 5)], false), [(0, 0)]);
+        // A base on a later page: by time at once; with none to follow, by time.
+        assert_eq!(weave(&commits, &[("zz", 25)], true), [(1, 0)], "an unlisted base: by time at once");
+        assert_eq!(weave(&commits, &[("zz", 5)], true), [], "older than every loaded row: waits");
+        assert_eq!(weave(&commits, &[("zz", 25)], false), [(1, 0)]);
+        assert_eq!(weave(&commits, &[("zz", 1)], false), [(3, 0)]);
+    }
+
+    #[test]
     fn a_rows_span_is_its_last_lane() {
         // a merges b; b and c are on lanes 1 and 2 at a's row.
         let rows = run(&[("a", &["b", "c"]), ("c", &["d"]), ("b", &["d"]), ("d", &["e"]), ("e", &[])]);
@@ -421,5 +604,17 @@ mod tests {
         // The narrow tail of a wide graph spans only its own lanes.
         assert_eq!(rows[4].span(), 1);
         assert_eq!(width(&rows[4..]), 1);
+    }
+
+    #[test]
+    fn a_merge_below_a_stash_does_not_take_the_stashs_lane() {
+        // s: a stash on feature's tip b; m: main (x) merging feature (b).
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("s", &["b"]), own("m", &["x", "b"]), own("b", &["x"]), own("x", &[])];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)));
+        let stash = rows[0].lane as usize;
+        assert_ne!(rows[0].lane, rows[2].lane, "the stash is on its base's lane");
+        assert_ne!(rows[2].merges_in & bit(stash), 0, "the stash's connector turns in at its base");
+        assert_ne!(rows[2].dashed & bit(stash), 0, "the stash's connector is dashed down to its base");
     }
 }

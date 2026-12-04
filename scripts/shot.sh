@@ -4,7 +4,7 @@
 #
 #   scripts/shot.sh <repository> <out.png> [scene] [light|dark]
 #
-# scene: history (default), commit, diff, split, prompt, prompt-error, error, load-error,
+# scene: history (default), stash, commit, diff, split, prompt, prompt-error, error, load-error,
 # loading, first-load, history-fanned, wip, changes-tree, empty-window, empty-repo, settings,
 # settings-signed-out, settings-fetch-error, settings-empty, entrance-30, entrance-60,
 # rail-collapsed, open-recents, rail-collapsed-recents, insights, insights-all, insights-loading

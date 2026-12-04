@@ -246,6 +246,12 @@ struct RowInfo {
     chips: Vec<crate::git::Decoration>,
     head: bool,
     label: SharedString,
+    /// The row is a stash (docs/design/stash-graph.md): `summary` is its
+    /// message, `branch` the branch it was made on (empty for none), `tip`
+    /// git's whole subject.
+    stash: bool,
+    branch: SharedString,
+    tip: SharedString,
 }
 
 fn row_info(store: Store, index: usize) -> Option<RowInfo> {
@@ -253,6 +259,9 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
     let remote = store.snapshot.with(|s| s.remote.clone());
     store.with_listed(|commits| {
         let c = commits.get(index)?;
+        if let Some(s) = &c.stash {
+            return Some(stash_info(commits, c, s, row));
+        }
         let chips = c.decorations(&remote);
         let head = c.is_head();
         let date = format_date(c.time);
@@ -288,11 +297,79 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
             chips,
             head,
             label: label.into(),
+            stash: false,
+            branch: SharedString::default(),
+            tip: SharedString::default(),
         })
     })
 }
 
+/// What a stash's row shows: no author, its message for the summary and
+/// the branch it was made on after it, and for the screen reader where it was
+/// made (`Stash stash@{0}, try it, on main, 2026-03-04, made on 1a2b3c4`).
+fn stash_info(commits: &[crate::git::Commit], c: &crate::git::Commit, s: &crate::git::Stash, row: Row) -> RowInfo {
+    let date = format_date(c.time);
+    let branch = s.branch().filter(|b| !b.starts_with('(')).unwrap_or_default();
+    let base = c.parents.first().map(|p| commits.iter().find(|x| &x.id == p).map_or(&p[..p.len().min(7)], crate::git::Commit::short_id));
+    let on = if branch.is_empty() { String::new() } else { format!(", on {branch}") };
+    let made = match base {
+        Some(base) => format!("made on {base}"),
+        None => "base commit not in the history".to_owned(),
+    };
+    let label = format!("Stash {}, {}{on}, {date}, {made}", s.name, s.label());
+    RowInfo {
+        id: c.id.clone().into(),
+        row,
+        summary: s.label().into(),
+        date: date.into(),
+        short: c.short_id().to_owned().into(),
+        chips: c.decorations(&[]),
+        label: label.into(),
+        stash: true,
+        branch: branch.into(),
+        tip: format!("{} · {}", s.name, s.message).into(),
+        ..RowInfo::default()
+    }
+}
+
 /// The row of the commit HEAD is at, and its lane.
+/// How the work in progress's dashed line meets a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WipLine {
+    None,
+    /// A row above HEAD (a stash newer than it): the line passes through.
+    Through(usize),
+    /// HEAD's row: the line ends at its node.
+    End,
+}
+
+/// The work in progress's line at row `index`: it runs down HEAD's lane
+/// from the work in progress to HEAD, through the stash rows newer than
+/// HEAD, when no row between uses that lane.
+fn wip_line(store: Store, index: usize) -> WipLine {
+    if !store.wip_shows() {
+        return WipLine::None;
+    }
+    match wip_head(store) {
+        Some((at, _, true)) if index == at => WipLine::End,
+        Some((at, lane, true)) if index < at => WipLine::Through(lane),
+        _ => WipLine::None,
+    }
+}
+
+/// HEAD's row and lane, and whether the work in progress's line can reach
+/// it: no row above it uses its lane.
+fn wip_head(store: Store) -> Option<(usize, usize, bool)> {
+    let (at, lane) = head_at(store)?;
+    Some((at, lane, store.rows.with(|r| wip_clear(r, at, lane))))
+}
+
+/// No row of `rows` above `at` uses `lane`.
+fn wip_clear(rows: &[graph::Row], at: usize, lane: usize) -> bool {
+    let bit = 1u64 << lane.min(graph::MAX_LANES - 1);
+    rows.iter().take(at).all(|r| r.lane as usize != lane && (r.top | r.bottom | r.links) & bit == 0)
+}
+
 fn head_at(store: Store) -> Option<(usize, usize)> {
     let at = store.with_listed(|c| c.iter().position(crate::git::Commit::is_head))?;
     store.rows.with(|r| r.get(at).map(|r| (at, r.lane as usize)))
@@ -313,12 +390,19 @@ fn stroke_path(mut p: Painter, start: graph::P, segs: &[Seg]) -> Painter {
 /// One row's graph: the ref line, the lanes, the curves, then the node;
 /// while the entrance plays (`enter`), the lanes drawn down to its line
 /// and the node and ref line popping in.
-fn paint(info: &RowInfo, lanes: usize, wip_above: bool, enter: Option<&Parts>) -> Painter {
+fn paint(info: &RowInfo, lanes: usize, wip_above: WipLine, selected: bool, enter: Option<&Parts>) -> Painter {
     let merge = info.row.is_merge();
-    let geo = g::geometry(lanes, info.head, merge);
+    let mut geo = g::geometry(lanes, info.head, merge);
+    let stash = info.row.stash;
+    if stash {
+        geo.edge = g::stash_mark(geo.pitch) / 2.0;
+    }
     let lane = info.row.lane as usize;
     let (x, m) = (geo.x(lane), geo.mid());
     let ink = move |i: usize| color(t::lane(i));
+    // A stash is neutral: its mark, its connector and its ref line.
+    let muted = color(if selected { theme().foreground } else { theme().muted_foreground });
+    let quiet = color(theme().muted_foreground);
     let mut p = Painter::new().line_cap(LineCap::Round).line_join(LineJoin::Round);
     if !info.chips.is_empty() {
         // Under everything, so the lanes it passes cross it: from the
@@ -329,7 +413,7 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: bool, enter: Option<&Parts>) -
                 .begin_path()
                 .move_to(0.0, m)
                 .line_to(x - geo.edge, m)
-                .stroke_color(ink(lane))
+                .stroke_color(if stash { quiet } else { ink(lane) })
                 .line_width(g::REF_LINE)
                 .stroke(),
             enter,
@@ -337,20 +421,41 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: bool, enter: Option<&Parts>) -
     }
     p = clip_to_line(p, enter).line_width(g::LINE);
     for s in graph::strokes(&info.row, geo) {
-        p = stroke_path(p.stroke_color(ink(s.lane)), s.start, &s.segs);
+        p = if s.dashed {
+            stroke_path(p.line_dash(&[px(g::DASH), px(g::DASH)]).stroke_color(quiet), s.start, &s.segs).line_dash(&[])
+        } else {
+            stroke_path(p.stroke_color(ink(s.lane)), s.start, &s.segs)
+        };
     }
-    if wip_above {
+    if wip_above != WipLine::None {
         // The work in progress hangs off HEAD: dashed, in the muted ink.
+        let (x, end) = match wip_above {
+            WipLine::Through(lane) => (geo.x(lane), t::ROW_H),
+            _ => (x, m - geo.edge),
+        };
         p = p
             .line_dash(&[px(g::DASH), px(g::DASH)])
             .stroke_color(color(theme().muted_foreground))
             .begin_path()
             .move_to(x, 0.0)
-            .line_to(x, m - geo.edge)
+            .line_to(x, end)
             .stroke()
             .line_dash(&[]);
     }
     p = pop_at(end_part(p, enter), enter, x, m);
+    if stash {
+        // A hollow rounded square, the page showing through its lines.
+        let side = g::stash_mark(geo.pitch) - g::STASH_LINE;
+        let at = Bounds::new(Point::new(px(x - side / 2.0), px(m - side / 2.0)), nsh_core::geometry::Size::new(px(side), px(side)));
+        p = p
+            .begin_path()
+            .round_rect(at, px(g::STASH_RADIUS))
+            .fill_color(color(theme().background))
+            .fill()
+            .line_width(g::STASH_LINE)
+            .stroke_color(muted)
+            .stroke();
+    }
     if info.head {
         p = p
             .begin_path()
@@ -367,7 +472,7 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
     let geom = computed(move || {
         let lanes = store.lanes.get();
         info.with(|i| {
-            let i = i.as_ref()?;
+            let i = i.as_ref().filter(|i| !i.stash)?;
             let merge = i.row.is_merge();
             let geo = g::geometry(lanes, i.head, merge);
             let lane = i.row.lane as usize;
@@ -424,16 +529,16 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
 }
 
 /// The work in progress's graph: a hollow muted ring in HEAD's column,
-/// and, when HEAD is the first row, a dashed line down to it.
-fn paint_wip(lanes: usize, head: Option<(usize, usize)>, enter: Option<&Parts>) -> Painter {
+/// and, when nothing is in its way, a dashed line down to HEAD.
+fn paint_wip(lanes: usize, head: Option<(usize, usize, bool)>, enter: Option<&Parts>) -> Painter {
     let geo = g::geometry(lanes, false, false);
-    let lane = head.map_or(0, |(_, l)| l);
+    let lane = head.map_or(0, |(_, l, _)| l);
     let (x, m) = (geo.x(lane), geo.mid());
     let r = g::node(geo.pitch) / 2.0;
     let muted = color(theme().muted_foreground);
     let mut p = Painter::new().line_cap(LineCap::Round).line_width(g::LINE).stroke_color(muted);
     p = end_part(pop_at(p, enter, x, m).begin_path().arc(x, m, r - g::LINE / 2.0, 0.0, TAU).stroke(), enter);
-    if head.is_some_and(|(at, _)| at == 0) {
+    if head.is_some_and(|(_, _, joined)| joined) {
         p = end_part(
             clip_to_line(p, enter).line_dash(&[px(g::DASH), px(g::DASH)]).begin_path().move_to(x, m + r).line_to(x, t::ROW_H).stroke(),
             enter,
@@ -459,8 +564,10 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
             c
         })
     });
-    let head = computed(move || head_at(store));
-    let selected = move || store.selected.get().is_none();
+    let head = computed(move || wip_head(store));
+    let selected = move || {
+        store.selected.get().is_none() && store.stash().selected.get().is_none() && store.hubbing().pull.get().is_none()
+    };
     let label = move || {
         let (m, a, d) = counts.get();
         let mut parts = vec!["Work in progress".to_owned()];
@@ -553,7 +660,7 @@ fn checkout_chip(store: Store, commit_id: String, kind: ChipKind, name: String) 
         ChipKind::Remote => {
             super::sidebar::checkout_remote(store, commit_id, name);
         }
-        ChipKind::Tag => {}
+        ChipKind::Tag | ChipKind::Stash => {}
     }
 }
 
@@ -576,6 +683,7 @@ fn chips_view(
         RefKind::Local => ChipKind::Local,
         RefKind::Remote => ChipKind::Remote,
         RefKind::Tag => ChipKind::Tag,
+        RefKind::Stash => ChipKind::Stash,
     };
     let cid = commit_id.to_owned();
     match chips {
@@ -616,6 +724,8 @@ fn author_cell(info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit) -> View {
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let hue = move || info.with(|i| i.as_ref().map_or(0, |i| i.hue));
     let mode = move || prefs.get(|s| s.author_display);
+    // A stash is the user's own work: its cell stays, empty.
+    let stash = move || info.with(|i| i.as_ref().is_some_and(|i| i.stash));
     view()
         .w(move || px(fit.get().author_w))
         .ml(px(GAP))
@@ -629,7 +739,7 @@ fn author_cell(info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit) -> View {
         .style_when(move || !fit.get().author, Styled::hidden)
         .child(
             avatar_bound(field(|i| i.initials.clone()), hue, AVATAR, Tone::Tint)
-                .style_when(move || mode() == AuthorDisplay::Initial, Styled::hidden),
+                .style_when(move || stash() || mode() == AuthorDisplay::Initial, Styled::hidden),
         )
         .child(
             Type::Body
@@ -638,7 +748,7 @@ fn author_cell(info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit) -> View {
                 .text_color(move || t::avatar_color(hue()))
                 .number_of_lines(1)
                 .flex_shrink_0()
-                .style_when(move || mode() == AuthorDisplay::Avatar, Styled::hidden),
+                .style_when(move || stash() || mode() == AuthorDisplay::Avatar, Styled::hidden),
         )
 }
 
@@ -649,11 +759,12 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
     let chips = computed(move || {
         info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.row.lane as usize)).unwrap_or_default())
     });
-    let wip_above = computed(move || at.index() == 0 && store.wip_shows());
+    let wip_above = computed(move || wip_line(store, at.index()));
     // One memo per row: a new selection reruns the bindings of the row it
     // leaves and the row it lands on, not every binding of every row.
     let is_selected = computed(move || store.selected_row.get() == Some(at.index()));
     let selected = move || is_selected.get();
+    let is_stash = computed(move || info.with(|i| i.as_ref().is_some_and(|i| i.stash)));
 
     // The first read's rows in view come in with the entrance (a row
     // made later, or below the fold, has no part in it); a commit the
@@ -663,7 +774,12 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
     let arrive = motion();
     effect(move || {
         let Some(id) = info.with(|i| i.as_ref().map(|i| i.id.clone())) else { return };
-        if untracked(|| at.index()) == 0 && untracked(|| store.landed(&id)) {
+        let landed = if untracked(|| info.with(|i| i.as_ref().is_some_and(|i| i.stash))) {
+            untracked(|| store.stash_landed(&id))
+        } else {
+            untracked(|| at.index()) == 0 && untracked(|| store.landed(&id))
+        };
+        if landed {
             arrive.play(motion::enter(
                 motion::BASE,
                 Easing::EaseOut,
@@ -702,6 +818,18 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         })
         .on_context_menu(move |e: &ContextMenuEvent| {
             if let Some(commit) = store.commit_at(at.index()) {
+                if commit.stash.is_some() {
+                    // A stash's row: the pane's actions (Pop, Apply, Drop…).
+                    store.select_stash_row(commit.id.clone());
+                    let menu = nsh_core::element::desktop::popup_menu_at(
+                        super::stash::history_menu_items(store, &commit.id),
+                        e.page_position,
+                    );
+                    spawn(async move {
+                        menu.await;
+                    });
+                    return;
+                }
                 store.select(Some(commit.id.clone()));
                 super::commit_menu::open(store, commit, e.page_position);
             }
@@ -746,7 +874,8 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                         let wip = wip_above.get();
                         // Drawn plainly once the entrance is over.
                         let enter = enter.as_ref().filter(|_| untracked(|| store.wave()));
-                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip && i.head, enter)))
+                        let selected = is_selected.get();
+                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip, selected, enter)))
                     })
                     .w(percentage(1.0))
                     .h(percentage(1.0)),
@@ -755,7 +884,13 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         )
         // The author, date and id give way to the summary as the history
         // narrows; the row's label still says them.
-        .child(text_part(view(), enter).flex_1().min_w(px(0.0)).flex_row().items_center().child(summary_view(store, info)))
+        .child(text_part(view(), enter).flex_1().min_w(px(0.0)).flex_row().items_center().child(dynamic(move || {
+            if is_stash.get() {
+                untracked(|| stash_summary(info, selected)).into_element()
+            } else {
+                untracked(|| summary_view(store, info)).into_element()
+            }
+        })))
         .child(text_part(author_cell(info, prefs, fit), enter))
         .child(text_part(
             Type::Meta
@@ -784,6 +919,35 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                         .style_when(move || fit.get().mark == 0.0, Styled::hidden),
                 )
                 .child(short_view(store, info)),
+        )
+}
+
+/// A stash row's summary: its message in the muted ink (the colour says it
+/// is set aside), then `on <branch>` in Meta. The branch gives way first.
+fn stash_summary(info: Memo<Option<RowInfo>>, selected: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+    let branch = computed(move || info.with(|i| i.as_ref().map(|i| i.branch.clone()).unwrap_or_default()));
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .flex_1()
+        .min_w(px(0.0))
+        .tooltip(hint_bound(move || info.with(|i| i.as_ref().map(|i| i.tip.clone()).unwrap_or_default())))
+        .child(
+            Type::Body
+                .apply(text(move || info.with(|i| i.as_ref().map(|i| i.summary.clone()).unwrap_or_default())))
+                .text_color(move || if selected() { theme().foreground } else { theme().muted_foreground })
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .truncate(),
+        )
+        .child(
+            Type::Meta
+                .apply(text(move || SharedString::from(format!("on {}", branch.get()))))
+                .flex_shrink(8.0)
+                .min_w(px(0.0))
+                .truncate()
+                .style_when(move || branch.with(|b| b.is_empty()), Styled::hidden),
         )
 }
 
@@ -965,10 +1129,23 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
     bind("home", Box::new(first));
     on_key_with("enter", keys, move |_| {
         // Only while the history has the keyboard: elsewhere Return is
-        // the focused control's. Into the details' files.
-        if focused.get_untracked() && browsing() && store.selected.with_untracked(Option::is_some) {
+        // the focused control's. Into the details' files (a stash's, on its
+        // row).
+        if focused.get_untracked()
+            && browsing()
+            && (store.selected.with_untracked(Option::is_some) || store.stash().selected.with_untracked(Option::is_some))
+        {
             store.focus().in_details.replace(true);
             store.focus().details.update(|n| *n += 1);
+        }
+    });
+    // ⌘⌫ drops the selected stash, as on the sidebar's row.
+    on_key_with("mod+backspace", keys, move |_| {
+        if !(focused.get_untracked() && browsing()) {
+            return;
+        }
+        if let Some(id) = store.stash().selected.get_untracked() {
+            super::stash::confirm_drop_in(store, id, true);
         }
     });
     on_key_with("space", keys, move |_| {
@@ -977,7 +1154,9 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         }
         // The commit's whole diff (the work in progress: all changes), its
         // Back taking the keyboard; Space there closes it.
+        let stash = store.stash().selected.get_untracked();
         let source = match store.selected_commit.get_untracked() {
+            _ if stash.is_some() => DiffSource::Stash { id: stash.unwrap_or_default(), path: None },
             Some(c) => DiffSource::Commit { id: c.id, parent: c.parents.first().cloned(), path: None },
             None if store.selected.with_untracked(Option::is_none) && store.change_count_now() > 0 => {
                 DiffSource::AgainstWorkTree("HEAD".to_owned())
@@ -992,8 +1171,10 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
     let in_view = signal(None::<(usize, usize)>);
     effect(move || {
         let Some((a, b)) = in_view.get() else { return };
-        let ids =
-            store.with_listed(|c| c.get(a..=b.min(c.len().saturating_sub(1))).map(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()));
+        // Never a stash's: GitHub has no checks for it.
+        let ids = store.with_listed(|c| {
+            c.get(a..=b.min(c.len().saturating_sub(1))).map(|c| c.iter().filter(|c| c.stash.is_none()).map(|c| c.id.clone()).collect::<Vec<_>>())
+        });
         if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
             untracked(|| store.want_checks(ids));
         }
@@ -1767,7 +1948,20 @@ const SEARCH_SLOW: Duration = Duration::from_millis(motion::REVEAL_DELAY as u64)
 
 #[cfg(test)]
 mod tests {
-    use super::format_date;
+    use super::{format_date, wip_clear};
+    use crate::graph::layout_kinds;
+
+    #[test]
+    fn the_work_in_progress_line_reaches_head_through_a_newer_stash() {
+        // stash@{0} (newer than HEAD, on it), HEAD, then its parent.
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("s", &["h"]), own("h", &["a"]), own("a", &[])];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)));
+        let head = 1;
+        assert!(wip_clear(&rows, head, rows[head].lane as usize), "HEAD's lane is free above it");
+        // A lane in use above HEAD's own is no obstacle; HEAD's own is.
+        assert!(!wip_clear(&rows, head, rows[0].lane as usize));
+    }
 
     #[test]
     fn dates() {

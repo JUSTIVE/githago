@@ -447,6 +447,21 @@ pub mod graph {
         if node(pitch) < NODE { MERGE_LINE_THIN } else { LINE }
     }
 
+    /// A stash's mark (docs/design/stash-graph.md): a hollow rounded
+    /// square, [`STASH_INSET`] inside the commit's node so it reads lighter
+    /// than a commit, never under [`STASH_MIN`] across.
+    pub const STASH_INSET: f32 = 6.0;
+    pub const STASH_MIN: f32 = 10.0;
+    /// The stash mark's corner radius and its stroke.
+    pub const STASH_RADIUS: f32 = 3.0;
+    pub const STASH_LINE: f32 = 1.5;
+
+    /// A stash's mark at `pitch`: 12 pt at [`PITCH`], 10 pt at the least.
+    /// Lines on a stash's row stop at half of it.
+    pub fn stash_mark(pitch: f32) -> f32 {
+        (node(pitch) - STASH_INSET).max(STASH_MIN)
+    }
+
     /// The radius of HEAD's ring, out to the middle of its stroke.
     pub fn head_ring(pitch: f32, merge: bool) -> f32 {
         mark(pitch, merge) / 2.0 + HEAD_GAP + HEAD_RING / 2.0

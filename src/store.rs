@@ -353,6 +353,11 @@ fn gate<R>(key: &Path, f: impl FnOnce(&mut RepoGate) -> R) -> R {
 pub struct Store {
     pub dir: Stored<PathBuf>,
     pub snapshot: Signal<Snapshot>,
+    /// The history's commits with the stash list's entries woven in as
+    /// rows of their own ([`git::weave_stashes`]); `None` while there is
+    /// none to show (no stashes, the setting off, a search's results
+    /// showing), when the snapshot's commits are the listed ones.
+    weaving: Stored<Weaving>,
     pub rows: Memo<Vec<Row>>,
     pub lanes: Memo<usize>,
     pub loading: Signal<bool>,
@@ -486,6 +491,16 @@ pub struct Focusing {
     pub from_history: Stored<bool>,
 }
 
+/// How stashes are woven into the history: the listed commits with each
+/// stash's row in them (`None` while there is none to show), and whether
+/// stashes may be rows at all now (the setting is on and no search's
+/// results show). Behind one handle.
+#[derive(Clone, Copy)]
+struct Weaving {
+    woven: Memo<Option<Vec<Commit>>>,
+    on: Memo<bool>,
+}
+
 /// The selected stash: its commit id (the stash pane, its diff), by id,
 /// not `stash@{n}`, which shifts as stashes come and go; its files; and a
 /// count the pane's Try again bumps to load them again.
@@ -518,6 +533,12 @@ struct Marks {
     /// A commit id requested via `select_and_reveal` that is past the
     /// currently loaded page; kept while paging older commits until found.
     pending_reveal: Option<String>,
+    /// A stash whose row the sidebar's press asks to scroll to, its base
+    /// being past the loaded pages; kept while paging until it is woven in.
+    pending_scroll: Option<String>,
+    /// Stashes that just came onto the list: their rows land with a short
+    /// fade and slide (once each).
+    fresh_stashes: Vec<String>,
 }
 
 /// A key's step waiting for a page: the step, the rows its list had, and
@@ -526,6 +547,12 @@ struct Marks {
 struct KeyWait {
     step: KeyStep,
     at: usize,
+    /// The row the step was pressed on (its id): the step is applied from
+    /// where that row is when the page lands, which may be further down
+    /// than `at` allows for when the page wove stashes in above it
+    /// (specs/StashRows.tla, `ByAnchor`). `None`: no row (the work in
+    /// progress, End).
+    anchor: Option<String>,
     /// `None`: the history; else the query whose results were listed. A
     /// step whose list is no longer the one listed is let go, never
     /// applied to another (`StepInOwnList`).
@@ -547,28 +574,51 @@ impl Store {
         // The rows the history lists: the search's results while it shows
         // some (a one-lane column when they are limited: their parentage is
         // not real), else the snapshot's.
+        let prefs = use_context::<crate::prefs::Prefs>();
+        let settings = prefs.map(|p| p.values);
+        // Each stash on the list is a row of the history, off its base
+        // (docs/design/stash-graph.md): not while a search's results show,
+        // nor with the setting off.
+        let stash_rows = computed(move || search.shown.with(Option::is_none) && settings.is_none_or(|s| s.with(|s| s.history_stashes)));
+        let woven = computed(move || {
+            if !stash_rows.get() {
+                return None;
+            }
+            snapshot.with(|s| git::weave_stashes(&s.commits, &s.stashes, s.more))
+        });
         let rows = computed(move || {
-            let layout = |commits: &[Commit]| graph::layout(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice())));
+            let layout = |commits: &[Commit]| {
+                graph::layout_kinds(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some())))
+            };
             let limited = search.shown.with(|r| r.as_ref().map(|r| r.query.limited()));
             match limited {
                 Some(true) => search.shown.with(|r| {
                     r.as_ref().map_or_else(Vec::new, |r| r.commits.iter().map(|c| graph::Row::mark_only(c.parents.len())).collect())
                 }),
                 Some(false) => search.shown.with(|r| r.as_ref().map_or_else(Vec::new, |r| layout(&r.commits))),
-                None => snapshot.with(|s| layout(&s.commits)),
+                None => woven.with(|w| match w {
+                    Some(w) => layout(w),
+                    None => snapshot.with(|s| layout(&s.commits)),
+                }),
             }
         });
         let lanes = computed(move || rows.with(|r| graph::width(r)).clamp(1, graph::MAX_LANES));
         let selected: Signal<Option<String>> = signal(None);
+        let stash_selected: Signal<Option<String>> = signal(None);
         let listed = move |f: &mut dyn FnMut(&[Commit])| {
             if search.shown.with(Option::is_some) {
                 search.shown.with(|r| f(r.as_ref().map_or(&[][..], |r| &r.commits)));
             } else {
-                snapshot.with(|s| f(&s.commits));
+                woven.with(|w| match w {
+                    Some(w) => f(w),
+                    None => snapshot.with(|s| f(&s.commits)),
+                });
             }
         };
+        // The selected commit's row, or the selected stash's (only one of
+        // them is ever set).
         let selected_row = computed(move || {
-            let id = selected.get()?;
+            let id = selected.get().or_else(|| stash_selected.get())?;
             let mut at = None;
             listed(&mut |c| at = c.iter().position(|c| c.id == id));
             at
@@ -584,17 +634,16 @@ impl Store {
             }
             found
         });
-        let prefs = use_context::<crate::prefs::Prefs>();
-        let settings = prefs.map(|p| p.values);
         let diff_options = computed(move || settings.map_or_else(DiffOptions::default, |s| s.with(|s| s.diff)));
         let this = Self {
             dir: stored(dir),
             snapshot,
+            weaving: stored(Weaving { woven, on: stash_rows }),
             rows,
             lanes,
             loading: signal(false),
             refreshing: signal(false),
-            stashing: stored(Stashing { selected: signal(None), files: signal(Load::Loading), retry: signal(0) }),
+            stashing: stored(Stashing { selected: stash_selected, files: signal(Load::Loading), retry: signal(0) }),
             loaded: signal(false),
             error: signal(None),
             load_error: signal(None),
@@ -688,7 +737,10 @@ impl Store {
         if search.shown.with(Option::is_some) {
             search.shown.with(|r| f(r.as_ref().map_or(&[][..], |r| &r.commits)))
         } else {
-            self.snapshot.with(|s| f(&s.commits))
+            self.weaving.with(|w| *w).woven.with(|w| match w {
+                Some(w) => f(w),
+                None => self.snapshot.with(|s| f(&s.commits)),
+            })
         }
     }
 
@@ -940,6 +992,21 @@ impl Store {
                                         })
                                     })
                                 });
+                                // A stash new on the list lands with its row's
+                                // entrance (not on the first read).
+                                if this.loaded.get_untracked() {
+                                    let fresh = this.snapshot.with_untracked(|old| {
+                                        let new = snapshot.stashes.iter().filter(|s| !old.stashes.iter().any(|o| o.id == s.id));
+                                        new.map(|s| s.id.clone()).collect::<Vec<_>>()
+                                    });
+                                    if !fresh.is_empty() {
+                                        this.marks.with(|m| {
+                                            m.fresh_stashes.extend(fresh);
+                                            let extra = m.fresh_stashes.len().saturating_sub(16);
+                                            m.fresh_stashes.drain(..extra);
+                                        });
+                                    }
+                                }
                                 this.snapshot.set(snapshot);
                                 if file_moved {
                                     this.reread_file_log();
@@ -1703,8 +1770,12 @@ impl Store {
 
     /// Selects commit `id` (`None`: the work in progress), closing a diff.
     pub fn select(&self, id: Option<String>) {
-        // Any other selection lets a key's step waiting for a page go.
-        self.marks.with(|m| m.pending = None);
+        // Any other selection lets a key's step waiting for a page go, and
+        // a sidebar press's scroll to a stash still waiting for its page.
+        self.marks.with(|m| {
+            m.pending = None;
+            m.pending_scroll = None;
+        });
         batch(|| {
             self.selected.set(id);
             self.stash().selected.set(None);
@@ -1728,6 +1799,67 @@ impl Store {
                 None => self.leave_stash(),
             }
         });
+    }
+
+    /// Selects stash `id` from its row of the history (a press, a key's
+    /// step): as [`Store::select_stash`], but the history stays and the
+    /// diff is left to Space or a file, as for a commit.
+    pub fn select_stash_row(&self, id: String) {
+        self.marks.with(|m| {
+            m.pending = None;
+            m.pending_scroll = None;
+        });
+        batch(|| {
+            self.selected.set(None);
+            self.hubbing().pull.set(None);
+            self.stash().selected.set(Some(id));
+            self.diff.set(None);
+        });
+    }
+
+    /// Selects the history entry `id`, a commit or a stash.
+    fn select_listed(&self, id: String, stash: bool) {
+        if stash {
+            self.select_stash_row(id);
+        } else {
+            self.select(Some(id));
+        }
+    }
+
+    /// Scrolls the history to stash `id`'s row (the sidebar's press), when
+    /// stashes are rows (the setting on, no search's results showing). A
+    /// stash is a row by its time wherever its base is, so it is there
+    /// at once unless it is older than every loaded row: then pages are
+    /// read only until the loaded rows reach back to its time.
+    pub fn reveal_stash(&self, id: &str) {
+        if !untracked(|| self.weaving.with(|w| w.on).get()) {
+            return;
+        }
+        if self.row_of(id).is_some() {
+            self.marks.with(|m| m.pending_scroll = None);
+            self.focus().reveal.set(Some(id.to_owned()));
+        } else if self.snapshot.with_untracked(|s| s.stashes.iter().any(|s| s.id == id)) && untracked(|| self.listed_more()) {
+            self.marks.with(|m| m.pending_scroll = Some(id.to_owned()));
+            self.load_more();
+        }
+    }
+
+    /// Whether `id`, a stash just put on the list, has not yet played its
+    /// row's entrance: once.
+    pub fn stash_landed(&self, id: &str) -> bool {
+        self.marks.with(|m| {
+            let at = m.fresh_stashes.iter().position(|s| s == id);
+            if let Some(at) = at {
+                m.fresh_stashes.remove(at);
+            }
+            at.is_some()
+        })
+    }
+
+    /// The stash list's `Pop`, `Apply` or `Drop` from a history row's
+    /// menu: the keyboard stays in the history.
+    pub fn stash_op_in_history(&self, id: String, op: StashOp) {
+        self.stash_op_focusing(id, op, false);
     }
 
     /// The stash selection goes, and a diff of a stash with it.
@@ -1860,8 +1992,10 @@ impl Store {
 
     /// Selects the commit at history row `row`.
     pub fn select_row(&self, row: Option<usize>) {
-        let id = row.and_then(|i| self.with_listed_untracked(|c| c.get(i).map(|c| c.id.clone())));
-        self.select(id);
+        match row.and_then(|i| self.with_listed_untracked(|c| c.get(i).map(|c| (c.id.clone(), c.stash.is_some())))) {
+            Some((id, stash)) => self.select_listed(id, stash),
+            None => self.select(None),
+        }
     }
 
     /// Whether `id`, now the newest commit, is the one the user's Commit
@@ -1879,10 +2013,12 @@ impl Store {
     /// the commit is older than the currently loaded page, loads more pages
     /// until it appears and then selects and scrolls to it.
     pub fn select_and_reveal(&self, id: &str) {
-        if let Some(found) = self.with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(id)).map(|c| c.id.clone())) {
+        if let Some((found, stash)) =
+            self.with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(id)).map(|c| (c.id.clone(), c.stash.is_some())))
+        {
             self.marks.with(|m| m.pending_reveal = None);
             batch(|| {
-                self.select(Some(found.clone()));
+                self.select_listed(found.clone(), stash);
                 self.focus().reveal.set(Some(found));
             });
             return;
@@ -1922,7 +2058,8 @@ impl Store {
         let low = if wip { -1 } else { 0 };
         let last = count as isize - 1;
         if by > 0 && at == last && untracked(|| self.listed_more()) {
-            self.wait_for_page(KeyStep::By(by.min(1)), count);
+            let anchor = self.with_listed_untracked(|c| c.last().map(|c| c.id.clone()));
+            self.wait_for_page(KeyStep::By(by.min(1)), count, anchor);
             return;
         }
         let next = (at + by).clamp(low, last);
@@ -1952,7 +2089,7 @@ impl Store {
         }
         let at = self.selected_row.get_untracked();
         if at == Some(count - 1) && untracked(|| self.listed_more()) {
-            self.wait_for_page(KeyStep::End, count);
+            self.wait_for_page(KeyStep::End, count, None);
         } else {
             self.reveal_row(count - 1);
         }
@@ -1967,14 +2104,14 @@ impl Store {
     /// A key's step waits for the next page: asked for once, the step
     /// kept (at most a page ahead), with the list it was pressed in, until
     /// that list's page lands.
-    fn wait_for_page(&self, step: KeyStep, count: usize) {
+    fn wait_for_page(&self, step: KeyStep, count: usize, anchor: Option<String>) {
         let list = self.listed_list();
         self.marks.with(|m| {
             let step = match (m.pending.as_ref().filter(|p| p.list == list).map(|p| p.step), step) {
                 (Some(KeyStep::By(a)), KeyStep::By(b)) => KeyStep::By((a + b).min(git::HISTORY_PAGE as isize)),
                 _ => step,
             };
-            m.pending = Some(KeyWait { step, at: count, list });
+            m.pending = Some(KeyWait { step, at: count, anchor, list });
         });
         self.load_more();
     }
@@ -1992,10 +2129,12 @@ impl Store {
             let more = this.listed_more();
             untracked(|| {
                 if let Some(target) = this.marks.with(|m| m.pending_reveal.clone()) {
-                    if let Some(found) = this.with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(&target)).map(|c| c.id.clone())) {
+                    if let Some((found, stash)) = this
+                        .with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(&target)).map(|c| (c.id.clone(), c.stash.is_some())))
+                    {
                         this.marks.with(|m| m.pending_reveal = None);
                         batch(|| {
-                            this.select(Some(found.clone()));
+                            this.select_listed(found.clone(), stash);
                             this.focus().reveal.set(Some(found));
                         });
                     } else if more {
@@ -2004,13 +2143,32 @@ impl Store {
                         this.marks.with(|m| m.pending_reveal = None);
                     }
                 }
-                let Some(KeyWait { step, at, list }) = this.marks.with(|m| m.pending.clone()) else { return };
+                // A stash the sidebar pressed, its row woven in once its
+                // base's page lands (nothing is selected again).
+                if let Some(target) = this.marks.with(|m| m.pending_scroll.clone()) {
+                    if this.row_of(&target).is_some() {
+                        this.marks.with(|m| m.pending_scroll = None);
+                        this.focus().reveal.set(Some(target));
+                    } else if more
+                        && this.weaving.with(|w| w.on).get_untracked()
+                        && this.snapshot.with_untracked(|s| s.stashes.iter().any(|s| s.id == target))
+                    {
+                        // The stash is placed once the loaded rows reach
+                        // back to its time (`graph::weave`): no further.
+                        this.load_more();
+                    } else {
+                        this.marks.with(|m| m.pending_scroll = None);
+                    }
+                }
+                let Some(KeyWait { step, at, anchor, list }) = this.marks.with(|m| m.pending.clone()) else { return };
                 if list != this.listed_list() {
                     this.marks.with(|m| m.pending = None);
                 } else if len > at {
                     this.marks.with(|m| m.pending = None);
+                    // From the row it was pressed on, wherever it is now.
+                    let from = anchor.and_then(|id| this.row_of(&id)).map_or(at as isize - 1, |r| r as isize);
                     let row = match step {
-                        KeyStep::By(n) => (at as isize - 1 + n).clamp(0, len as isize - 1) as usize,
+                        KeyStep::By(n) => (from + n).clamp(0, len as isize - 1) as usize,
                         KeyStep::End => len - 1,
                     };
                     this.reveal_row(row);
@@ -2061,7 +2219,9 @@ impl Store {
             self.set_search_text(String::new());
         } else if search.open.get_untracked() {
             self.close_search();
-        } else if focus.in_details.with(|d| *d) && self.selected.with_untracked(Option::is_some) {
+        } else if focus.in_details.with(|d| *d)
+            && (self.selected.with_untracked(Option::is_some) || self.stash().selected.with_untracked(Option::is_some))
+        {
             // Into the details with ↩: back to the same row of the history.
             focus.in_details.replace(false);
             focus.history.set(true);

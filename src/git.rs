@@ -16,6 +16,10 @@ pub struct Commit {
     pub summary: String,
     /// The refs that point here (`HEAD -> main`, `origin/main`, `tag: v1`).
     pub refs: Vec<String>,
+    /// Set on a stash's row in the history (docs/design/stash-graph.md,
+    /// [`weave_stashes`]): the stash this entry stands for. Its `id` is the
+    /// stash's commit, its only parent the stash's base.
+    pub stash: Option<Stash>,
 }
 
 impl Commit {
@@ -34,6 +38,9 @@ impl Commit {
     /// `origin/main`) folds into it. `remotes` tells remote branches from
     /// local ones with a slash in their name.
     pub fn decorations(&self, remotes: &[Ref]) -> Vec<Decoration> {
+        if let Some(stash) = &self.stash {
+            return vec![Decoration { kind: RefKind::Stash, name: stash.name.clone(), head: false, remote_too: false }];
+        }
         let mut out: Vec<Decoration> = Vec::new();
         for r in &self.refs {
             let (kind, name, head) = if let Some(name) = r.strip_prefix("HEAD -> ") {
@@ -65,6 +72,7 @@ impl Commit {
             (_, RefKind::Local) => 1,
             (_, RefKind::Tag) => 2,
             (_, RefKind::Remote) => 3,
+            (_, RefKind::Stash) => 4,
         };
         out.sort_by_key(rank);
         out
@@ -77,6 +85,8 @@ pub enum RefKind {
     Local,
     Remote,
     Tag,
+    /// An entry of the stash list on its row in the history.
+    Stash,
 }
 
 /// A name at a commit, as the history shows it.
@@ -247,6 +257,9 @@ pub struct Stash {
     pub time: i64,
     /// Git's subject: `On main: try the cache`, `WIP on main: 1a2b3c4 Fix it`.
     pub message: String,
+    /// The commit it was made on: the stash commit's first parent. Its
+    /// index and untracked-files parents are not read.
+    pub base: String,
 }
 
 impl Stash {
@@ -507,8 +520,8 @@ fn tracks(at: &Path, out: &str, local: &mut [Ref]) {
     }
 }
 
-/// How the stash list is read: `stash@{0}`, commit id, time, subject.
-const STASH_FORMAT: &str = "--format=%gd%x1f%H%x1f%ct%x1f%s";
+/// How the stash list is read: `stash@{0}`, commit id, time, parents, subject.
+const STASH_FORMAT: &str = "--format=%gd%x1f%H%x1f%ct%x1f%P%x1f%s";
 
 /// The work tree's status as [`Snapshot`] reads it: (staged, unstaged).
 ///
@@ -1876,6 +1889,7 @@ pub fn parse_log(out: &str) -> Vec<Commit> {
                 time: f[4].parse().unwrap_or(0),
                 summary: f[5].to_owned(),
                 refs: f[6].split(", ").filter(|s| !s.is_empty()).map(|s| s.trim().to_owned()).collect(),
+                stash: None,
             })
         })
         .collect()
@@ -1940,15 +1954,62 @@ pub fn parse_refs(out: &str) -> (Vec<Ref>, Vec<Ref>, Vec<Ref>) {
     (local, remote, tags)
 }
 
-/// `git stash list` in [`STASH_FORMAT`]: `stash@{0}`, id, time, subject.
+/// `git stash list` in [`STASH_FORMAT`]: `stash@{0}`, id, time, parents,
+/// subject.
 pub fn parse_stashes(out: &str) -> Vec<Stash> {
     out.lines()
         .filter_map(|l| {
-            let mut f = l.splitn(4, '\x1f');
-            let (name, id, time, message) = (f.next()?, f.next()?, f.next()?, f.next()?);
-            Some(Stash { name: name.to_owned(), id: id.to_owned(), time: time.parse().unwrap_or(0), message: message.to_owned() })
+            let mut f = l.splitn(5, '\x1f');
+            let (name, id, time, parents, message) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+            Some(Stash {
+                name: name.to_owned(),
+                id: id.to_owned(),
+                time: time.parse().unwrap_or(0),
+                message: message.to_owned(),
+                base: parents.split(' ').next().unwrap_or_default().to_owned(),
+            })
         })
         .collect()
+}
+
+/// The history's commits with each stash woven in as a row of its own
+/// (docs/design/stash-graph.md, section 2.1): `None` when none is placed.
+/// A stash's entry has its commit's id, its time, the stash's label as its
+/// summary and, as its only parent, its base (kept while the base may be
+/// on a page not loaded yet, `more`: its line runs to the bottom edge;
+/// none when nothing more follows and the base is not listed, so its mark
+/// stands alone). A stash older than every loaded row is left out until
+/// its time is reached.
+pub fn weave_stashes(commits: &[Commit], stashes: &[Stash], more: bool) -> Option<Vec<Commit>> {
+    if stashes.is_empty() {
+        return None;
+    }
+    let listed: Vec<(&str, i64)> = commits.iter().map(|c| (c.id.as_str(), c.time)).collect();
+    let wanted: Vec<(&str, i64)> = stashes.iter().map(|s| (s.base.as_str(), s.time)).collect();
+    let placed = crate::graph::weave(&listed, &wanted, more);
+    if placed.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(commits.len() + placed.len());
+    let mut next = placed.iter().peekable();
+    for at in 0..=commits.len() {
+        while let Some(&(_, si)) = next.next_if(|&&(p, _)| p == at) {
+            let s = &stashes[si];
+            let based = more || commits.iter().any(|c| c.id == s.base);
+            out.push(Commit {
+                id: s.id.clone(),
+                parents: if based { vec![s.base.clone()] } else { Vec::new() },
+                time: s.time,
+                summary: s.label(),
+                stash: Some(s.clone()),
+                ..Commit::default()
+            });
+        }
+        if let Some(c) = commits.get(at) {
+            out.push(c.clone());
+        }
+    }
+    Some(out)
 }
 
 pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
@@ -2625,15 +2686,68 @@ mod tests {
 
     #[test]
     fn stash_labels_lose_gits_prefix() {
-        let s = |m: &str| Stash { name: "stash@{0}".into(), id: "a".into(), time: 0, message: m.into() };
+        let s = |m: &str| Stash { name: "stash@{0}".into(), id: "a".into(), time: 0, message: m.into(), base: String::new() };
         assert_eq!(s("On main: try the cache").label(), "try the cache");
         assert_eq!(s("On main: try the cache").branch().as_deref(), Some("main"));
         assert_eq!(s("WIP on feature/x: 1a2b3c4 Fix it").label(), "Fix it");
         assert_eq!(s("WIP on feature/x: 1a2b3c4 Fix it").branch().as_deref(), Some("feature/x"));
         assert_eq!(s("githago discard: a.txt").label(), "githago discard: a.txt");
         assert_eq!(s("githago discard: a.txt").branch(), None);
-        let list = parse_stashes("stash@{0}\x1fabc\x1f17\x1fOn main: a: b\n");
+        let list = parse_stashes("stash@{0}\x1fabc\x1f17\x1fbase1 idx2 untracked3\x1fOn main: a: b\n");
         assert_eq!((list[0].id.as_str(), list[0].time, list[0].message.as_str()), ("abc", 17, "On main: a: b"));
+        assert_eq!(list[0].base, "base1", "the index and untracked parents are not read");
+    }
+
+    #[test]
+    fn stashes_are_woven_in_as_rows_off_their_base() {
+        let commit = |id: &str, time: i64, parents: &[&str]| Commit {
+            id: id.into(),
+            time,
+            parents: parents.iter().map(|p| (*p).to_owned()).collect(),
+            ..Commit::default()
+        };
+        let stash = |n: usize, id: &str, base: &str, time: i64| Stash {
+            name: format!("stash@{{{n}}}"),
+            id: id.into(),
+            time,
+            message: "On main: try it".into(),
+            base: base.into(),
+        };
+        let commits = [commit("c", 30, &["b"]), commit("b", 20, &["a"]), commit("a", 10, &[])];
+        assert_eq!(weave_stashes(&commits, &[], false), None);
+        let woven = weave_stashes(&commits, &[stash(0, "s0", "b", 25), stash(1, "s1", "b", 24)], false).unwrap();
+        let ids: Vec<_> = woven.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["c", "s0", "s1", "b", "a"], "by time, stash@{{0}} first, above the base");
+        assert_eq!(woven[1].parents, ["b"]);
+        assert_eq!(woven[1].summary, "try it");
+        assert_eq!(woven[1].decorations(&[]).first().map(|d| (d.kind, d.name.as_str())), Some((RefKind::Stash, "stash@{0}")));
+        // The base on a page not loaded: by time at once, its line waiting
+        // for the base at the bottom edge; older than every loaded row, no
+        // row yet.
+        let woven = weave_stashes(&commits, &[stash(0, "s0", "zz", 25)], true).unwrap();
+        assert_eq!((woven[1].id.as_str(), woven[1].parents.as_slice()), ("s0", ["zz".to_owned()].as_slice()));
+        assert_eq!(weave_stashes(&commits, &[stash(0, "s0", "zz", 5)], true), None);
+        // Unreachable base, nothing to follow: by time, with no parent.
+        let woven = weave_stashes(&commits, &[stash(0, "s0", "zz", 25)], false).unwrap();
+        assert_eq!(woven[1].id, "s0");
+        assert!(woven[1].parents.is_empty());
+    }
+
+    #[test]
+    fn a_stash_in_a_real_repository_has_its_base_and_no_internal_rows() {
+        let dir = scratch("stash-woven");
+        std::fs::write(dir.join("a.txt"), "mine\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        stash_push(&dir, "try it").unwrap();
+        let snap = Snapshot::load(&dir).unwrap();
+        let head = snap.commits[0].id.clone();
+        assert_eq!(snap.stashes[0].base, head);
+        let woven = weave_stashes(&snap.commits, &snap.stashes, snap.more).unwrap();
+        let rows: Vec<_> = woven.iter().filter(|c| c.stash.is_some()).collect();
+        assert_eq!(rows.len(), 1, "the index and untracked commits are not rows");
+        assert_eq!(woven.len(), snap.commits.len() + 1);
+        assert_eq!(rows[0].parents, [head]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn scratch(name: &str) -> PathBuf {

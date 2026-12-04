@@ -304,7 +304,11 @@ fn stash_list(store: Store, header: ElementRef) -> impl IntoElement {
                         false,
                         meta,
                         move || store.stash().selected.with(|s| s.as_deref() == Some(mine.as_str())),
-                        move || store.select_stash(Some(press.clone())),
+                        move || {
+                            store.select_stash(Some(press.clone()));
+                            // Its row of the history, in view for when the diff closes.
+                            store.reveal_stash(&press);
+                        },
                     )
                     .element_ref(&refs.row(id.clone()));
                     let (open_id, drop_id) = (id.clone(), id);

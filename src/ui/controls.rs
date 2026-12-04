@@ -1448,6 +1448,10 @@ pub enum RefKind {
     Local,
     Remote,
     Tag,
+    /// An entry of the stash list (`stash@{0}`), on its row in the history
+    /// (docs/design/stash-graph.md): neutral, not the lane's hue, as a
+    /// stash is not on any branch. It is never checked out.
+    Stash,
 }
 
 /// A ref chip's geometry: its padding, glyphs, the gap between them and
@@ -1508,8 +1512,10 @@ fn chip_body(
         RefKind::Local => Icon::Branch,
         RefKind::Remote => Icon::Cloud,
         RefKind::Tag => Icon::Tag,
+        RefKind::Stash => Icon::Archive,
     };
     let tint = if head { t::LANE_TINT * 2.0 } else { t::LANE_TINT };
+    let stash = kind == RefKind::Stash;
     view()
         .flex_row()
         .items_center()
@@ -1518,8 +1524,16 @@ fn chip_body(
         .px(px(PAD))
         .overflow_hidden()
         .rounded(radius::sm())
-        .bg(move || if selected() { theme().background } else { t::lane(lane).opacity(tint) })
-        .child(icon(glyph, GLYPH).flex_shrink_0().text_color(move || t::lane(lane)))
+        .bg(move || {
+            if selected() {
+                theme().background
+            } else if stash {
+                theme().secondary
+            } else {
+                t::lane(lane).opacity(tint)
+            }
+        })
+        .child(icon(glyph, GLYPH).flex_shrink_0().text_color(move || if stash { theme().muted_foreground } else { t::lane(lane) }))
         .child(
             text(name.to_owned())
                 .text_xs()

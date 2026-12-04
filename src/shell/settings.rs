@@ -165,6 +165,12 @@ fn appearance(prefs: Prefs) -> View {
         move |i| prefs.update(|s| s.author_display = AuthorDisplay::ALL[i]),
         None,
     );
+    let stashes = switch(
+        "Stashes in history",
+        Some("Show each stash as a row off the commit it was made on."),
+        move || prefs.get(|s| s.history_stashes),
+        move |on| prefs.update(|s| s.history_stashes = on),
+    );
     page(
         "Appearance",
         note(prefs),
@@ -172,6 +178,7 @@ fn appearance(prefs: Prefs) -> View {
             view().child(looks),
             setting("Accent", None, view().gap_2().child(swatches).child(name)),
             setting("Author column", Some("How authors appear in the commit history."), author_mode),
+            view().child(stashes),
         ],
     )
 }

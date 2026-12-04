@@ -57,6 +57,12 @@ pub fn pop_newest(store: Store) {
 /// Drop (the pane, the row's menu, ⌘⌫ on its row): a red alert that says
 /// it can't be undone, then the stash goes.
 pub fn confirm_drop(store: Store, id: String) {
+    confirm_drop_in(store, id, false);
+}
+
+/// [`confirm_drop`], the keyboard staying in the history when it was
+/// asked for from a row there.
+pub fn confirm_drop_in(store: Store, id: String, in_history: bool) {
     // As Delete branch: no alert while an operation runs, whose answer
     // the busy gate would then ignore.
     if store.busy.get_untracked() {
@@ -80,29 +86,56 @@ pub fn confirm_drop(store: Store, id: String) {
             .show()
             .await;
         if matches!(answer, Ok(r) if r.action.as_deref() == Some("ok")) {
-            store.stash_op(id, StashOp::Drop);
+            if in_history {
+                store.stash_op_in_history(id, StashOp::Drop);
+            } else {
+                store.stash_op(id, StashOp::Drop);
+            }
         }
     });
 }
 
 /// A stash's row menu: the pane's actions.
 pub fn menu_items(store: Store, id: &str) -> Vec<nsh_core::element::desktop::MenuItem> {
+    row_menu(store, id, false)
+}
+
+/// The menu of a stash's row in the history: the same actions, a Pop or
+/// Drop leaving the keyboard in the history.
+pub fn history_menu_items(store: Store, id: &str) -> Vec<nsh_core::element::desktop::MenuItem> {
+    row_menu(store, id, true)
+}
+
+fn row_menu(store: Store, id: &str, in_history: bool) -> Vec<nsh_core::element::desktop::MenuItem> {
     use nsh_core::element::desktop::MenuItem;
     let busy = store.busy.get_untracked();
     let op = |op: StashOp| {
         let id = id.to_owned();
-        move || store.stash_op(id.clone(), op)
+        move || {
+            if in_history {
+                store.stash_op_in_history(id.clone(), op);
+            } else {
+                store.stash_op(id.clone(), op);
+            }
+        }
     };
     let drop_id = id.to_owned();
     vec![
         MenuItem::new("Pop").disabled(busy).on_select(op(StashOp::Pop)),
         MenuItem::new("Apply").disabled(busy).on_select(op(StashOp::Apply)),
         MenuItem::separator(),
-        MenuItem::new("Drop…").disabled(busy).on_select(move || confirm_drop(store, drop_id.clone())),
+        MenuItem::new("Drop…").disabled(busy).on_select(move || confirm_drop_in(store, drop_id.clone(), in_history)),
     ]
 }
 
-fn stash_file(store: Store, id: String, file: Memo<Option<FileChange>>) -> nsh_base::ButtonElement {
+fn stash_file(
+    store: Store,
+    id: String,
+    file: Memo<Option<FileChange>>,
+    row_ref: ElementRef,
+    refs: &crate::shell::KeyRefs<String>,
+) -> nsh_base::ButtonElement {
+    refs.bound_at(row_ref, move || path_of(file)().to_string());
     let source = computed(move || file.with(|f| f.as_ref().map(|f| DiffSource::Stash { id: id.clone(), path: Some(f.path.clone()) })));
     let (glyph, tone) = glyph_of(file);
     file_row_bound(
@@ -117,6 +150,7 @@ fn stash_file(store: Store, id: String, file: Memo<Option<FileChange>>) -> nsh_b
         },
         Vec::new(),
     )
+    .element_ref(&row_ref)
 }
 
 /// The pane's body for stash `id`: made again for each stash, rising in.
@@ -152,6 +186,28 @@ fn body(store: Store, id: String) -> impl IntoElement {
     let busy = move || store.busy.get();
     let named = move |verb: &str| SharedString::from(format!("{verb} “{}”", label()));
     let (pop_id, apply_id, drop_id, all_id, row_id) = (id.clone(), id.clone(), id.clone(), id.clone(), id);
+    // ↩ on the stash's row of the history: the first file row takes the
+    // keyboard (or View all changes, with no files), as in a commit's
+    // details.
+    let refs: crate::shell::KeyRefs<String> = crate::shell::KeyRefs::default();
+    let view_all = element_ref();
+    let asked = stored(untracked(|| store.focus().details.get()));
+    {
+        let refs = refs.clone();
+        effect(move || {
+            let n = store.focus().details.get();
+            if !matches!(store.stash().files.get(), Load::Ready(_)) || asked.with(|a| *a) == n {
+                return;
+            }
+            asked.replace(n);
+            let first = files.with_untracked(|f| f.first().map(|f| f.path.clone()));
+            let refs = refs.clone();
+            set_timeout(std::time::Duration::ZERO, move || match first.and_then(|p| refs.get(&p)) {
+                Some(row) => row.focus(),
+                None => view_all.focus(),
+            });
+        });
+    }
     let arrive = motion().entering(motion::rise());
     // One scroll for the message, the actions and the files, as a commit's.
     scroll().flex_1().bind_motion(&arrive).child(
@@ -209,16 +265,17 @@ fn body(store: Store, id: String) -> impl IntoElement {
                             .child(Type::Eyebrow.apply(text("CHANGED FILES")))
                             .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
                             .child(view().flex_1())
-                            .child(button("View all changes", Variant::Ghost, Size::Sm, move || {
-                                store.open_diff(DiffSource::Stash { id: all_id.clone(), path: None });
-                            })),
+                            .child(
+                                button("View all changes", Variant::Ghost, Size::Sm, move || {
+                                    store.open_diff(DiffSource::Stash { id: all_id.clone(), path: None });
+                                })
+                                .element_ref(&view_all),
+                            ),
                     )
                     .child(
                         view()
                             .pb_2()
-                            .child(file_list(first_files(files, all_files), move |f, at| {
-                                stash_file(store, row_id.clone(), f).element_ref(&at)
-                            }))
+                            .child(file_list(first_files(files, all_files), move |f, at| stash_file(store, row_id.clone(), f, at, &refs)))
                             .child(show_all(files, all_files)),
                     ),
             ),
