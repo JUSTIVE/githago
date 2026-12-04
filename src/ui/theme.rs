@@ -171,6 +171,40 @@ pub fn lane_tint(i: usize) -> AdaptiveColor {
 /// The strength of [`lane_tint`]; a HEAD chip takes twice it.
 pub const LANE_TINT: f32 = 0.16;
 
+/// The band a history row lays behind its graph, from its node to the
+/// graph column's trailing edge, in lane `i`'s hue
+/// (docs/design/graph-bands.md): faint at rest, stronger on the selected
+/// row so the selection still reads over it. Stronger in dark, where the
+/// same alpha over `background` reads fainter.
+pub fn lane_band(i: usize, selected: bool) -> AdaptiveColor {
+    band_of(lane(i), selected)
+}
+
+/// [`lane_band`] for a stash's row: the neutral ink, not a lane's hue.
+pub fn stash_band(selected: bool) -> AdaptiveColor {
+    band_of(theme().muted_foreground, selected)
+}
+
+fn band_of(base: AdaptiveColor, selected: bool) -> AdaptiveColor {
+    let (light, dark) = if selected { BAND_SELECTED } else { BAND };
+    AdaptiveColor { light: base.opacity(light).light, dark: base.opacity(dark).dark }
+}
+/// The soft shadow the message column's leading edge casts over the
+/// graph's trailing end (so lanes clipped under it sink into it): ink
+/// (`foreground` in light; in dark `background` taken to black, since the
+/// message column is `background` itself) at `(0.12, 0.60)` at the edge,
+/// or clear for the far end of the gradient.
+pub fn edge_shadow(strong: bool) -> AdaptiveColor {
+    let (l, d) = if strong { (0.12, 0.60) } else { (0.0, 0.0) };
+    AdaptiveColor { light: theme().foreground.opacity(l).light, dark: theme().background.dark.darken(1.0).opacity(d) }
+}
+/// The shadow's width, on the graph's side of its bar.
+pub const SHADOW_W: f32 = 20.0;
+/// A band's strength at rest, `(light, dark)`.
+pub const BAND: (f32, f32) = (0.12, 0.16);
+/// A band's strength on the selected row, `(light, dark)`.
+pub const BAND_SELECTED: (f32, f32) = (0.26, 0.32);
+
 /// The edge of a card `depth` (1, 2) behind a ref stack's top card on
 /// lane `i`: the lane's hue, stronger than a chip's fill so the edge reads
 /// against the card in front of it, fainter the deeper it lies.
@@ -298,9 +332,9 @@ impl RowFit {
 /// column at its natural width) whose listing wants `refs` for its chips
 /// and `graph` for its lanes, its ids with their checks' `mark` or not.
 /// Starting from every column natural, while
-/// the summary is under [`row_fit::SUMMARY_MIN`]: the date drops, the refs
-/// shrink toward [`row_fit::REFS_MIN`], the id drops, the author drops, the
-/// graph caps toward [`row_fit::GRAPH_MIN`]; the first step that reaches the
+/// the summary is under [`row_fit::SUMMARY_MIN`]: the date drops, the id
+/// drops, the refs shrink toward [`row_fit::REFS_MIN`], the author drops,
+/// the graph caps toward [`row_fit::GRAPH_MIN`]; the first step that reaches the
 /// minimum ends it. A shrinking step takes only the deficit.
 #[allow(dead_code)]
 pub fn row_fit(w: Option<f32>, refs: f32, graph: f32, mark: bool) -> RowFit {
@@ -319,8 +353,8 @@ pub fn row_fit(w: Option<f32>, refs: f32, graph: f32, mark: bool) -> RowFit {
     let short = |f: &RowFit| SUMMARY_MIN - summary(f);
     let steps: [fn(&mut RowFit, f32); 5] = [
         |f, _| f.date = false,
-        |f, d| f.refs = (f.refs - d).max(REFS_MIN.min(f.refs)),
         |f, _| f.id = false,
+        |f, d| f.refs = (f.refs - d).max(REFS_MIN.min(f.refs)),
         |f, _| f.author = false,
         |f, d| f.graph = (f.graph - d).max(GRAPH_MIN.min(f.graph)),
     ];
@@ -390,20 +424,19 @@ pub const PALETTE_MAX_H: f32 = 480.0;
 /// The commit graph's geometry, in points (docs/design/redesign.md, "The
 /// graph"). One canvas per row draws it.
 pub mod graph {
-    /// The pitch of a lane while the graph has up to [`ROOMY_LANES`] lanes.
-    pub const PITCH: f32 = 24.0;
-    /// The narrowest pitch: wider graphs keep it and grow.
-    pub const PITCH_MIN: f32 = 16.0;
-    /// Up to this many lanes the graph keeps [`PITCH`]; past it the pitch
-    /// shrinks so the graph stays [`ROOMY_LANES`] × [`PITCH`] wide, down to
-    /// [`PITCH_MIN`].
-    pub const ROOMY_LANES: usize = 12;
+    /// The distance between lane centres. Always this: a graph with many
+    /// lanes does not narrow its lanes or shrink its nodes, it clips the
+    /// lanes past its column's width (docs/design/graph-bands.md, 2.1).
+    pub const PITCH: f32 = 30.0;
+    /// The most lanes the column's natural width shows; the user can drag
+    /// it wider, and a narrow window caps it.
+    pub const ROOMY_LANES: usize = 10;
     /// Space before the first lane and after the last.
     pub const INSET: f32 = 12.0;
     /// A lane's stroke.
     pub const LINE: f32 = 2.0;
-    /// A commit's avatar dot diameter at [`PITCH`]; see [`node`] for narrower pitches.
-    pub const NODE: f32 = 18.0;
+    /// A commit's avatar node's diameter.
+    pub const NODE: f32 = 26.0;
     /// The ring around HEAD's node: its stroke and the gap inside it.
     pub const HEAD_RING: f32 = 1.5;
     pub const HEAD_GAP: f32 = 2.0;
@@ -413,66 +446,53 @@ pub mod graph {
     /// The WIP connector's dash and gap.
     pub const DASH: f32 = 3.0;
 
-    /// The pitch for a graph `lanes` wide.
-    pub fn pitch(lanes: usize) -> f32 {
-        if lanes <= ROOMY_LANES { PITCH } else { (PITCH * ROOMY_LANES as f32 / lanes as f32).max(PITCH_MIN) }
-    }
-
-    /// A commit's avatar dot (and a merge's ring) at `pitch`: 18 pt, never
-    /// closer than 4 pt to a neighbouring lane's line, never under 12 pt.
-    pub fn node(pitch: f32) -> f32 {
-        NODE.min(pitch - 4.0).max(12.0)
-    }
-
-    /// The graph column's width for `lanes` lanes.
-    /// It is the same for every row and does not change while scrolling.
+    /// The graph column's natural width for `lanes` lanes, at most
+    /// [`ROOMY_LANES`] of them: the inset, the lanes, the tail the last
+    /// lane's band runs into, and the bar. It is the same for every row
+    /// and does not change while scrolling.
     pub fn width(lanes: usize) -> f32 {
-        lanes.max(1) as f32 * pitch(lanes.max(1)) + 2.0 * INSET
+        INSET + lanes.clamp(1, ROOMY_LANES) as f32 * PITCH + TAIL + BAR
     }
 
-    /// A merge's ring is never under this across.
-    pub const MERGE_MIN: f32 = 12.0;
-    /// A merge ring's stroke once the pitch has narrowed its node.
-    pub const MERGE_LINE_THIN: f32 = 1.5;
-
-    /// The diameter of a commit's mark at `pitch`: [`node`] for a disc,
-    /// at least [`MERGE_MIN`] for a merge's ring.
-    pub fn mark(pitch: f32, merge: bool) -> f32 {
-        if merge { node(pitch).max(MERGE_MIN) } else { node(pitch) }
+    /// The diameter of a commit's mark: [`NODE`] for a portrait,
+    /// [`MERGE_DOT`] for a merge's dot.
+    pub fn mark(merge: bool) -> f32 {
+        if merge { MERGE_DOT } else { NODE }
     }
 
-    /// A merge ring's stroke at `pitch`: [`LINE`] at full size, thinner
-    /// where the pitch has narrowed the node, keeping its centre open.
-    pub fn merge_line(pitch: f32) -> f32 {
-        if node(pitch) < NODE { MERGE_LINE_THIN } else { LINE }
-    }
-
-    /// A stash's mark (docs/design/stash-graph.md): a hollow rounded
-    /// square, [`STASH_INSET`] inside the commit's node so it reads lighter
-    /// than a commit, never under [`STASH_MIN`] across.
+    /// A stash's mark (docs/design/stash-graph.md): a dashed hollow circle,
+    /// [`STASH_INSET`] inside the commit's node so it reads lighter than a
+    /// commit.
     pub const STASH_INSET: f32 = 6.0;
-    pub const STASH_MIN: f32 = 10.0;
-    /// The stash mark's corner radius and its stroke.
-    pub const STASH_RADIUS: f32 = 3.0;
+    /// The stash mark's stroke.
     pub const STASH_LINE: f32 = 1.5;
 
-    /// A stash's mark at `pitch`: 12 pt at [`PITCH`], 10 pt at the least.
-    /// Lines on a stash's row stop at half of it.
-    pub fn stash_mark(pitch: f32) -> f32 {
-        (node(pitch) - STASH_INSET).max(STASH_MIN)
-    }
+    /// A stash's mark: 20 pt. Lines on a stash's row stop at half of it.
+    pub const STASH_MARK: f32 = NODE - STASH_INSET;
 
     /// The radius of HEAD's ring, out to the middle of its stroke.
-    pub fn head_ring(pitch: f32, merge: bool) -> f32 {
-        mark(pitch, merge) / 2.0 + HEAD_GAP + HEAD_RING / 2.0
+    pub fn head_ring(merge: bool) -> f32 {
+        mark(merge) / 2.0 + HEAD_GAP + HEAD_RING / 2.0
     }
+
+    /// The lane-coloured ring round a commit's avatar.
+    pub const RING: f32 = 2.0;
+    /// A merge's solid dot across, at every pitch.
+    pub const MERGE_DOT: f32 = 10.0;
+    /// A row's band stops this far from the row's top and bottom edges, so
+    /// neighbouring bands read apart (8 pt between them).
+    pub const BAND_INSET: f32 = 4.0;
+    /// The bar in the row's lane colour at the graph column's trailing edge.
+    pub const BAR: f32 = 3.0;
+    /// Room after the last lane's column, before the bar, so the band of a
+    /// commit on the last lane still shows.
+    pub const TAIL: f32 = 24.0;
 
     /// One row's measures for a graph `lanes` wide; lines stop at the
     /// mark's edge, or short of HEAD's ring on HEAD's row.
-    pub fn geometry(lanes: usize, head: bool, merge: bool) -> crate::graph::Geometry {
-        let pitch = pitch(lanes.max(1));
-        let edge = if head { head_ring(pitch, merge) + HEAD_RING / 2.0 } else { mark(pitch, merge) / 2.0 };
-        crate::graph::Geometry { pitch, row_h: super::ROW_H, inset: INSET, edge }
+    pub fn geometry(head: bool, merge: bool) -> crate::graph::Geometry {
+        let edge = if head { head_ring(merge) + HEAD_RING / 2.0 } else { mark(merge) / 2.0 };
+        crate::graph::Geometry { pitch: PITCH, row_h: super::ROW_H, inset: INSET, edge }
     }
 }
 
@@ -652,7 +672,7 @@ pub mod motion {
 
 #[cfg(test)]
 mod tests {
-    use super::graph::{INSET, pitch, width};
+    use super::graph::{NODE, PITCH, STASH_MARK, geometry, mark, width};
     use super::{ACCENT_ROLES, Accent, THEME, themed};
 
     #[test]
@@ -677,11 +697,17 @@ mod tests {
 
     #[test]
     fn the_graph_column_has_one_width_for_every_row() {
-        // 24 lanes at pitch 16 (min pitch).
-        assert_eq!(pitch(24), 16.0);
-        assert_eq!(width(24), 24.0 * 16.0 + 2.0 * INSET);
-        assert_eq!(width(1), 24.0 + 2.0 * INSET);
-        assert_eq!(width(0), width(1));
+        let whole = |v: f32| v as i32;
+        assert_eq!((whole(width(1)), whole(width(10))), (69, 339));
+        assert_eq!(whole(width(0)), whole(width(1)));
+        // The pitch and node never shrink: a graph with many lanes keeps
+        // the natural width of ten and clips the rest.
+        assert_eq!(whole(width(24)), whole(width(10)));
+        assert_eq!(whole(width(60)), whole(width(10)));
+        assert_eq!((whole(NODE), whole(mark(false)), whole(mark(true))), (26, 26, 10));
+        assert_eq!(whole(STASH_MARK), 20);
+        // Every row is laid out at the full pitch whatever the lane count.
+        assert!((geometry(false, false).pitch - PITCH).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -698,7 +724,7 @@ mod tests {
         let table = [
             (1140.0, true, 160.0, true, true, 208.0, 532.0),
             (820.0, false, 160.0, true, true, 208.0, 304.0),
-            (660.0, false, 72.0, false, true, 208.0, 328.0),
+            (660.0, false, 160.0, false, true, 208.0, 240.0),
             (500.0, false, 72.0, false, false, 176.0, 240.0),
             (400.0, false, 72.0, false, false, 96.0, 220.0),
         ];
@@ -717,8 +743,9 @@ mod tests {
         assert_eq!(row_fit(Some(300.0), 50.0, 32.0, true).refs, 50.0);
         assert_eq!(row_fit(Some(300.0), 50.0, 32.0, true).graph, 32.0);
         // The fixture of tests/history_refs.rs at 1100 × 800.
+        // The id goes before the refs shrink: a chip keeps its name.
         let f = row_fit(Some(400.0), 145.0, 32.0, true);
-        assert_eq!(f, RowFit { refs: 72.0, graph: 32.0, author: true, date: false, id: false, mark: row_fit::MARK_W });
+        assert_eq!(f, RowFit { refs: 76.0, graph: 32.0, author: true, date: false, id: false, mark: row_fit::MARK_W });
         // Widening replays the steps in reverse: nothing shrinks or hides
         // as the width grows.
         let mut last = fit(200.0);
@@ -740,9 +767,9 @@ mod tests {
         assert_eq!(off.id_w(), rf::ID_W);
         // Without the mark the id gives up its slot, and a narrower
         // listing keeps its id where the mark would have dropped it.
-        // open-webui at 660: the id drops with the mark (the table above), and
-        // stays without it (a summary of 252).
-        let at = |mark| row_fit(Some(660.0), 160.0, 208.0, mark);
+        // At 750 (after the date): the id drops with the mark (a summary of
+        // 222 with it), and stays without it (a summary of 254).
+        let at = |mark| row_fit(Some(750.0), 160.0, 208.0, mark);
         assert!(!at(true).id && at(false).id);
     }
 }

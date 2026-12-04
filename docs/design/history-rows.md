@@ -128,6 +128,10 @@ open-webui: R = 160 (capped), G = 208.
 | 1280 × 800 | 500 | gone | 72 | gone | gone | 176 | **240** |
 | 1100 × 800 (pane at its 280 floor) | 400 | gone | 72 | gone | gone | 96 | **220** |
 
+> **Amended by `graph-bands.md` §2.6:** the id now goes *before* the refs
+> shrink (date, id, refs, author, graph), so a chip keeps its name while it
+> can. The table and thresholds below are the old order's.
+
 Thresholds for this repository: the date goes below W 848; refs shrink
 between 756 and 668; the id goes below 668; the avatar below 572; the graph
 caps below 532.

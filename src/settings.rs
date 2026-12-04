@@ -120,7 +120,9 @@ pub mod history_cols {
     pub const REFS_MAX: f32 = 360.0;
 
     pub const GRAPH_MIN: f32 = 64.0;
-    pub const GRAPH_MAX: f32 = 480.0;
+    /// Wide enough to bring the node of the last lane (`graph::MAX_LANES`)
+    /// into view: inset + lanes x pitch + tail + bar.
+    pub const GRAPH_MAX: f32 = 1960.0;
 
     pub const AUTHOR_MIN: f32 = 28.0;
     pub const AUTHOR_MAX: f32 = 160.0;

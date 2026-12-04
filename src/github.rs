@@ -244,7 +244,7 @@ pub fn checks_query(shas: &[String]) -> String {
         let sha: String = sha.chars().filter(char::is_ascii_hexdigit).collect();
         let _ = write!(
             q,
-            "c{i}:object(oid:\"{sha}\"){{...on Commit{{statusCheckRollup{{state contexts(first:50){{nodes{{__typename ...on CheckRun{{name status conclusion detailsUrl}} ...on StatusContext{{context state targetUrl}}}}}}}}}}}}"
+            "c{i}:object(oid:\"{sha}\"){{...on Commit{{author{{avatarUrl(size:64) email}} statusCheckRollup{{state contexts(first:50){{nodes{{__typename ...on CheckRun{{name status conclusion detailsUrl}} ...on StatusContext{{context state targetUrl}}}}}}}}}}}}"
         );
     }
     q.push_str("}}");
@@ -295,20 +295,61 @@ pub fn parse_checks(json: &str, shas: &[String]) -> Result<HashMap<String, Optio
     Ok(out)
 }
 
-/// The checks of `shas` (at most [`CHECKS_BATCH`]), by id, in one request.
+/// `url` is an https address on GitHub's own hosts: `host` (the
+/// repository's), `github.com`, or a subdomain of either or of
+/// `githubusercontent.com`. A portrait is shown only from one, so nothing
+/// is requested from any other service.
+pub fn is_github_url(url: &str, host: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    let name = authority.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let host = host.to_ascii_lowercase();
+    [host.as_str(), "github.com", "githubusercontent.com"].iter().any(|h| !h.is_empty() && (name == *h || name.ends_with(&format!(".{h}"))))
+}
+
+/// The authors' portraits in the answer to [`checks_query`] for `shas`:
+/// `(lower-case e-mail, picture URL)` of each commit that has both, the
+/// URL on GitHub's own hosts ([`is_github_url`]).
+pub fn parse_avatars(json: &str, shas: &[String], host: &str) -> Vec<(String, String)> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
+    let Some(repo) = value.get("data").and_then(|d| d.get("repository")).filter(|r| !r.is_null()) else { return Vec::new() };
+    (0..shas.len())
+        .filter_map(|i| {
+            let author = repo.get(format!("c{i}"))?.get("author")?;
+            let email = author.get("email")?.as_str()?.trim().to_lowercase();
+            let url = author.get("avatarUrl")?.as_str()?;
+            (!email.is_empty() && is_github_url(url, host)).then(|| (email, url.to_owned()))
+        })
+        .collect()
+}
+
+/// GitHub's answer for a batch of commits: their checks, by id, and the
+/// authors' portraits it carried.
+#[derive(Debug, Default)]
+pub struct Checked {
+    pub checks: HashMap<String, Option<CommitChecks>>,
+    pub avatars: Vec<(String, String)>,
+}
+
+/// The checks of `shas` (at most [`CHECKS_BATCH`]), by id, in one request,
+/// with the authors' portraits the same answer carries.
 ///
 /// # Errors
 ///
 /// `gh`'s reason: not installed, signed out, no such repository.
-pub fn commit_checks(root: &Path, slug: &Slug, shas: &[String]) -> Result<HashMap<String, Option<CommitChecks>>, String> {
+pub fn commit_checks(root: &Path, slug: &Slug, shas: &[String]) -> Result<Checked, String> {
     if shas.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(Checked::default());
     }
     let query = format!("query={}", checks_query(shas));
     let owner = format!("owner={}", slug.owner);
     let name = format!("name={}", slug.name);
     let out = run(root, &["api", "graphql", "--hostname", &slug.host, "-f", &query, "-f", &owner, "-f", &name])?;
-    parse_checks(&out, shas)
+    let checks = parse_checks(&out, shas)?;
+    Ok(Checked { checks, avatars: parse_avatars(&out, shas, &slug.host) })
 }
 
 /// A commit of a pull request.
@@ -645,6 +686,21 @@ mod tests {
         assert_eq!(checks[&shas[3]], None, "a commit without checks");
         assert_eq!(checks[&shas[4]], None, "a commit GitHub does not have");
         assert_eq!(checks[&shas[5]], None, "a commit left out of the answer");
+    }
+
+    #[test]
+    fn reads_authors_portraits_from_github_only() {
+        let json = r#"{"data":{"repository":{
+            "c0":{"author":{"avatarUrl":"https://avatars.githubusercontent.com/u/1?v=4&s=64","email":"Ann@Example.com"}},
+            "c1":{"author":{"avatarUrl":"https://secure.gravatar.com/avatar/abc","email":"bob@example.com"}},
+            "c2":{"author":{"avatarUrl":"http://avatars.githubusercontent.com/u/3","email":"cy@example.com"}},
+            "c3":{"author":{"avatarUrl":"https://github.com.evil.com/u/4","email":"di@example.com"}},
+            "c4":null}}}"#;
+        let got = parse_avatars(json, &ids(5), "github.com");
+        assert_eq!(got, [("ann@example.com".to_owned(), "https://avatars.githubusercontent.com/u/1?v=4&s=64".to_owned())]);
+        assert!(is_github_url("https://avatars.ghe.corp/u/1", "ghe.corp"));
+        assert!(!is_github_url("https://user@evil.com/github.com", "github.com"));
+        assert!(parse_avatars("not json", &ids(1), "github.com").is_empty());
     }
 
     #[test]

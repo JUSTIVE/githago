@@ -1975,11 +1975,12 @@ pub fn parse_stashes(out: &str) -> Vec<Stash> {
 /// The history's commits with each stash woven in as a row of its own
 /// (docs/design/stash-graph.md, section 2.1): `None` when none is placed.
 /// A stash's entry has its commit's id, its time, the stash's label as its
-/// summary and, as its only parent, its base (kept while the base may be
-/// on a page not loaded yet, `more`: its line runs to the bottom edge;
-/// none when nothing more follows and the base is not listed, so its mark
-/// stands alone). A stash older than every loaded row is left out until
-/// its time is reached.
+/// summary and, as its only parent, its base whenever the base is among
+/// the loaded rows (however far below: its dashed connector joins them);
+/// otherwise none, so its mark stands alone (docs/design/graph-bands.md,
+/// section 2.7: a lane held for a base not loaded would run to the bottom
+/// edge and widen the graph). A stash older than every loaded row is left
+/// out until its time is reached (`more`).
 pub fn weave_stashes(commits: &[Commit], stashes: &[Stash], more: bool) -> Option<Vec<Commit>> {
     if stashes.is_empty() {
         return None;
@@ -1995,7 +1996,7 @@ pub fn weave_stashes(commits: &[Commit], stashes: &[Stash], more: bool) -> Optio
     for at in 0..=commits.len() {
         while let Some(&(_, si)) = next.next_if(|&&(p, _)| p == at) {
             let s = &stashes[si];
-            let based = more || commits.iter().any(|c| c.id == s.base);
+            let based = commits.iter().any(|c| c.id == s.base);
             out.push(Commit {
                 id: s.id.clone(),
                 parents: if based { vec![s.base.clone()] } else { Vec::new() },
@@ -2721,16 +2722,44 @@ mod tests {
         assert_eq!(woven[1].parents, ["b"]);
         assert_eq!(woven[1].summary, "try it");
         assert_eq!(woven[1].decorations(&[]).first().map(|d| (d.kind, d.name.as_str())), Some((RefKind::Stash, "stash@{0}")));
-        // The base on a page not loaded: by time at once, its line waiting
-        // for the base at the bottom edge; older than every loaded row, no
-        // row yet.
+        // The base on a page not loaded: by time at once, its mark alone
+        // (no lane held for a base that may never come); older than every
+        // loaded row, no row yet.
         let woven = weave_stashes(&commits, &[stash(0, "s0", "zz", 25)], true).unwrap();
-        assert_eq!((woven[1].id.as_str(), woven[1].parents.as_slice()), ("s0", ["zz".to_owned()].as_slice()));
+        assert_eq!(woven[1].id, "s0");
+        assert!(woven[1].parents.is_empty());
         assert_eq!(weave_stashes(&commits, &[stash(0, "s0", "zz", 5)], true), None);
         // Unreachable base, nothing to follow: by time, with no parent.
         let woven = weave_stashes(&commits, &[stash(0, "s0", "zz", 25)], false).unwrap();
         assert_eq!(woven[1].id, "s0");
         assert!(woven[1].parents.is_empty());
+    }
+
+    #[test]
+    fn a_stash_connects_to_a_listed_base_however_far_and_stands_alone_without_one() {
+        // 600 commits, newest first; the stash is newer than all of them.
+        let n = 600;
+        let commits: Vec<Commit> = (0..n)
+            .map(|i| Commit { id: format!("c{i}"), time: 1000 - i as i64, parents: vec![format!("c{}", i + 1)], ..Commit::default() })
+            .collect();
+        let stash = |base: &str| Stash {
+            name: "stash@{0}".into(),
+            id: "s".into(),
+            time: 2000,
+            message: "On main: x".into(),
+            base: base.into(),
+        };
+        // The last loaded commit, hundreds of rows below the stash: joined.
+        let woven = weave_stashes(&commits, &[stash(&format!("c{}", n - 1))], true).unwrap();
+        assert_eq!(woven[0].parents, [format!("c{}", n - 1)]);
+        // The first: joined. A base not among the rows: alone, so no lane
+        // is held down to the bottom edge for it.
+        let woven = weave_stashes(&commits, &[stash("c0")], true).unwrap();
+        assert_eq!(woven[0].parents, ["c0"]);
+        let woven = weave_stashes(&commits, &[stash("not-loaded")], true).unwrap();
+        assert!(woven[0].parents.is_empty());
+        let rows = crate::graph::layout_kinds(woven.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some())));
+        assert!(rows.iter().all(|r| r.bottom & !1 == 0 && r.top & !1 == 0), "no second lane open anywhere: the graph does not widen");
     }
 
     #[test]

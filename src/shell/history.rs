@@ -66,14 +66,39 @@ fn resolve_cols(width: Option<f32>, cols: HistoryColumns, lanes: usize, author_d
     let id_w = cols.id + mark;
     let mut out = RowCols { refs, graph, author_w, author: true, date_w, date: true, id_w, id: true, mark };
     let Some(w) = width else { return out };
+    // The summary starts `GAP` after the graph's bar and ends `GAP` before
+    // the row's edge.
     let summary_room = |c: &RowCols| {
-        w - GAP
+        w - 2.0 * GAP
             - c.refs
             - c.graph
             - if c.author { GAP + c.author_w } else { 0.0 }
             - if c.date { GAP + c.date_w } else { 0.0 }
             - if c.id { GAP + c.id_w } else { 0.0 }
     };
+    if cols.graph.is_none() {
+        // docs/design/history-rows.md's order, until the summary has
+        // `SUMMARY_MIN`: the date drops, the id drops, the refs shrink
+        // toward `REFS_MIN` (a chip keeps its whole name while it can),
+        // the author drops, then the graph caps toward `GRAPH_MIN` (its
+        // lanes clip at the bar). A shrinking step takes only the
+        // deficit. A width the user dragged is honoured.
+        let steps: [fn(&mut RowCols, f32); 5] = [
+            |c, _| c.date = false,
+            |c, _| c.id = false,
+            |c, d| c.refs = (c.refs - d).max(row_fit::REFS_MIN.min(c.refs)),
+            |c, _| c.author = false,
+            |c, d| c.graph = (c.graph - d).max(row_fit::GRAPH_MIN.min(c.graph)),
+        ];
+        for step in steps {
+            let short = row_fit::SUMMARY_MIN - summary_room(&out);
+            if short <= 0.0 {
+                break;
+            }
+            step(&mut out, short);
+        }
+        return out;
+    }
     // Keep refs fixed; only drop trailing meta columns if the viewport is very narrow.
     if summary_room(&out) < 160.0 {
         out.date = false;
@@ -240,6 +265,8 @@ struct RowInfo {
     author: SharedString,
     initials: SharedString,
     first_letter: SharedString,
+    /// The author's e-mail, lower case: the key of their portrait.
+    email: SharedString,
     hue: usize,
     date: SharedString,
     short: SharedString,
@@ -256,11 +283,11 @@ struct RowInfo {
 
 fn row_info(store: Store, index: usize) -> Option<RowInfo> {
     let row = store.rows.with(|r| r.get(index).copied())?;
-    let remote = store.snapshot.with(|s| s.remote.clone());
+    let (remote, more) = store.snapshot.with(|s| (s.remote.clone(), s.more));
     store.with_listed(|commits| {
         let c = commits.get(index)?;
         if let Some(s) = &c.stash {
-            return Some(stash_info(commits, c, s, row));
+            return Some(stash_info(commits, c, s, row, more));
         }
         let chips = c.decorations(&remote);
         let head = c.is_head();
@@ -291,6 +318,7 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
             author: c.author.clone().into(),
             initials: controls::initials(&c.author).into(),
             first_letter: controls::first_letter(&c.author).into(),
+            email: c.email.trim().to_lowercase().into(),
             hue: controls::hue_of(hue_key),
             date: date.into(),
             short: c.short_id().to_owned().into(),
@@ -307,14 +335,18 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
 /// What a stash's row shows: no author, its message for the summary and
 /// the branch it was made on after it, and for the screen reader where it was
 /// made (`Stash stash@{0}, try it, on main, 2026-03-04, made on 1a2b3c4`).
-fn stash_info(commits: &[crate::git::Commit], c: &crate::git::Commit, s: &crate::git::Stash, row: Row) -> RowInfo {
+fn stash_info(commits: &[crate::git::Commit], c: &crate::git::Commit, s: &crate::git::Stash, row: Row, more: bool) -> RowInfo {
     let date = format_date(c.time);
     let branch = s.branch().filter(|b| !b.starts_with('(')).unwrap_or_default();
-    let base = c.parents.first().map(|p| commits.iter().find(|x| &x.id == p).map_or(&p[..p.len().min(7)], crate::git::Commit::short_id));
+    // The base's id is known even when its page is not loaded (or it is
+    // far below, its connector left out).
+    let listed = commits.iter().find(|x| x.id == s.base);
+    let short = listed.map_or(&s.base[..s.base.len().min(7)], crate::git::Commit::short_id);
     let on = if branch.is_empty() { String::new() } else { format!(", on {branch}") };
-    let made = match base {
-        Some(base) => format!("made on {base}"),
-        None => "base commit not in the history".to_owned(),
+    let made = match (s.base.is_empty(), listed, more) {
+        (true, _, _) => "base commit not in the history".to_owned(),
+        (false, None, false) => format!("made on {short}, base commit not in the history"),
+        _ => format!("made on {short}"),
     };
     let label = format!("Stash {}, {}{on}, {date}, {made}", s.name, s.label());
     RowInfo {
@@ -390,12 +422,12 @@ fn stroke_path(mut p: Painter, start: graph::P, segs: &[Seg]) -> Painter {
 /// One row's graph: the ref line, the lanes, the curves, then the node;
 /// while the entrance plays (`enter`), the lanes drawn down to its line
 /// and the node and ref line popping in.
-fn paint(info: &RowInfo, lanes: usize, wip_above: WipLine, selected: bool, enter: Option<&Parts>) -> Painter {
+fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, enter: Option<&Parts>) -> Painter {
     let merge = info.row.is_merge();
-    let mut geo = g::geometry(lanes, info.head, merge);
+    let mut geo = g::geometry(info.head, merge);
     let stash = info.row.stash;
     if stash {
-        geo.edge = g::stash_mark(geo.pitch) / 2.0;
+        geo.edge = g::STASH_MARK / 2.0;
     }
     let lane = info.row.lane as usize;
     let (x, m) = (geo.x(lane), geo.mid());
@@ -444,22 +476,28 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: WipLine, selected: bool, enter
     }
     p = pop_at(end_part(p, enter), enter, x, m);
     if stash {
-        // A hollow rounded square, the page showing through its lines.
-        let side = g::stash_mark(geo.pitch) - g::STASH_LINE;
-        let at = Bounds::new(Point::new(px(x - side / 2.0), px(m - side / 2.0)), nsh_core::geometry::Size::new(px(side), px(side)));
+        // A dashed hollow circle, the page showing through its lines.
+        let r = (g::STASH_MARK - g::STASH_LINE) / 2.0;
         p = p
             .begin_path()
-            .round_rect(at, px(g::STASH_RADIUS))
+            .arc(x, m, r, 0.0, TAU)
             .fill_color(color(theme().background))
             .fill()
             .line_width(g::STASH_LINE)
             .stroke_color(muted)
-            .stroke();
+            .line_dash(&[px(g::DASH), px(g::DASH)])
+            .begin_path()
+            .arc(x, m, r, 0.0, TAU)
+            .stroke()
+            .line_dash(&[]);
+    } else if merge {
+        // A merge is a small solid dot in its lane's colour.
+        p = p.fill_color(ink(lane)).begin_path().arc(x, m, g::MERGE_DOT / 2.0, 0.0, TAU).fill();
     }
     if info.head {
         p = p
             .begin_path()
-            .arc(x, m, g::head_ring(geo.pitch, merge), 0.0, TAU)
+            .arc(x, m, g::head_ring(merge), 0.0, TAU)
             .line_width(g::HEAD_RING)
             .stroke_color(color(theme().foreground))
             .stroke();
@@ -467,60 +505,80 @@ fn paint(info: &RowInfo, lanes: usize, wip_above: WipLine, selected: bool, enter
     end_part(p, enter)
 }
 
-/// Author avatar badge positioned directly over the commit's graph dot.
+/// A commit's node, over the canvas: the author's portrait (GitHub's, from
+/// the checks' answers) clipped round, or their initials on a disc of their
+/// colour, inside a ring in the lane's colour. A merge, a stash and the
+/// work in progress have none (the canvas draws their marks).
 fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Parts>) -> View {
+    #[derive(PartialEq)]
+    struct Node {
+        x: f32,
+        y: f32,
+        d: f32,
+        lane: usize,
+        hue: usize,
+        letters: SharedString,
+    }
     let geom = computed(move || {
-        let lanes = store.lanes.get();
         info.with(|i| {
-            let i = i.as_ref().filter(|i| !i.stash)?;
-            let merge = i.row.is_merge();
-            let geo = g::geometry(lanes, i.head, merge);
+            let i = i.as_ref().filter(|i| !i.stash && !i.row.is_merge())?;
+            let geo = g::geometry(i.head, false);
             let lane = i.row.lane as usize;
-            let d = g::mark(geo.pitch, merge);
-            let x = geo.x(lane) - d / 2.0;
-            let y = geo.mid() - d / 2.0;
-            Some((x, y, d, lane, i.hue, merge, i.first_letter.clone()))
+            let d = g::mark(false);
+            Some((geo.x(lane) - d / 2.0, geo.mid() - d / 2.0, d, lane, i.hue, i.initials.clone()))
         })
+        .map(|(x, y, d, lane, hue, letters)| Node { x, y, d, lane, hue, letters })
     });
+    // Their portrait, once GitHub has answered for any commit of theirs.
+    let url = computed(move || {
+        let email = info.with(|i| i.as_ref().map(|i| i.email.clone()))?;
+        if email.is_empty() {
+            return None;
+        }
+        store.hubbing().avatars.with(|a| a.get(email.as_str()).map(|u| SharedString::from(u.clone())))
+    });
+    let fade = || if reduce_motion() { 0.0 } else { motion::FAST };
+    let side = move || geom.with(|n| n.as_ref().map_or(0.0, |n| n.d));
     let dot = view()
         .absolute()
-        .left(move || px(geom.with(|g| g.as_ref().map_or(0.0, |g| g.0))))
-        .top(move || px(geom.with(|g| g.as_ref().map_or(0.0, |g| g.1))))
-        .w(move || px(geom.with(|g| g.as_ref().map_or(0.0, |g| g.2))))
-        .h(move || px(geom.with(|g| g.as_ref().map_or(0.0, |g| g.2))))
+        .left(move || px(geom.with(|n| n.as_ref().map_or(0.0, |n| n.x))))
+        .top(move || px(geom.with(|n| n.as_ref().map_or(0.0, |n| n.y))))
+        .w(move || px(side()))
+        .h(move || px(side()))
+        .p(px(g::RING))
         .rounded_full()
-        .items_center()
-        .justify_center()
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .style_when(move || geom.with(Option::is_none), Styled::hidden)
-        .bg(move || {
-            geom.with(|g| match g {
-                Some((_, _, _, _, _, true, _)) => theme().background,
-                Some((_, _, _, _, hue, false, _)) => t::avatar_color(*hue),
-                None => theme().background.opacity(0.0),
-            })
-        })
-        .style_with(move |s| {
-            let merge = geom.with(|g| g.as_ref().is_some_and(|g| g.5));
-            let lane = geom.with(|g| g.as_ref().map_or(0, |g| g.3));
-            if merge {
-                s.border_2().border_color(move || t::lane(lane))
-            } else {
-                s.border_1().border_color(move || t::lane(lane))
-            }
-        })
+        .bg(move || t::lane(geom.with(|n| n.as_ref().map_or(0, |n| n.lane))))
         .child(
-            text(move || geom.with(|g| g.as_ref().map(|g| g.6.clone()).unwrap_or_default()))
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .number_of_lines(1)
-                .text_color(move || {
-                    geom.with(|g| match g {
-                        Some((_, _, _, _, hue, true, _)) => t::avatar_color(*hue),
-                        _ => theme().primary_foreground,
-                    })
-                }),
+            view()
+                .relative()
+                .flex_1()
+                .rounded_full()
+                .overflow_hidden()
+                .items_center()
+                .justify_center()
+                .bg(move || geom.with(|n| n.as_ref().map_or_else(|| theme().background, |n| t::avatar_color(n.hue))))
+                .child(
+                    text(move || geom.with(|n| n.as_ref().map(|n| n.letters.clone()).unwrap_or_default()))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1)
+                        .text_color(move || theme().primary_foreground),
+                )
+                .child(
+                    image(move || nsh_core::element::ImageSrc::from(url.get().unwrap_or_default()))
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .w(percentage(1.0))
+                        .h(percentage(1.0))
+                        .object_fit(ResizeMode::Cover)
+                        .fade_duration(fade)
+                        .on_error(|_: &str| {})
+                        .style_when(move || url.with(Option::is_none), Styled::hidden),
+                ),
         );
     match enter {
         Some(e) => dot.bind_opacity(&e.alpha),
@@ -530,11 +588,11 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
 
 /// The work in progress's graph: a hollow muted ring in HEAD's column,
 /// and, when nothing is in its way, a dashed line down to HEAD.
-fn paint_wip(lanes: usize, head: Option<(usize, usize, bool)>, enter: Option<&Parts>) -> Painter {
-    let geo = g::geometry(lanes, false, false);
+fn paint_wip(head: Option<(usize, usize, bool)>, enter: Option<&Parts>) -> Painter {
+    let geo = g::geometry(false, false);
     let lane = head.map_or(0, |(_, l, _)| l);
     let (x, m) = (geo.x(lane), geo.mid());
-    let r = g::node(geo.pitch) / 2.0;
+    let r = g::NODE / 2.0;
     let muted = color(theme().muted_foreground);
     let mut p = Painter::new().line_cap(LineCap::Round).line_width(g::LINE).stroke_color(muted);
     p = end_part(pop_at(p, enter, x, m).begin_path().arc(x, m, r - g::LINE / 2.0, 0.0, TAU).stroke(), enter);
@@ -605,17 +663,19 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         .child(controls::selection_fill(selected, || false))
         .child(refs_column(fit))
         .child(
-            canvas(move || paint_wip(store.lanes.get(), head.get(), enter.as_ref().filter(|_| untracked(|| store.wave()))))
+            canvas(move || paint_wip(head.get(), enter.as_ref().filter(|_| untracked(|| store.wave()))))
                 .w(move || px(fit.get().graph))
                 .h(px(t::ROW_H))
                 .flex_shrink_0()
                 .overflow_hidden()
                 .accessibility_elements_hidden(true),
         )
+        .child(graph_edge_shadow(fit))
         .child(
             text_part(view(), enter)
                 .flex_1()
                 .min_w(px(0.0))
+                .pl(px(GAP))
                 .flex_row()
                 .items_center()
                 .gap_3()
@@ -868,23 +928,41 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                 .flex_shrink_0()
                 .overflow_hidden()
                 .accessibility_elements_hidden(true)
+                // Behind the lines: the row's band, from the node to the
+                // bar, and the bar at the column's edge
+                // (docs/design/graph-bands.md, section 2.4).
+                .child(row_band(info, fit, is_selected, enter))
+                .child(row_bar(info, fit, enter))
                 .child(
                     canvas(move || {
-                        let lanes = store.lanes.get();
                         let wip = wip_above.get();
                         // Drawn plainly once the entrance is over.
                         let enter = enter.as_ref().filter(|_| untracked(|| store.wave()));
                         let selected = is_selected.get();
-                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, lanes, wip, selected, enter)))
+                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, wip, selected, enter)))
                     })
-                    .w(percentage(1.0))
-                    .h(percentage(1.0)),
+                    .w(move || px((fit.get().graph - g::BAR).max(0.0)))
+                    .h(percentage(1.0))
+                    .overflow_hidden(),
                 )
-                .child(graph_avatar_dot(store, info, enter)),
+                .child(
+                    // The nodes clip where the lines do, so none paints
+                    // over the bar (section 2.4).
+                    view()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(move || px((fit.get().graph - g::BAR).max(0.0)))
+                        .h(percentage(1.0))
+                        .overflow_hidden()
+                        .pointer_events(PointerEvents::None)
+                        .child(graph_avatar_dot(store, info, enter)),
+                ),
         )
+        .child(graph_edge_shadow(fit))
         // The author, date and id give way to the summary as the history
         // narrows; the row's label still says them.
-        .child(text_part(view(), enter).flex_1().min_w(px(0.0)).flex_row().items_center().child(dynamic(move || {
+        .child(text_part(view(), enter).flex_1().min_w(px(0.0)).pl(px(GAP)).flex_row().items_center().child(dynamic(move || {
             if is_stash.get() {
                 untracked(|| stash_summary(info, selected)).into_element()
             } else {
@@ -920,6 +998,86 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                 )
                 .child(short_view(store, info)),
         )
+}
+
+/// A commit row's band: in its lane's hue (a stash's, neutral), a pill 4 pt
+/// in from the row's top and bottom so neighbours read apart. Its round
+/// end (the band's half height across) is centred on the row's mark, so a
+/// small mark (a merge's dot) sits inside the cap and nothing squared-off
+/// shows above or below it; a node as big as the cap hides it. Square at
+/// the bar; deeper on the selected row. A mark clipped away by the graph's
+/// width (its lane past the column's edge) leaves the band running in from
+/// the column's leading edge, square, so the row keeps its lane's tint
+/// (docs/design/graph-bands.md, section 2.4).
+fn row_band(info: Memo<Option<RowInfo>>, fit: Fit, selected: Memo<bool>, enter: Option<Parts>) -> View {
+    let at = computed(move || {
+        info.with(|i| {
+            i.as_ref().map(|i| {
+                let geo = g::geometry(false, false);
+                (geo.x(i.row.lane as usize), i.row.lane as usize, i.stash)
+            })
+        })
+    });
+    let half = (t::ROW_H - 2.0 * g::BAND_INSET) / 2.0;
+    // Where the cap starts, and whether it is in view at all.
+    let cap = move || at.with(|a| a.map(|a| a.0 - half));
+    // A node not wholly before the bar sinks under the edge: its row
+    // reads as clipped.
+    let clipped = move || cap().is_some_and(|c| c + 2.0 * half > fit.get().graph - g::BAR);
+    let start = move || if clipped() { 0.0 } else { cap().unwrap_or(0.0).max(0.0) };
+    let radius = move || px(if clipped() || cap().is_some_and(|c| c < 0.0) { 0.0 } else { half });
+    text_part(view(), enter)
+        .absolute()
+        .top(px(g::BAND_INSET))
+        .h(px(t::ROW_H - 2.0 * g::BAND_INSET))
+        .left(move || px(start()))
+        .w(move || px((fit.get().graph - g::BAR - start()).max(0.0)))
+        .rounded_tl(radius)
+        .rounded_bl(radius)
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .style_when(move || at.with(Option::is_none), Styled::hidden)
+        .transition_colors()
+        .duration(motion::FAST)
+        .ease_out()
+        .bg(move || match at.get() {
+            Some((_, _, true)) => t::stash_band(selected.get()),
+            Some((_, lane, false)) => t::lane_band(lane, selected.get()),
+            None => theme().background.opacity(0.0),
+        })
+}
+
+/// The message column's soft shadow over the graph's trailing end: this
+/// row's slice of one continuous strip beside the bar, full row height so
+/// the slices join across the gaps between bands. It darkens toward the
+/// bar, so lanes clipped under the message column sink into it.
+fn graph_edge_shadow(fit: Fit) -> View {
+    view()
+        .absolute()
+        .top(px(0.0))
+        .h(px(t::ROW_H))
+        .w(move || px(t::SHADOW_W.min((fit.get().graph - g::BAR).max(0.0))))
+        .left(move || px(fit.get().refs + (fit.get().graph - g::BAR - t::SHADOW_W).max(0.0)))
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .bg_linear_to_r()
+        .gradient_from(t::edge_shadow(false))
+        .gradient_to(t::edge_shadow(true))
+}
+
+/// A commit row's bar: 3 pt, in its lane's colour (a stash's, muted), as
+/// tall as the band, at the graph column's trailing edge.
+fn row_bar(info: Memo<Option<RowInfo>>, fit: Fit, enter: Option<Parts>) -> View {
+    text_part(view(), enter)
+        .absolute()
+        .top(px(g::BAND_INSET))
+        .h(px(t::ROW_H - 2.0 * g::BAND_INSET))
+        .w(px(g::BAR))
+        .left(move || px((fit.get().graph - g::BAR).max(0.0)))
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .style_when(move || info.with(Option::is_none), Styled::hidden)
+        .bg(move || info.with(|i| i.as_ref().map_or_else(|| theme().background.opacity(0.0), |i| if i.stash { theme().muted_foreground } else { t::lane(i.row.lane as usize) })))
 }
 
 /// A stash row's summary: its message in the muted ink (the colour says it
@@ -1007,7 +1165,7 @@ fn short_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
 fn skeleton_rows(fit: Fit) -> impl IntoElement {
     skeleton(view().children((0..12).map(|i| {
         let width = [0.55, 0.4, 0.7, 0.5, 0.62, 0.45][i % 6];
-        let geo = g::geometry(1, false, false);
+        let geo = g::geometry(false, false);
         view()
             .h(px(t::ROW_H))
             .flex_row()
@@ -1027,7 +1185,7 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
                         .stroke()
                         .fill_color(ink)
                         .begin_path()
-                        .arc(x, m, 3.0, 0.0, TAU)
+                        .arc(x, m, g::NODE / 2.0, 0.0, TAU)
                         .fill()
                 })
                 .w(move || px(fit.get().graph))
@@ -1035,7 +1193,7 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
                 .flex_shrink_0()
                 .overflow_hidden(),
             )
-            .child(view().flex_1().min_w(px(0.0)).child(skeleton_bar(percentage(width))))
+            .child(view().flex_1().min_w(px(0.0)).pl(px(GAP)).child(skeleton_bar(percentage(width))))
             .child(view().w(move || px(fit.get().author_w)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().author, Styled::hidden))
             .child(
                 view()
@@ -1485,6 +1643,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
                 .flex_1()
                 .min_w(px(0.0))
                 .h(percentage(1.0))
+                .pl(px(GAP))
                 .flex_row()
                 .items_center()
                 .child(Type::Eyebrow.apply(text("DESCRIPTION")).truncate()),

@@ -21,12 +21,19 @@ pub struct Hubbing {
     /// The repository is on GitHub (its remote names a slug), once looked
     /// up: the history's id column holds the checks' mark then.
     pub on_github: Signal<bool>,
+    /// The authors' portraits by lower-case e-mail, carried by the same
+    /// answers as the checks (docs/design/graph-bands.md, section 3.1):
+    /// no other request, no other host.
+    pub avatars: Signal<HashMap<String, String>>,
     /// The pull request the PR pane shows, by number.
     pub pull: Signal<Option<u64>>,
     /// Its detail.
     pub pull_detail: Signal<Load<PullDetail>>,
     asking: Stored<Asking>,
 }
+
+/// The portraits kept before the ones nobody listed shows are let go.
+const AVATARS_MAX: usize = 4096;
 
 /// What has been asked about checks, and what waits.
 #[derive(Default)]
@@ -143,6 +150,17 @@ impl Asking {
     }
 }
 
+/// Once `avatars` holds more than `max` portraits, only those of the
+/// authors in `keep` (lower-case e-mails of the listed rows) stay: a
+/// portrait GitHub answered for a row still listed is never dropped, and
+/// one let go belongs to an author no row shows, whose next commit that
+/// comes into view is asked again with its checks.
+fn evict_avatars(avatars: &mut HashMap<String, String>, keep: &HashSet<String>, max: usize) {
+    if avatars.len() > max {
+        avatars.retain(|email, _| keep.contains(email));
+    }
+}
+
 /// Only the ids in `keep` stay in `checks`.
 fn evict(checks: &mut HashMap<String, Option<CommitChecks>>, keep: &HashSet<String>) {
     checks.retain(|id, _| keep.contains(id));
@@ -153,6 +171,7 @@ impl Hubbing {
         Self {
             checks: signal(HashMap::new()),
             on_github: signal(false),
+            avatars: signal(HashMap::new()),
             pull: signal(None),
             pull_detail: signal(Load::Loading),
             asking: stored(Asking::default()),
@@ -221,6 +240,16 @@ impl Store {
         keep
     }
 
+    /// The authors of the loaded history and of the rows listed (a search's
+    /// results too), by lower-case e-mail: whose portraits are kept.
+    fn listed_authors(&self) -> HashSet<String> {
+        let email = |c: &crate::git::Commit| c.email.trim().to_lowercase();
+        let mut authors: HashSet<String> = self.snapshot.with_untracked(|s| s.commits.iter().map(email).collect());
+        authors.extend(self.with_listed_untracked(|c| c.iter().map(email).collect::<Vec<_>>()));
+        authors.remove("");
+        authors
+    }
+
     /// Asks the next batch, under the store's owner (a row's callback
     /// can go with its cell before the answer comes).
     fn ask_checks(&self) {
@@ -246,7 +275,7 @@ impl Store {
                 })
                 .await;
                 let (answer, found) = match result {
-                    Ok((slug, Some(Ok(map)))) => (Answer::Answered(slug), Some(map)),
+                    Ok((slug, Some(Ok(found)))) => (Answer::Answered(slug), Some(found)),
                     Ok((slug, _)) => (Answer::Failed(Lookup::Known(slug)), None),
                     Err(_) => (Answer::Failed(Lookup::Unknown), None),
                 };
@@ -261,7 +290,16 @@ impl Store {
                     {
                         h.on_github.set(on);
                     }
-                    if let Some(map) = found {
+                    if let Some(github::Checked { checks: map, avatars }) = found {
+                        if !avatars.is_empty() {
+                            h.avatars.update(|a| a.extend(avatars));
+                            // The listed authors are gathered only when the
+                            // map is over its bound (rarely: crepe has 58).
+                            if h.avatars.with_untracked(|a| a.len() > AVATARS_MAX) {
+                                let authors = this.listed_authors();
+                                h.avatars.update(|a| evict_avatars(a, &authors, AVATARS_MAX));
+                            }
+                        }
                         let keep = this.kept_checks();
                         h.asking.with(|a| a.keep(&keep));
                         h.checks.update(|c| {
@@ -373,5 +411,25 @@ mod tests {
         a.finish(g, Answer::Answered(None));
         assert!(a.want(ids(&["c0", "c1"]), true));
         assert_eq!(a.waiting, ids(&["c0"]));
+    }
+
+    #[test]
+    fn portraits_of_listed_authors_survive_the_cap() {
+        let mut avatars: HashMap<String, String> = (0..10).map(|i| (format!("a{i}@x"), format!("u{i}"))).collect();
+        let keep: HashSet<String> = ["a3@x", "a7@x"].iter().map(|s| (*s).to_owned()).collect();
+        // Within the cap nothing goes, listed or not.
+        evict_avatars(&mut avatars, &keep, 10);
+        assert_eq!(avatars.len(), 10);
+        // Past it, the listed authors keep theirs (not the whole map cleared).
+        evict_avatars(&mut avatars, &keep, 9);
+        let mut left: Vec<_> = avatars.keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, ["a3@x", "a7@x"]);
+        assert_eq!(avatars["a3@x"], "u3");
+        // More listed authors than the cap: all of them stay.
+        let all: HashSet<String> = (0..10).map(|i| format!("a{i}@x")).collect();
+        let mut full: HashMap<String, String> = all.iter().map(|e| (e.clone(), "u".to_owned())).collect();
+        evict_avatars(&mut full, &all, 3);
+        assert_eq!(full.len(), 10);
     }
 }

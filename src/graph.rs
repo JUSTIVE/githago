@@ -7,6 +7,10 @@
 /// The most lanes drawn; a lane past it is folded into the last.
 pub const MAX_LANES: usize = 64;
 
+/// A connector's quarter turn, as a share of the pitch
+/// (docs/design/graph-bands.md, section 2.3).
+pub const TURN: f32 = 0.5;
+
 /// One row of the graph. Each mask is a bitmask of lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Row {
@@ -248,9 +252,10 @@ impl Geometry {
     }
 
     /// The radius of the quarter turn joining a lane `dx` away into the
-    /// row's middle: the gap, at most half the row.
+    /// row's middle: [`TURN`] of the pitch, at most the gap and half the
+    /// row.
     pub fn turn(&self, dx: f32) -> f32 {
-        dx.abs().min(self.row_h / 2.0)
+        (TURN * self.pitch).min(dx.abs()).min(self.row_h / 2.0)
     }
 }
 
@@ -473,29 +478,31 @@ mod tests {
         let (g, fork) = at(16.0);
         assert_eq!(fork.lane, 1);
         assert_eq!(fork.start, (g.x(0) + r, 16.0));
-        assert_eq!(fork.segs.len(), 1, "{fork:?}");
-        assert!(matches!(fork.segs[0], Seg::Cubic(_, _, end) if end == (g.x(1), 32.0)));
-        assert!((g.turn(g.pitch) - 16.0).abs() < f32::EPSILON);
+        assert_eq!(fork.segs.len(), 3, "run, turn, vertical: {fork:?}");
+        assert!(matches!(fork.segs[1], Seg::Cubic(_, _, end) if end == (g.x(1), 24.0)));
+        assert!((g.turn(g.pitch) - 8.0).abs() < f32::EPSILON, "half a pitch");
+        assert_eq!(fork.segs.last(), Some(&Seg::Line((g.x(1), 32.0))), "then a vertical");
 
         let (g, fork) = at(8.0);
-        assert!((g.turn(g.pitch) - 8.0).abs() < f32::EPSILON);
-        assert!(matches!(fork.segs[0], Seg::Cubic(_, _, end) if end == (g.x(1), 24.0)));
+        assert!((g.turn(g.pitch) - 4.0).abs() < f32::EPSILON);
+        assert!(matches!(fork.segs[0], Seg::Cubic(_, _, end) if end == (g.x(1), 20.0)));
         assert_eq!(fork.segs.last(), Some(&Seg::Line((g.x(1), 32.0))), "then a vertical");
     }
 
     #[test]
     fn a_distant_merge_runs_then_turns() {
         // Lane 3 ends at a, three lanes from it: down, a quarter turn of
-        // half the row, then a run along the middle to the node's edge.
+        // half a pitch, then a run along the middle to the node's edge.
         let rows = run(&[("w", &["a"]), ("x", &["p"]), ("y", &["q"]), ("z", &["a"]), ("a", &[])]);
         let a = rows[4];
         assert_eq!(a.merges_in, 0b1000);
         let g = Geometry { pitch: 16.0, row_h: 32.0, inset: 8.0, edge: 5.0 };
         let curve = strokes(&a, g).into_iter().find(|s| s.kind == Kind::Curve).unwrap();
         assert_eq!(curve.start, (g.x(3), 0.0));
-        assert_eq!(curve.segs.len(), 2, "no vertical: the turn takes the whole half row");
-        assert!(matches!(curve.segs[0], Seg::Cubic(_, _, end) if end == (g.x(3) - 16.0, 16.0)));
-        assert_eq!(curve.segs[1], Seg::Line((g.x(0) + 5.0, 16.0)));
+        assert_eq!(curve.segs.len(), 3, "a vertical, the turn, the run");
+        assert_eq!(curve.segs[0], Seg::Line((g.x(3), 8.0)));
+        assert!(matches!(curve.segs[1], Seg::Cubic(_, _, end) if end == (g.x(3) - 8.0, 16.0)));
+        assert_eq!(curve.segs[2], Seg::Line((g.x(0) + 5.0, 16.0)));
     }
 
     #[test]
@@ -616,5 +623,32 @@ mod tests {
         assert_ne!(rows[0].lane, rows[2].lane, "the stash is on its base's lane");
         assert_ne!(rows[2].merges_in & bit(stash), 0, "the stash's connector turns in at its base");
         assert_ne!(rows[2].dashed & bit(stash), 0, "the stash's connector is dashed down to its base");
+    }
+
+    #[test]
+    fn pass_through_lanes_are_stroked_on_a_stash_row_like_on_a_commit_row() {
+        // 20 branch tips open 20 lanes onto one base, then a stash with its
+        // base not loaded (no parents) and one on the base, then the base.
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let mut list: Vec<(String, Vec<String>)> = (0..20).map(|i| own(&format!("t{i}"), &["base"])).collect();
+        list.push(own("alone", &[]));
+        list.push(own("on-base", &["base"]));
+        list.push(own("c", &["base"]));
+        list.push(own("base", &[]));
+        let stash_at = [20, 21];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), stash_at.contains(&i))));
+        let g = Geometry { pitch: 30.0, row_h: 34.0, inset: 12.0, edge: 10.0 };
+        for at in stash_at {
+            let row = rows[at];
+            assert!(row.stash);
+            let drawn: Vec<usize> = strokes(&row, g)
+                .iter()
+                .filter(|s| s.kind == Kind::Line && s.start == (g.x(s.lane), 0.0) && s.segs == [Seg::Line((g.x(s.lane), 34.0))])
+                .map(|s| s.lane)
+                .collect();
+            let want: Vec<usize> = lanes_of(row.top & row.bottom).filter(|&i| i != row.lane as usize && row.merges_in & bit(i) == 0).collect();
+            assert!(want.len() >= 19, "the lanes of the tips run through it: {want:?}");
+            assert_eq!(drawn, want, "row {at}: every lane that runs top to bottom is stroked in full, top to bottom");
+        }
     }
 }
