@@ -24,6 +24,7 @@ use crate::ui::controls::{
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{motion, typography::Type};
+use crate::ui::theme::{size, zpx, zpx_text};
 
 /// A branch name as a button says it: cut to 24 characters with `…`.
 pub fn cut(name: &str) -> String {
@@ -47,7 +48,7 @@ fn set_options(f: impl FnOnce(&mut DiffOptions)) {
 pub fn layout_segments(store: Store) -> impl IntoElement {
     view()
         .flex_row()
-        .gap_1()
+        .gap(zpx(4.0))
         .child(segment(
             Icon::Unified,
             "Unified",
@@ -189,7 +190,7 @@ impl DiffMotion {
                 .play(motion::exit(
                     motion::FAST,
                     Easing::EaseIn,
-                    &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::SLIDE)],
+                    &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::slide())],
                 ))
                 .await;
             if self.closing.with(|c| *c == Some(at)) && store.diff_opens.get_untracked() == at {
@@ -203,7 +204,7 @@ impl DiffMotion {
                 self.history.play(motion::enter(
                     motion::FAST,
                     Easing::EaseOut,
-                    &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, -motion::SLIDE)],
+                    &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, -motion::slide())],
                 ));
             }
         });
@@ -224,11 +225,11 @@ impl DiffMotion {
     fn enter(self) {
         self.closing.replace(None);
         self.pane.value(MotionChannel::Opacity).set(0.0);
-        self.pane.value(MotionChannel::TranslateX).set(motion::TRAVEL);
+        self.pane.value(MotionChannel::TranslateX).set(motion::travel());
         self.pane.play(motion::enter(
             motion::BASE,
             Easing::EaseOut,
-            &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::TRAVEL)],
+            &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::travel())],
         ));
     }
 }
@@ -649,7 +650,7 @@ fn conflict_actions(shown: Shown) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap(zpx(8.0))
         .style_when(move || path().is_none(), Styled::hidden)
         .child(
             icon_button_bound(
@@ -695,7 +696,7 @@ fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
         })
     };
     pane_header(true)
-        .gap_2()
+        .gap(zpx(8.0))
         .child(icon_button(Icon::Back, "Back to history", close).element_ref(&shown.back))
         .child(
             view()
@@ -768,7 +769,7 @@ fn notice(shown: Shown) -> impl IntoElement {
         .right(px(0.0))
         .items_center()
         .justify_center()
-        .gap_3()
+        .gap(zpx(12.0))
         .style_when(move || message().is_none() && !loading(), Styled::hidden)
         .child(
             Type::Body
@@ -908,6 +909,26 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
             api.set_selected_lines(None);
         }
     });
+    // A zoom step changes every line's height: the line at the top stays
+    // at the top (the offset is read at the step, before the layout moves
+    // it, and set on the next frame).
+    let zoomed_from = stored(untracked(crate::ui::theme::z));
+    effect(move || {
+        let zoom = crate::ui::theme::z();
+        let old = zoomed_from.replace(zoom);
+        if (old - zoom).abs() <= f32::EPSILON || old <= 0.0 {
+            return;
+        }
+        let Some(api) = dv.api::<DiffViewApi>() else { return };
+        let y = api.scroll_offset().y.0 * zoom / old;
+        if y > 0.0 {
+            set_timeout(std::time::Duration::ZERO, move || {
+                if let Some(api) = dv.api::<DiffViewApi>() {
+                    api.set_scroll_offset(Point::new(px(0.0), px(y)));
+                }
+            });
+        }
+    });
     keys(shown, dv);
     // Opened by Space in the history: Back takes the keyboard, once the
     // pane is laid out and the diff view has settled (a turn later, the
@@ -953,9 +974,11 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                 .min_h(px(0.0))
                 // The diff ends above the floating dock, so its last
                 // lines can be read.
-                .pb(px(crate::ui::theme::dock::CLEARANCE))
+                .pb(zpx(crate::ui::theme::dock::CLEARANCE))
                 .child(
                     diff_view()
+                        .font_size(zpx_text(13.0))
+                        .line_height(zpx(size::DIFF_LINE))
                         .patch(patch)
                         .layout(move || layout(store))
                         .inline(inline)
@@ -994,5 +1017,5 @@ fn image_versions(store: Store) -> View {
         };
         image_version(name, src, caption, missing)
     };
-    view().flex_row().flex_1().gap_4().p_4().h_full().child(version(true, "Before")).child(version(false, "After"))
+    view().flex_row().flex_1().gap(zpx(16.0)).p(zpx(16.0)).h_full().child(version(true, "Before")).child(version(false, "After"))
 }

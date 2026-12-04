@@ -7,9 +7,9 @@
 # scene: history (default), stash, commit, diff, split, prompt, prompt-error, error, load-error,
 # loading, first-load, history-fanned, wip, changes-tree, empty-window, empty-repo, settings,
 # settings-signed-out, settings-fetch-error, settings-empty, entrance-30, entrance-60,
-# rail-collapsed, open-recents, rail-collapsed-recents, insights, insights-all, insights-loading
+# rail-collapsed, zoom-pill, open-recents, rail-collapsed-recents, insights, insights-all, insights-loading
 # (src/shell/scene.rs). wip wants a repository with changes, empty-repo a
-# fresh `git init`. GITHAGO_SIZE=1100x800 sets the window's size. The
+# fresh `git init`. GITHAGO_SIZE=1100x800 sets the window's size. GITHAGO_ZOOM=1.25 sets the zoom for the run. The
 # image is scaled to 1600 px wide.
 set -eu
 repo=$1 out=$2 scene=${3:-history} appearance=${4:-dark}

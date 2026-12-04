@@ -198,11 +198,7 @@ pub fn clone_repository(url: &str, dest: &Path) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let out = std::process::Command::new("git")
-        .args(["clone", "--", url])
-        .arg(dest)
-        .output()
-        .map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("git").args(["clone", "--", url]).arg(dest).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())
     } else {

@@ -587,9 +587,8 @@ impl Store {
             snapshot.with(|s| git::weave_stashes(&s.commits, &s.stashes, s.more))
         });
         let rows = computed(move || {
-            let layout = |commits: &[Commit]| {
-                graph::layout_kinds(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some())))
-            };
+            let layout =
+                |commits: &[Commit]| graph::layout_kinds(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some())));
             let limited = search.shown.with(|r| r.as_ref().map(|r| r.query.limited()));
             match limited {
                 Some(true) => search.shown.with(|r| {

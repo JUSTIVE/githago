@@ -13,41 +13,62 @@ use crate::ui::controls::{
     IconSize, busy_icon_button, dock_action, dock_bar, dock_group as group, dock_icon_button, hint_bound, tool_button_why, with_hint,
 };
 use crate::ui::icons::Icon;
+use crate::ui::theme::zpx;
 use crate::ui::theme::{dock as d, motion};
 
 /// Where the dock sits along the bottom of the repository's area (the
-/// window less the rail).
+/// window less the rail), whose leading `sidebar` points are the sidebar.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Place {
     /// Centred over the area; `over_pane` when it reaches over the side
-    /// pane's divider (there is no room left of it).
-    Centre { over_pane: bool },
-    /// Its trailing edge `MARGIN` short of the side pane's divider, which
-    /// is `right` from the area's trailing edge less the margin: centred,
-    /// it would cover the divider.
-    BeforeDivider { right: f32 },
+    /// pane's divider, `over_sidebar` when it reaches over the sidebar
+    /// (there is no room between them).
+    Centre { over_pane: bool, over_sidebar: bool },
+    /// Centred between `left` from the area's leading edge and `right`
+    /// from its trailing edge: clear of the side pane's divider, and of the
+    /// sidebar unless `over_sidebar`.
+    Between { left: f32, right: f32, over_sidebar: bool },
 }
 
 impl Place {
     /// Whether the dock covers part of the side pane, whose lists then
     /// leave room under their last rows.
     pub fn over_pane(self) -> bool {
-        matches!(self, Place::Centre { over_pane: true })
+        matches!(self, Place::Centre { over_pane: true, .. })
+    }
+
+    /// Whether the dock covers part of the sidebar, whose lists then leave
+    /// room under their last rows.
+    pub fn over_sidebar(self) -> bool {
+        matches!(self, Place::Centre { over_sidebar: true, .. } | Place::Between { over_sidebar: true, .. })
     }
 }
 
-/// The dock's place in an area `area` wide whose side pane's divider is
-/// `divider` from its leading edge, the dock `dock` wide: centred while it
-/// ends `MARGIN` short of the divider, else moved left to end there while
-/// it starts `MARGIN` in, else centred over it all.
-pub fn place(area: f32, divider: f32, dock: f32) -> Place {
-    let end = f32::midpoint(area, dock);
-    if end <= divider - d::MARGIN {
-        Place::Centre { over_pane: false }
-    } else if dock + 2.0 * d::MARGIN <= divider {
-        Place::BeforeDivider { right: area - divider + d::MARGIN }
+/// The dock's place in an area `area` wide whose sidebar is `sidebar` wide
+/// and whose side pane's divider is `divider` from its leading edge, the
+/// dock `dock` wide: centred while it ends `MARGIN` short of the divider
+/// and starts `MARGIN` past the sidebar; else centred over the history,
+/// between the sidebar and the divider, while it fits there with the
+/// margins; else (clearing the divider only) ending `MARGIN` short of the divider,
+/// over the sidebar; else centred over it all.
+#[cfg(test)]
+pub fn place(area: f32, sidebar: f32, divider: f32, dock: f32) -> Place {
+    place_with(area, sidebar, divider, dock, d::MARGIN)
+}
+
+/// [`place`] with the margin as the window's zoom makes it.
+fn place_with(area: f32, sidebar: f32, divider: f32, dock: f32, margin: f32) -> Place {
+    let start = (area - dock) / 2.0;
+    let end = start + dock;
+    if end <= divider - margin && start >= sidebar + margin {
+        Place::Centre { over_pane: false, over_sidebar: false }
+    } else if dock + 2.0 * margin <= divider - sidebar {
+        Place::Between { left: sidebar + margin, right: area - divider + margin, over_sidebar: false }
+    } else if dock + 2.0 * margin <= divider {
+        let start = divider - margin - dock;
+        Place::Between { left: 0.0, right: area - divider + margin, over_sidebar: start < sidebar }
     } else {
-        Place::Centre { over_pane: end > divider }
+        Place::Centre { over_pane: end > divider, over_sidebar: start < sidebar }
     }
 }
 
@@ -63,18 +84,29 @@ impl Placement {
     pub fn new(area: impl Fn() -> Option<f32> + 'static, pane: impl Fn() -> f32 + 'static) -> Self {
         let width = signal(None::<f32>);
         let place = computed(move || match (area(), width.get()) {
-            (Some(a), Some(w)) => place(a, a - pane(), w),
-            _ => Place::Centre { over_pane: false },
+            (Some(a), Some(w)) => {
+                let sidebar = crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W);
+                place_with(a, sidebar, a - pane(), w, crate::ui::theme::zf(d::MARGIN))
+            }
+            _ => Place::Centre { over_pane: false, over_sidebar: false },
         });
         Self { width, place }
     }
 }
 
 /// The room a side pane's list leaves under its last row: the dock's
-/// clearance while the dock covers the pane, else `rest`.
+/// clearance plus `rest` while the dock covers the pane, so the last row
+/// keeps its air above the dock, else `rest`.
 pub fn pane_clearance(rest: f32) -> impl Fn() -> Points + Copy + 'static {
     let place = use_context::<Placement>().map(|p| p.place);
-    move || px(if place.is_some_and(|p| p.get().over_pane()) { d::CLEARANCE } else { rest })
+    move || px(crate::ui::theme::zf(if place.is_some_and(|p| p.get().over_pane()) { d::CLEARANCE + rest } else { rest }))
+}
+
+/// The room the sidebar's lists leave under their last rows: the dock's
+/// clearance while the dock covers the sidebar, else none.
+pub fn sidebar_clearance() -> impl Fn() -> Points + Copy + 'static {
+    let place = use_context::<Placement>().map(|p| p.place);
+    move || px(crate::ui::theme::zf(if place.is_some_and(|p| p.get().over_sidebar()) { d::CLEARANCE } else { 0.0 }))
 }
 
 /// Whether HEAD's branch has an upstream (a force push needs one).
@@ -197,18 +229,22 @@ pub fn dock(refresh: ElementRef, placement: Placement) -> impl IntoElement {
     let place = placement.place;
     let width = placement.width;
     let right = move || match place.get() {
-        Place::BeforeDivider { right } => right,
+        Place::Between { right, .. } => right,
+        Place::Centre { .. } => 0.0,
+    };
+    let left = move || match place.get() {
+        Place::Between { left, .. } => left,
         Place::Centre { .. } => 0.0,
     };
     let arrive = motion().entering(motion::rise());
     view()
         .absolute()
-        .left(px(0.0))
+        .left(move || px(left()))
         .right(move || px(right()))
-        .bottom(px(d::MARGIN))
+        .bottom(zpx(d::MARGIN))
         .flex_row()
         .justify_center()
-        .style_when(move || matches!(place.get(), Place::BeforeDivider { .. }), Styled::justify_end)
+        .style_when(move || matches!(place.get(), Place::Between { left, .. } if left == 0.0), Styled::justify_end)
         .pointer_events(nsh_core::PointerEvents::BoxNone)
         .child(actions(refresh).test_id("dock").bind_motion(&arrive).on_layout(move |b: &Bounds<Points>| {
             let w = Some(b.size.width.0);
@@ -426,24 +462,38 @@ mod tests {
     use super::{Place, place};
     use crate::ui::theme::dock::MARGIN;
 
+    const SIDEBAR: f32 = 236.0;
+
     #[test]
-    fn the_dock_is_centred_while_it_clears_the_divider() {
+    fn the_dock_is_centred_while_it_clears_the_divider_and_the_sidebar() {
         // 1440 less the rail: 1256 wide, the side pane 360 (divider at 896).
-        assert_eq!(place(1256.0, 896.0, 430.0), Place::Centre { over_pane: false });
+        assert_eq!(place(1256.0, SIDEBAR, 896.0, 430.0), Place::Centre { over_pane: false, over_sidebar: false });
     }
 
     #[test]
-    fn the_dock_moves_left_of_the_divider_rather_than_cover_it() {
+    fn the_dock_moves_off_the_divider_and_the_sidebar_over_the_history() {
         // 900 wide, the divider at 540: centred it would end at 665.
-        let at = place(900.0, 540.0, 430.0);
-        assert_eq!(at, Place::BeforeDivider { right: 900.0 - 540.0 + MARGIN });
+        let at = place(900.0, SIDEBAR, 540.0, 250.0);
+        assert_eq!(at, Place::Between { left: SIDEBAR + MARGIN, right: 900.0 - 540.0 + MARGIN, over_sidebar: false });
+        assert!(!at.over_pane() && !at.over_sidebar());
+        // At 150 % the sidebar is 354 and the margin 24, the dock 645 wide in
+        // a 1440 window: it would start over the sidebar's last rows.
+        let at = place(1440.0, 354.0, 1440.0 - 540.0, 400.0);
+        assert!(!at.over_sidebar(), "{at:?}");
+    }
+
+    #[test]
+    fn the_dock_that_cannot_clear_the_sidebar_says_so_for_the_sidebar_to_leave_room() {
+        // Clear of the divider (it ends at 590), not of the sidebar.
+        let at = place(900.0, SIDEBAR, 640.0, 430.0);
+        assert!(at.over_sidebar());
         assert!(!at.over_pane());
     }
 
     #[test]
     fn without_room_left_of_the_divider_it_is_centred_over_everything() {
-        let at = place(700.0, 400.0, 430.0);
-        assert_eq!(at, Place::Centre { over_pane: true });
+        let at = place(700.0, SIDEBAR, 400.0, 430.0);
+        assert_eq!(at, Place::Centre { over_pane: true, over_sidebar: true });
         assert!(at.over_pane());
     }
 }

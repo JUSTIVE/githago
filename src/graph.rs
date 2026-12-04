@@ -297,13 +297,8 @@ pub fn strokes(row: &Row, g: Geometry) -> Vec<Stroke> {
     let (h, m, xl) = (g.row_h, g.mid(), g.x(lane));
     let mut out = Vec::new();
     let dashed = |i: usize| row.dashed & bit(i) != 0;
-    let line = |at: usize, from: P, to: P, dashed: bool| Stroke {
-        lane: at,
-        dashed,
-        kind: Kind::Line,
-        start: from,
-        segs: vec![Seg::Line(to)],
-    };
+    let line =
+        |at: usize, from: P, to: P, dashed: bool| Stroke { lane: at, dashed, kind: Kind::Line, start: from, segs: vec![Seg::Line(to)] };
     for i in lanes_of(row.top | row.bottom).filter(|&i| row.passes(i)) {
         out.push(line(i, (g.x(i), 0.0), (g.x(i), h), dashed(i)));
     }
@@ -646,7 +641,8 @@ mod tests {
                 .filter(|s| s.kind == Kind::Line && s.start == (g.x(s.lane), 0.0) && s.segs == [Seg::Line((g.x(s.lane), 34.0))])
                 .map(|s| s.lane)
                 .collect();
-            let want: Vec<usize> = lanes_of(row.top & row.bottom).filter(|&i| i != row.lane as usize && row.merges_in & bit(i) == 0).collect();
+            let want: Vec<usize> =
+                lanes_of(row.top & row.bottom).filter(|&i| i != row.lane as usize && row.merges_in & bit(i) == 0).collect();
             assert!(want.len() >= 19, "the lanes of the tips run through it: {want:?}");
             assert_eq!(drawn, want, "row {at}: every lane that runs top to bottom is stroked in full, top to bottom");
         }

@@ -14,6 +14,7 @@ use crate::palette::{self, Entry, Heading, Kind};
 use crate::prefs::{Prefs, prefs};
 use crate::ui::controls::{PaletteGlyph, PaletteRow, PaletteRows, palette as palette_card};
 use crate::ui::icons::Icon;
+use crate::ui::theme::zpx;
 use crate::ui::theme::{self as t, motion};
 use crate::workspace::{Workspace, workspace};
 
@@ -338,7 +339,7 @@ pub fn palette_layer() -> impl IntoElement {
             card.play(motion::enter(
                 motion::BASE,
                 Easing::EaseOut,
-                &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER), (MotionChannel::TranslateY, -motion::SLIDE)],
+                &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER), (MotionChannel::TranslateY, -motion::slide())],
             ));
         } else if untracked(|| showing.get()) {
             // The keyboard goes back where it was.
@@ -398,8 +399,9 @@ pub fn palette_layer() -> impl IntoElement {
             };
             let none = computed(move || answer.with(|a| a.0.3));
             let empty = move || none.get().then(|| SharedString::from(format!("No matches for “{}”", query.get().trim())));
-            let width = move || (window().width.0 - 48.0).clamp(0.0, t::PALETTE_W);
-            let max_h = move || (window().height.0 - t::PALETTE_TOP - 48.0).clamp(t::PALETTE_FIELD_H, t::PALETTE_MAX_H);
+            let width = move || (window().width.0 - t::zf(48.0)).clamp(0.0, t::zf(t::PALETTE_W));
+            let max_h =
+                move || (window().height.0 - t::zf(t::PALETTE_TOP) - t::zf(48.0)).clamp(t::zf(t::PALETTE_FIELD_H), t::zf(t::PALETTE_MAX_H));
             view()
                 .absolute()
                 .top(px(0.0))
@@ -420,7 +422,7 @@ pub fn palette_layer() -> impl IntoElement {
                         .accessibility_elements_hidden(true)
                         .on_press(close),
                 )
-                .child(view().h(px(t::PALETTE_TOP)).flex_shrink_0())
+                .child(view().h(zpx(t::PALETTE_TOP)).flex_shrink_0())
                 .child(
                     view()
                         .bind_motion(&card)

@@ -220,9 +220,15 @@ pub fn App() -> impl IntoElement {
     // Read before the app by `main.rs`; a run without it (headless
     // tests) reads here.
     let prepared = PREPARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-    let Launch { values, note, settings_file, tabs, tabs_file } = prepared.unwrap_or_else(Launch::read);
+    let Launch { mut values, note, settings_file, tabs, tabs_file } = prepared.unwrap_or_else(Launch::read);
+    // `GITHAGO_ZOOM` (screenshots) is this run's zoom, until the user steps it.
+    if let Some(zoom) = std::env::var("GITHAGO_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {
+        values.zoom = ui::theme::zoom::snap(zoom);
+    }
     ui::theme::install_accent(values.accent);
-    provide_context(prefs::Prefs::new(values, note, settings_file));
+    let prefs = prefs::Prefs::new(values, note, settings_file);
+    provide_context(prefs);
+    ui::theme::install_zoom(computed(move || ui::theme::zoom::snap(prefs.get(|s| s.zoom))));
     ui::controls::provide_editing();
     provide_context(workspace::Workspace::new(tabs, tabs_file));
     shell::follow_settings();

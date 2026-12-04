@@ -258,13 +258,13 @@ pub mod radius {
     use nsh_core::prelude::*;
 
     pub fn sm() -> Points {
-        px(theme().number("radius-sm").unwrap_or(4.0))
+        px(theme().number("radius-sm").unwrap_or(4.0) * super::z())
     }
     pub fn md() -> Points {
-        theme().radius
+        px(theme().radius.0 * super::z())
     }
     pub fn lg() -> Points {
-        px(theme().number("radius-lg").unwrap_or(10.0))
+        px(theme().number("radius-lg").unwrap_or(10.0) * super::z())
     }
 }
 
@@ -523,20 +523,27 @@ pub mod typography {
         Mono,
     }
 
+    /// `s` with a font size and line height of `size` / `line` points at
+    /// 100 %, following the window's zoom (the type is set again at its
+    /// real size, never stretched).
+    pub fn sized<S: Styled>(s: S, size: f32, line: f32) -> S {
+        s.text_size(move || px(size * super::z())).line_height(move || px(line * super::z()))
+    }
+
     impl Type {
         /// `s` set in this role.
         pub fn apply<S: Styled>(self, s: S) -> S {
             match self {
-                Type::Hero => s.text_2xl().font_weight(FontWeight::LIGHT),
-                Type::Title => s.text_lg().font_weight(FontWeight::LIGHT),
-                Type::Heading => s.text_sm().font_weight(FontWeight::MEDIUM),
-                Type::Body => s.text_sm().font_weight(FontWeight::NORMAL),
-                Type::Meta => s.text_xs().text_color(move || theme().muted_foreground),
-                Type::Eyebrow => {
-                    s.text_xs().font_weight(FontWeight::MEDIUM).letter_spacing(px(0.6)).text_color(move || theme().muted_foreground)
-                }
-                Type::Mono => s
-                    .text_xs()
+                Type::Hero => sized(s, 24.0, 32.0).font_weight(FontWeight::LIGHT),
+                Type::Title => sized(s, 18.0, 28.0).font_weight(FontWeight::LIGHT),
+                Type::Heading => sized(s, 14.0, 20.0).font_weight(FontWeight::MEDIUM),
+                Type::Body => sized(s, 14.0, 20.0).font_weight(FontWeight::NORMAL),
+                Type::Meta => sized(s, 12.0, 16.0).text_color(move || theme().muted_foreground),
+                Type::Eyebrow => sized(s, 12.0, 16.0)
+                    .font_weight(FontWeight::MEDIUM)
+                    .letter_spacing(move || px(0.6 * super::z()))
+                    .text_color(move || theme().muted_foreground),
+                Type::Mono => sized(s, 12.0, 16.0)
                     .tabular_nums()
                     .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
                     .text_color(move || theme().muted_foreground),
@@ -587,6 +594,111 @@ pub mod size {
     pub const DIFF_LINE: f32 = 20.0;
 }
 
+/// The window's zoom (docs/design/ui-zoom.md): the steps ⌘- and ⌘= move
+/// between, ⌘0's 100 %, and how long the percentage shows after a step.
+/// Every size in this file is at 100 %; the window multiplies it by the
+/// zoom where it is used.
+pub mod zoom {
+    /// The steps, smallest first: Settings ▸ Appearance ▸ Zoom shows each.
+    pub const STEPS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
+    /// What each step reads as ([`label`]), as Settings' segments are named.
+    pub const LABELS: [&str; 6] = ["80%", "90%", "100%", "110%", "125%", "150%"];
+    /// ⌘0, and a settings file without a zoom or with one off the steps
+    /// that is not finite.
+    pub const DEFAULT: f32 = 1.0;
+    /// How long the percentage stays after the last step, in ms, before it
+    /// fades (`motion::FAST`).
+    pub const INDICATOR_HOLD: f32 = 1200.0;
+    /// The percentage's pill: its height and side padding, at 100 % (it
+    /// grows with the zoom like everything else).
+    pub const INDICATOR_H: f32 = 32.0;
+    pub const INDICATOR_PX: f32 = 14.0;
+    /// The pill's distance below the toolbar.
+    pub const INDICATOR_TOP: f32 = 16.0;
+
+    /// `zoom` on a step: the nearest one (a hand-edited settings file).
+    pub fn snap(zoom: f32) -> f32 {
+        if !zoom.is_finite() {
+            return DEFAULT;
+        }
+        STEPS.into_iter().min_by(|a, b| (a - zoom).abs().total_cmp(&(b - zoom).abs())).unwrap_or(DEFAULT)
+    }
+
+    /// The step after `zoom` (⌘=), or `None` at the largest.
+    pub fn bigger(zoom: f32) -> Option<f32> {
+        let at = snap(zoom);
+        STEPS.into_iter().find(|s| *s > at)
+    }
+
+    /// The step before `zoom` (⌘-), or `None` at the smallest.
+    pub fn smaller(zoom: f32) -> Option<f32> {
+        let at = snap(zoom);
+        STEPS.into_iter().rev().find(|s| *s < at)
+    }
+
+    /// Where `zoom` is among [`STEPS`] (Settings' segment).
+    pub fn index(zoom: f32) -> usize {
+        let at = snap(zoom);
+        STEPS.iter().position(|s| (s - at).abs() < f32::EPSILON).unwrap_or(2)
+    }
+
+    /// What it reads as: "110%".
+    pub fn label(zoom: f32) -> String {
+        format!("{}%", (snap(zoom) * 100.0).round() as i32)
+    }
+
+    /// `points` at `zoom`, on the half point so hairlines and 1 pt strokes
+    /// stay on the pixel grid of a 2× display.
+    pub fn scaled(points: f32, zoom: f32) -> f32 {
+        (points * zoom * 2.0).round() / 2.0
+    }
+}
+
+thread_local! {
+    /// The window's zoom, made once by the root ([`install_zoom`]).
+    static ZOOM: std::cell::Cell<Option<Memo<f32>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes `zoom` (a memo of the settings' zoom) the window's: [`z`] and
+/// every scaled size read it. Call once in the root, before building.
+pub fn install_zoom(zoom: Memo<f32>) {
+    ZOOM.with(|z| z.set(Some(zoom)));
+}
+
+/// The window's zoom now (1.0 for 100 %), tracked: a closure that reads it
+/// runs again when the zoom steps. 1.0 before the root installs it.
+pub fn z() -> f32 {
+    ZOOM.with(std::cell::Cell::get).map_or(1.0, |m| m.get())
+}
+
+/// `points` at the window's zoom, on the half point (tracked).
+pub fn zf(points: f32) -> f32 {
+    zoom::scaled(points, z())
+}
+
+/// A length of `points` at 100 %, as a binding for a style method
+/// (`.w(zpx(24.0))`): it follows the zoom without remaking the view.
+pub fn zpx(points: f32) -> impl Fn() -> Points + Copy + 'static {
+    move || px(zf(points))
+}
+
+/// Text of `points` at 100 % (a font size or a line height), as a binding:
+/// not on the half point, since type is set at its real size.
+pub fn zpx_text(points: f32) -> impl Fn() -> Points + Copy + 'static {
+    move || px(points * z())
+}
+
+/// How much the graph's drawing (in points at 100 %) is scaled: the row
+/// height's, so a lane runs unbroken from one row to the next (tracked).
+pub fn graph_scale() -> f32 {
+    row_h() / ROW_H
+}
+
+/// A history row's height at the window's zoom (tracked).
+pub fn row_h() -> f32 {
+    zf(ROW_H)
+}
+
 /// Motion tokens, in milliseconds (the design guides' "Define motion
 /// tokens once"). Under reduced motion nothing uses them: changes jump.
 /// The whole scale is kept, some steps not used yet.
@@ -620,6 +732,22 @@ pub mod motion {
     pub const SLIDE: f32 = 8.0;
     pub const TRAVEL: f32 = 16.0;
 
+    /// [`RISE`], [`SLIDE`] and [`TRAVEL`] at the window's zoom now, for a
+    /// motion made as a view is (not a binding): a 4 pt rise at 150 % is
+    /// 6 pt, in proportion.
+    pub fn rise_dist() -> f32 {
+        RISE * zoom_now()
+    }
+    pub fn slide() -> f32 {
+        SLIDE * zoom_now()
+    }
+    pub fn travel() -> f32 {
+        TRAVEL * zoom_now()
+    }
+    fn zoom_now() -> f32 {
+        nsh_core::prelude::untracked(super::z)
+    }
+
     /// Scales: a button pressed, an icon button pressed, a dialog entering.
     pub const PRESS: f32 = 0.97;
     pub const PRESS_ICON: f32 = 0.95;
@@ -647,7 +775,7 @@ pub mod motion {
 
     /// A fade in, rising `RISE`: content that arrives in place.
     pub fn rise() -> MotionSpec {
-        enter(FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, RISE)])
+        enter(FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, rise_dist())])
     }
 
     /// [`rise`] that waits `delay` ms first: one step of a wave
@@ -655,7 +783,7 @@ pub mod motion {
     pub fn rise_after(delay: f32) -> MotionSpec {
         MotionSpec::new(KeyframeTiming::new(FAST).easing(Easing::EaseOut).delay(delay))
             .values(MotionChannel::Opacity, [0.0, 1.0])
-            .values(MotionChannel::TranslateY, [RISE, 0.0])
+            .values(MotionChannel::TranslateY, [rise_dist(), 0.0])
     }
 
     /// A plain fade in: a sibling cross-fading in.
@@ -693,6 +821,31 @@ mod tests {
             }
         }
         assert!(nsh_base::tokens_of(Some(&themed(Accent::Teal).unwrap())).is_ok());
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // steps are exact constants
+    fn zoom_steps_between_80_and_150_and_snaps_strays() {
+        use super::zoom::{STEPS, bigger, index, label, scaled, smaller, snap};
+        assert_eq!(bigger(1.0), Some(1.1));
+        assert_eq!(bigger(1.5), None);
+        assert_eq!(smaller(1.0), Some(0.9));
+        assert_eq!(smaller(0.8), None);
+        assert_eq!(snap(1.17), 1.1);
+        assert_eq!(snap(9.0), 1.5);
+        assert_eq!(snap(f32::NAN), 1.0);
+        assert_eq!(index(1.25), 4);
+        assert_eq!(label(1.25), "125%");
+        assert_eq!(label(0.9), "90%");
+        assert_eq!(scaled(1.0, 1.25), 1.5);
+        assert_eq!(scaled(34.0, 1.1), 37.5);
+        for (step, name) in STEPS.into_iter().zip(super::zoom::LABELS) {
+            assert_eq!(label(step), name);
+        }
+        for pair in STEPS.windows(2) {
+            assert_eq!(bigger(pair[0]), Some(pair[1]));
+            assert_eq!(smaller(pair[1]), Some(pair[0]));
+        }
     }
 
     #[test]

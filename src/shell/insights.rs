@@ -17,6 +17,7 @@ use crate::ui::controls::{
     Size, Variant, button, empty_state, figure, icon_button, person_row, segments, skeleton, skeleton_bar, skeleton_block, word_segment,
 };
 use crate::ui::icons::Icon;
+use crate::ui::theme::zpx;
 use crate::ui::theme::{dock, motion, typography::Type};
 
 /// The chart's height.
@@ -48,11 +49,11 @@ pub(super) fn insights_pane() -> impl IntoElement {
     view().flex_1().min_w(px(0.0)).bind_motion(&arrive).test_id("insights").child(header(store, close)).child(
         scroll().flex_1().child(
             view()
-                .px_3()
-                .pt_5()
+                .px(zpx(12.0))
+                .pt(zpx(20.0))
                 // The end rises above the floating dock.
-                .pb(px(dock::CLEARANCE + 16.0))
-                .max_w(px(MAX_W))
+                .pb(zpx(dock::CLEARANCE + 16.0))
+                .max_w(zpx(MAX_W))
                 .opacity(move || if insights.reading.get() && insights.stats.with(|s| matches!(s, Load::Ready(_))) { 0.6_f32 } else { 1.0 })
                 .transition_opacity()
                 .duration(motion::FAST)
@@ -84,12 +85,12 @@ fn header(store: Store, close: ElementRef) -> impl IntoElement {
         .border_color(move || theme().border)
         .child(
             pane_header(false)
-                .gap_3()
+                .gap(zpx(12.0))
                 .child(
                     view()
                         .flex_row()
                         .items_baseline()
-                        .gap_2()
+                        .gap(zpx(8.0))
                         .min_w(px(0.0))
                         .flex_shrink(1.0)
                         .child(Type::Title.apply(text(name)).truncate().min_w(px(0.0)).flex_shrink(1.0).role(AccessibilityRole::Header))
@@ -98,7 +99,18 @@ fn header(store: Store, close: ElementRef) -> impl IntoElement {
                 .child(view().flex_1())
                 .child(icon_button(Icon::Close, "Close insights", move || store.close_insights()).element_ref(&close)),
         )
-        .child(view().flex_row().flex_wrap().items_center().gap_x(px(16.0)).gap_y(px(4.0)).px_3().pb_2().child(range).child(reach))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_x(zpx(16.0))
+                .gap_y(zpx(4.0))
+                .px(zpx(12.0))
+                .pb(zpx(8.0))
+                .child(range)
+                .child(reach),
+        )
 }
 
 fn body(store: Store, load: Load<Rc<Stats>>, grow: AnimatedValue) -> AnyElement {
@@ -110,7 +122,7 @@ fn body(store: Store, load: Load<Rc<Stats>>, grow: AnimatedValue) -> AnyElement 
             e,
             Some(button("Try again", Variant::Default, Size::Md, move || store.retry_insights()).into_element()),
         )
-        .min_h(px(320.0))
+        .min_h(zpx(320.0))
         .into_element(),
         Load::Ready(s) if s.commits == 0 => {
             let none = store.snapshot.with_untracked(|s| s.commits.is_empty());
@@ -120,7 +132,7 @@ fn body(store: Store, load: Load<Rc<Stats>>, grow: AnimatedValue) -> AnyElement 
             } else {
                 (format!("No commits {}", range.phrase()), "Choose a longer range to see more.".to_owned())
             };
-            empty_state(title, Type::Title, hint, None).min_h(px(320.0)).into_element()
+            empty_state(title, Type::Title, hint, None).min_h(zpx(320.0)).into_element()
         }
         Load::Ready(s) => content(store, s, grow).into_element(),
     }
@@ -132,23 +144,30 @@ fn loading() -> impl IntoElement {
     let heights = [0.3, 0.55, 0.4, 0.8, 0.6, 0.35, 0.7, 0.5, 0.9, 0.45, 0.65, 0.3, 0.55, 0.75, 0.4, 0.6];
     skeleton(
         view()
-            .gap_8()
+            .gap(zpx(32.0))
             .child(
                 view()
                     .flex_row()
-                    .gap_8()
-                    .children((0..6).map(|_| view().gap_2().child(skeleton_block(px(64.0), 24.0)).child(skeleton_bar(px(56.0))))),
+                    .gap(zpx(32.0))
+                    .children((0..6).map(|_| view().gap(zpx(8.0)).child(skeleton_block(zpx(64.0), 24.0)).child(skeleton_bar(zpx(56.0))))),
             )
-            .child(view().gap_3().child(skeleton_bar(px(120.0))).child(
-                view().h(px(CHART_H)).flex_row().items_end().gap_1().children(heights.map(|h| skeleton_block(px(18.0), CHART_H * h))),
-            )),
+            .child(
+                view().gap(zpx(12.0)).child(skeleton_bar(zpx(120.0))).child(
+                    view()
+                        .h(zpx(CHART_H))
+                        .flex_row()
+                        .items_end()
+                        .gap(zpx(4.0))
+                        .children(heights.map(|h| skeleton_block(zpx(18.0), CHART_H * h))),
+                ),
+            ),
     )
 }
 
 /// A section: its eyebrow, a line under it (Meta), then its body.
 fn section(title: &'static str, line: impl IntoReactive<SharedString>, body: impl IntoElement) -> View {
     view()
-        .gap_3()
+        .gap(zpx(12.0))
         .child(Type::Eyebrow.apply(text(title)).role(AccessibilityRole::Header))
         .child(Type::Meta.apply(text(line)).number_of_lines(1))
         .child(body)
@@ -158,11 +177,11 @@ fn content(store: Store, s: Rc<Stats>, grow: AnimatedValue) -> View {
     let day = |d: Option<i32>| SharedString::from(d.map(stats::format_day).unwrap_or_default());
     let (commits, people, first, latest) = (stats::grouped(s.commits), stats::grouped(s.authors.len()), day(s.first), day(s.latest));
     // Three columns of figures: the counts over the dates and tags.
-    let cell = |f: View| view().w(percentage(1.0 / 3.0)).pr_4().child(f);
+    let cell = |f: View| view().w(percentage(1.0 / 3.0)).pr(zpx(16.0)).child(f);
     let totals = view()
         .flex_row()
         .flex_wrap()
-        .gap_y(px(20.0))
+        .gap_y(zpx(20.0))
         .child(cell(figure(move || commits.clone().into(), "Commits")))
         .child(cell(figure(move || people.clone().into(), "Contributors")))
         .child(cell(figure(move || stats::grouped(store.snapshot.with(|s| s.local.len())).into(), "Branches")))
@@ -221,7 +240,7 @@ fn content(store: Store, s: Rc<Stats>, grow: AnimatedValue) -> View {
         heatmap(&s.heat, days, rows, SharedString::from(format!("Activity by weekday and hour. {}", s.heat_summary()))),
     );
 
-    view().gap(px(36.0)).child(totals).child(chart).child(contributors).child(activity.mb_2()).child(
+    view().gap(zpx(36.0)).child(totals).child(chart).child(contributors).child(activity.mb(zpx(8.0))).child(
         Type::Meta
             .apply(text("Authors are merged by e-mail, after the repository's .mailmap."))
             .text_color(move || theme().muted_foreground),

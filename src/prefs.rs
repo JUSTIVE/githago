@@ -11,6 +11,7 @@ use crate::git::GitInstall;
 use crate::github::SignIn;
 use crate::settings::{Note, Page, Settings};
 use crate::store::Load;
+use crate::ui::theme::zoom;
 
 #[derive(Clone, Copy)]
 pub struct Prefs {
@@ -38,6 +39,9 @@ pub struct Prefs {
     /// `commit:<id>`): its RECENT group. Kept for the session; ids that no
     /// longer name anything are dropped as the palette lists them.
     pub palette_recent: Signal<Vec<String>>,
+    /// How many times the zoom was stepped or reset (⌘=, ⌘-, ⌘0, the menu,
+    /// Settings): the pill that says the new percentage shows on each.
+    pub zoomed: Signal<u64>,
     /// Where the values are saved; `None` keeps them in memory.
     file: Stored<Option<PathBuf>>,
     /// A save is running: one at a time, since every save writes the same
@@ -60,6 +64,7 @@ impl Prefs {
             checking: signal(false),
             opens: signal(0),
             closes: signal(0),
+            zoomed: signal(0),
             palette_recent: signal(Vec::new()),
             file: stored(file),
             saving: stored(false),
@@ -111,6 +116,26 @@ impl Prefs {
                 }
             })
         });
+    }
+
+    /// Zooms to `to`, one of the steps: saved, announced to `VoiceOver` and
+    /// shown in the pill, even when it is the zoom already (a press at a
+    /// limit says why nothing grew). Nothing else changes: no view is
+    /// remade and no repository read again.
+    pub fn zoom_to(&self, to: f32) {
+        let to = zoom::snap(to);
+        batch(|| {
+            self.update(|s| s.zoom = to);
+            self.zoomed.update(|n| *n += 1);
+        });
+        announce_for_accessibility(format!("Zoom {}", zoom::label(to)));
+    }
+
+    /// Zooms to the step `next` finds from the zoom (`zoom::bigger`,
+    /// `zoom::smaller`); at the limit it stays.
+    pub fn zoom_by(&self, next: impl Fn(f32) -> Option<f32>) {
+        let now = self.values.with_untracked(|s| s.zoom);
+        self.zoom_to(next(now).unwrap_or(now));
     }
 
     /// Shows Settings (⌘,, the menu, the rail): it takes the keyboard, and

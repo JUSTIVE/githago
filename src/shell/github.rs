@@ -9,6 +9,7 @@ use crate::store::{Load, Store};
 use crate::ui::controls::{Size, Status, Variant, empty_row, glyph_button, icon_button, item_row, sticky_section};
 use crate::ui::icons::Icon;
 use crate::ui::theme::size;
+use crate::ui::theme::zpx;
 
 /// A check state as the `ui` layer marks it, and what a screen reader
 /// hears for a commit's mark ("Checks passed").
@@ -61,9 +62,9 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
                 view()
                     .flex_row()
                     .items_center()
-                    .gap_1()
-                    .px(px(6.0))
-                    .h(px(size::LIST_ROW))
+                    .gap(zpx(4.0))
+                    .px(zpx(6.0))
+                    .h(zpx(size::LIST_ROW))
                     .style_when(move || unavailable().is_some(), Styled::hidden)
                     .child(glyph_button(Some(Icon::Plus), "Create pull request", Variant::Ghost, Size::Sm, move || {
                         store.create_pull_request();

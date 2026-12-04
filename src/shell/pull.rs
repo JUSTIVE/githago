@@ -10,6 +10,7 @@ use crate::github::{CommitChecks, PullDetail};
 use crate::store::{Load, Store, store};
 use crate::ui::controls::{self, Size, Status, Variant, button, commit_line, fact_line, icon_button, status_glyph, status_tone};
 use crate::ui::icons::Icon;
+use crate::ui::theme::zpx;
 use crate::ui::theme::{self as t, motion, typography::Type};
 
 use super::details::{checks_list, loading, pane_header};
@@ -40,7 +41,7 @@ fn facts(pr: &PullDetail) -> View {
         let (status, _) = status_of(state);
         lines.push(fact_line(status_glyph(status), status_tone(status), words));
     }
-    view().mt_3().gap_1().children(lines)
+    view().mt(zpx(12.0)).gap(zpx(4.0)).children(lines)
 }
 
 fn section_header(title: &'static str, count: Option<usize>) -> View {
@@ -50,7 +51,7 @@ fn section_header(title: &'static str, count: Option<usize>) -> View {
     };
     pane_header(false)
         .label(label)
-        .gap(px(6.0))
+        .gap(zpx(6.0))
         .child(Type::Eyebrow.apply(text(title)))
         .child(Type::Meta.apply(text(count.map(|n| n.to_string()).unwrap_or_default())).tabular_nums())
 }
@@ -66,16 +67,16 @@ fn body(store: Store, pr: PullDetail) -> impl IntoElement {
         view()
             .child(
                 view()
-                    .p_4()
+                    .p(zpx(16.0))
                     .child(Type::Title.apply(text(pr.title.clone())).selectable(true))
-                    .child(Type::Meta.apply(text(format!("#{number} · {} · {}", pr.state_word(), pr.author))).mt_1())
+                    .child(Type::Meta.apply(text(format!("#{number} · {} · {}", pr.state_word(), pr.author))).mt(zpx(4.0)))
                     .child(facts(&pr))
                     .child(
                         view()
-                            .mt_4()
+                            .mt(zpx(16.0))
                             .flex_row()
                             .items_center()
-                            .gap_2()
+                            .gap(zpx(8.0))
                             .child(
                                 button("Check out", Variant::Primary, Size::Sm, move || store.checkout_pull_request(number))
                                     .accessibility_label(format!("Check out pull request #{number}"))
@@ -87,10 +88,12 @@ fn body(store: Store, pr: PullDetail) -> impl IntoElement {
                     ),
             )
             .child(section_header("DESCRIPTION", None))
-            .child(Type::Body.apply(text(description)).px_4().pb_4().selectable(true).when(empty_body, |t| t.text_color(muted)))
+            .child(
+                Type::Body.apply(text(description)).px(zpx(16.0)).pb(zpx(16.0)).selectable(true).when(empty_body, |t| t.text_color(muted)),
+            )
             .children(checks.map(|c| checks_list(&c)))
             .child(section_header("COMMITS", Some(pr.commits.len())))
-            .child(view().pb_2().children(pr.commits.into_iter().map({
+            .child(view().pb(zpx(8.0)).children(pr.commits.into_iter().map({
                 let pr_url = pr.url.clone();
                 move |c| {
                     let author = c.author();
@@ -157,7 +160,7 @@ pub fn pull_pane() -> impl IntoElement {
         .child(
             pane_header(false)
                 .child(icon_button(Icon::Close, "Close pull request", move || store.select_pull(None)))
-                .child(Type::Heading.apply(text("Pull request")).ml_1())
+                .child(Type::Heading.apply(text("Pull request")).ml(zpx(4.0)))
                 .child(view().flex_1())
                 .child(Type::Mono.apply(text(move || SharedString::from(format!("#{}", number())))).selectable(true)),
         )
@@ -166,8 +169,8 @@ pub fn pull_pane() -> impl IntoElement {
             move || failed().is_some(),
             move || {
                 view()
-                    .p_4()
-                    .gap_2()
+                    .p(zpx(16.0))
+                    .gap(zpx(8.0))
                     .items_start()
                     .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
                     .child(button("Try again", Variant::Ghost, Size::Sm, move || store.load_pull(number())))

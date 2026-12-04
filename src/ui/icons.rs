@@ -3,6 +3,8 @@
 
 use nsh_core::{element::ImageSrc, prelude::*};
 
+use super::theme::zpx;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // the glyph set: not every glyph has a place yet
 pub enum Icon {
@@ -150,11 +152,11 @@ impl Icon {
 
 /// `icon` at `size` points, tinted by the surrounding text color.
 pub fn icon(icon: Icon, size: f32) -> Svg {
-    svg(ImageSrc::svg_markup(&icon.markup())).size(px(size)).flex_shrink_0()
+    svg(ImageSrc::svg_markup(&icon.markup())).size(zpx(size)).flex_shrink_0()
 }
 
 /// [`icon`] whose glyph follows `glyph` (a reused list cell's).
 pub fn icon_bound(glyph: impl Fn() -> Icon + 'static, size: f32) -> Svg {
     let glyph = computed(glyph);
-    svg(move || ImageSrc::svg_markup(&glyph.get().markup())).size(px(size)).flex_shrink_0()
+    svg(move || ImageSrc::svg_markup(&glyph.get().markup())).size(zpx(size)).flex_shrink_0()
 }

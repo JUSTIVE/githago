@@ -11,6 +11,7 @@ use nsh_core::prelude::*;
 
 use crate::store::{Prompt, Store};
 use crate::ui::controls::{Size, Variant, button, field_error, flat_input};
+use crate::ui::theme::zpx;
 use crate::ui::theme::{motion, radius, typography::Type};
 
 /// A field's own check, as it reads now: its error, or a note.
@@ -134,8 +135,8 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
             .auto_focus(i == 0)
             .multiline(field.multiline)
             .when(!field.multiline, |f| f.on_submit(move |_: &str| submit()))
-            .when(field.multiline, |f| f.h(px(96.0)).py_1());
-        view().gap_1().child(input).child(field_error(error)).child(
+            .when(field.multiline, |f| f.h(zpx(96.0)).py(zpx(4.0)));
+        view().gap(zpx(4.0)).child(input).child(field_error(error)).child(
             Type::Meta
                 .apply(text(move || SharedString::from(note().unwrap_or_default())))
                 .style_when(move || note().is_none(), Styled::hidden),
@@ -164,13 +165,13 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
     moves.card.play(motion::enter(
         motion::SLOW,
         Easing::EaseOut,
-        &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER), (MotionChannel::TranslateY, motion::SLIDE)],
+        &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER), (MotionChannel::TranslateY, motion::slide())],
     ));
     view()
-        .w(px(400.0))
-        .p_5()
-        .gap_4()
-        .rounded(radius::lg())
+        .w(zpx(400.0))
+        .p(zpx(20.0))
+        .gap(zpx(16.0))
+        .rounded(radius::lg)
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
@@ -183,16 +184,16 @@ fn card(store: Store, prompt: Prompt, moves: PromptMotion) -> impl IntoElement {
         .on_press(|| {})
         .child(
             view()
-                .gap_1()
+                .gap(zpx(4.0))
                 .child(Type::Title.apply(text(prompt.title.clone())))
                 .child(prompt.note.clone().map(|note| Type::Body.apply(text(note)).text_color(move || theme().muted_foreground))),
         )
-        .child(view().gap_2().children(fields).child(field_error(problem)))
+        .child(view().gap(zpx(8.0)).children(fields).child(field_error(problem)))
         .child(
             view()
                 .flex_row()
                 .justify_end()
-                .gap_2()
+                .gap(zpx(8.0))
                 .child(button("Cancel", Variant::Default, Size::Md, move || {
                     if mine.get_untracked() {
                         moves.close(store);

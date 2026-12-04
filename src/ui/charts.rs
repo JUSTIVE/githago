@@ -8,6 +8,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::controls::focus_ring;
+use super::theme::zpx;
 use super::theme::{self as t, motion, radius, typography::Type};
 
 /// The series' colour: the first lane's.
@@ -36,7 +37,7 @@ pub fn bar_chart(
     let drawn = counts.clone();
     view()
         .relative()
-        .h(px(height))
+        .h(zpx(height))
         .role(AccessibilityRole::Image)
         .label(summary)
         .on_layout(move |b: &Bounds<Points>| {
@@ -105,7 +106,10 @@ fn step_bar(now: Option<usize>, n: usize, key: &str) -> Option<usize> {
 const BAR_MAX: f32 = 28.0;
 
 fn paint_bars(counts: &[usize], max: usize, width: f32, height: f32, hovered: Option<usize>, grow: &AnimatedValue) -> Painter {
-    let mut p = Painter::new();
+    // Drawn in points at 100 % under the zoom's scale.
+    let z = t::z();
+    let width = width / z;
+    let mut p = Painter::new().scale(z, z);
     if width <= 0.0 || counts.is_empty() {
         return p;
     }
@@ -116,7 +120,7 @@ fn paint_bars(counts: &[usize], max: usize, width: f32, height: f32, hovered: Op
     // A few buckets (a young repository, a short range) keep bars a bar's
     // width, centred in their slot, not one block across the chart.
     let bar = (slot - gap).clamp(1.0, BAR_MAX);
-    let corner = radius::sm().0.min(bar / 2.0);
+    let corner = (radius::sm().0 / z).min(bar / 2.0);
     // Raised from the baseline: drawn upward from 0, scaled by `grow`.
     p = p.save().translate(0.0, base).scale(1.0, grow);
     for (i, &c) in counts.iter().enumerate() {
@@ -159,19 +163,19 @@ pub fn heatmap(heat: &[[usize; 24]; 7], days: [&'static str; 7], rows: [SharedSt
     let grid_h = 7.0 * pitch - CELL_GAP;
     let hours = view()
         .flex_row()
-        .ml(px(DAY_LABEL_W))
-        .mt_1()
+        .ml(zpx(DAY_LABEL_W))
+        .mt(zpx(4.0))
         .accessibility_elements_hidden(true)
-        .children([0, 6, 12, 18].map(|h| Type::Meta.apply(text(format!("{h}:00"))).tabular_nums().w(px(6.0 * pitch))));
+        .children([0, 6, 12, 18].map(|h| Type::Meta.apply(text(format!("{h}:00"))).tabular_nums().w(zpx(6.0 * pitch))));
     view()
         .role(AccessibilityRole::Image)
         .label(summary)
         .child(
             view()
                 .flex_row()
-                .child(view().w(px(DAY_LABEL_W)).children(days.iter().zip(rows).map(|(d, spoken)| {
+                .child(view().w(zpx(DAY_LABEL_W)).children(days.iter().zip(rows).map(|(d, spoken)| {
                     view()
-                        .h(px(pitch))
+                        .h(zpx(pitch))
                         .justify_center()
                         .role(AccessibilityRole::Text)
                         .label(spoken)
@@ -179,9 +183,9 @@ pub fn heatmap(heat: &[[usize; 24]; 7], days: [&'static str; 7], rows: [SharedSt
                 })))
                 .child(
                     canvas(move || paint_heat(&heat, max))
-                        .w(px(grid_w))
-                        .h(px(grid_h))
-                        .mt(px(CELL_GAP / 2.0))
+                        .w(zpx(grid_w))
+                        .h(zpx(grid_h))
+                        .mt(zpx(CELL_GAP / 2.0))
                         .flex_shrink_0()
                         .accessibility_elements_hidden(true),
                 ),
@@ -190,9 +194,10 @@ pub fn heatmap(heat: &[[usize; 24]; 7], days: [&'static str; 7], rows: [SharedSt
 }
 
 fn paint_heat(heat: &[[usize; 24]; 7], max: usize) -> Painter {
-    let mut p = Painter::new();
+    let z = t::z();
+    let mut p = Painter::new().scale(z, z);
     let pitch = CELL + CELL_GAP;
-    let r = radius::sm().0.min(3.0);
+    let r = (radius::sm().0 / z).min(3.0);
     for (d, hours) in heat.iter().enumerate() {
         for (h, &n) in hours.iter().enumerate() {
             let ink = if n == 0 { theme().secondary } else { series().opacity(0.2 + 0.8 * n as f32 / max as f32) };
@@ -210,12 +215,12 @@ fn paint_heat(heat: &[[usize; 24]; 7], max: usize) -> Painter {
 /// 1) of it in lane `hue`'s colour, the avatar's.
 pub fn share_bar(share: f32, hue: usize) -> View {
     view()
-        .h(px(4.0))
-        .rounded(radius::sm())
+        .h(zpx(4.0))
+        .rounded(radius::sm)
         .bg(move || theme().secondary)
         .overflow_hidden()
         .accessibility_elements_hidden(true)
-        .child(view().h_full().w(percentage(share.clamp(0.0, 1.0))).rounded(radius::sm()).bg(move || t::lane(hue)))
+        .child(view().h_full().w(percentage(share.clamp(0.0, 1.0))).rounded(radius::sm).bg(move || t::lane(hue)))
 }
 
 /// The bars' rise on first show: from the baseline to full height over

@@ -104,13 +104,7 @@ pub struct HistoryColumns {
 
 impl Default for HistoryColumns {
     fn default() -> Self {
-        Self {
-            refs: history_cols::REFS_DEFAULT,
-            graph: None,
-            author: None,
-            date: history_cols::DATE_DEFAULT,
-            id: history_cols::ID_DEFAULT,
-        }
+        Self { refs: history_cols::REFS_DEFAULT, graph: None, author: None, date: history_cols::DATE_DEFAULT, id: history_cols::ID_DEFAULT }
     }
 }
 
@@ -206,6 +200,19 @@ pub struct Settings {
     /// Each stash on the stash list is a row of the history, off the
     /// commit it was made on (docs/design/stash-graph.md).
     pub history_stashes: bool,
+    /// The window's zoom (View ▸ Zoom In, ⌘=; docs/design/ui-zoom.md): one
+    /// of [`crate::ui::theme::zoom::STEPS`], 1.0 for 100 %. A value that
+    /// is not a number reads as 100 %, any other as the nearest step.
+    #[serde(deserialize_with = "zoom_or_default")]
+    pub zoom: f32,
+}
+
+/// A settings file's `zoom`: the nearest step of a number, 100 % for
+/// anything else (a string, null), so one bad value never makes the whole
+/// file broken.
+fn zoom_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(crate::ui::theme::zoom::snap(value.as_f64().map_or(crate::ui::theme::zoom::DEFAULT, |n| n as f32)))
 }
 
 impl Default for Settings {
@@ -223,6 +230,7 @@ impl Default for Settings {
             author_display: AuthorDisplay::default(),
             history_columns: HistoryColumns::default(),
             history_stashes: true,
+            zoom: crate::ui::theme::zoom::DEFAULT,
         }
     }
 }
@@ -241,18 +249,38 @@ pub mod side_pane {
     pub const STEP: f32 = 16.0;
     pub const STEP_LARGE: f32 = 64.0;
 
+    /// The pane's floor in a window too narrow for [`MIN`] and
+    /// [`HISTORY_MIN`] together: what its header needs with the title
+    /// truncated and the Path / Tree segments as glyphs (the Discard button
+    /// stays inside the pane).
+    pub const FLOOR: f32 = 200.0;
+
     /// The widest it may be when the history and the pane share `room`
     /// points (`None`: not measured yet): what leaves the history
-    /// [`HISTORY_MIN`], at most [`MAX`], never under [`MIN`].
+    /// [`HISTORY_MIN`], at most [`MAX`]. Where the room holds [`MIN`] and
+    /// [`HISTORY_MIN`] both, never under [`MIN`]; where it cannot, the pane
+    /// gives way to the history and takes only [`MIN`]'s share of the room
+    /// ([`MIN`] / ([`MIN`] + [`HISTORY_MIN`])), never under [`FLOOR`], so
+    /// the history keeps the larger part and can drop its columns in order.
     pub fn max(room: Option<f32>) -> f32 {
-        room.filter(|r| r.is_finite()).map_or(MAX, |r| (r - HISTORY_MIN).min(MAX)).max(MIN)
+        match room.filter(|r| r.is_finite()) {
+            None => MAX,
+            Some(r) if r >= MIN + HISTORY_MIN => (r - HISTORY_MIN).min(MAX),
+            Some(r) => (r * MIN / (MIN + HISTORY_MIN)).max(FLOOR),
+        }
     }
 
-    /// `width` held between [`MIN`] and [`max`]`(room)`; a width that is
+    /// The narrowest it may be for `room`: [`MIN`], or less where
+    /// [`max`] is.
+    pub fn min(room: Option<f32>) -> f32 {
+        MIN.min(max(room))
+    }
+
+    /// `width` held between [`min`] and [`max`]`(room)`; a width that is
     /// not a number is [`DEFAULT`].
     pub fn clamp(width: f32, room: Option<f32>) -> f32 {
         let width = if width.is_finite() { width } else { DEFAULT };
-        width.clamp(MIN, max(room))
+        width.clamp(min(room), max(room))
     }
 }
 
@@ -311,6 +339,7 @@ impl Settings {
             self.auto_fetch_minutes = None;
         }
         self.side_pane_width = side_pane::clamp(self.side_pane_width, None);
+        self.zoom = crate::ui::theme::zoom::snap(self.zoom);
         self.history_columns.refs =
             history_cols::clamp(self.history_columns.refs, history_cols::REFS_MIN, history_cols::REFS_MAX, history_cols::REFS_DEFAULT);
         self.history_columns.graph = self
@@ -399,6 +428,7 @@ mod tests {
             author_display: AuthorDisplay::AvatarAndInitial,
             history_columns: HistoryColumns::default(),
             history_stashes: false,
+            zoom: 1.25,
         };
         settings.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
@@ -408,6 +438,7 @@ mod tests {
         assert!(text.contains(r#""accent": "teal""#), "{text}");
         assert!(text.contains(r#""appearance": "dark""#), "{text}");
         assert!(text.contains(r#""side_pane_width": 512.0"#), "{text}");
+        assert!(text.contains(r#""zoom": 1.25"#), "{text}");
         assert_eq!(Settings::load(&file), (settings, None));
         assert!(!file.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
@@ -426,6 +457,13 @@ mod tests {
         assert_eq!(settings.side_pane_width, side_pane::DEFAULT, "a missing width is the default");
         assert_eq!(settings.file_view, FileView::Path, "a missing file view is Path");
         assert!(settings.history_stashes, "stashes show in the history unless turned off");
+        assert!((settings.zoom - 1.0).abs() < f32::EPSILON, "an old file without a zoom opens at 100 %");
+        // A zoom off the steps is the nearest step; one that is no number
+        // is 100 %, and never breaks the file.
+        for (written, read) in [("1.25", 1.25), ("1.17", 1.1), ("7", 1.5), ("0.1", 0.8), (r#""big""#, 1.0), ("null", 1.0)] {
+            std::fs::write(&file, format!(r#"{{"zoom":{written}}}"#)).unwrap();
+            assert_eq!(Settings::load(&file), (Settings { zoom: read, ..Settings::default() }, None), "{written}");
+        }
         for (written, read) in [("100", side_pane::MIN), ("5000", side_pane::MAX), ("-3.5", side_pane::MIN), ("400.5", 400.5)] {
             std::fs::write(&file, format!(r#"{{"side_pane_width":{written}}}"#)).unwrap();
             assert_eq!(Settings::load(&file).0.side_pane_width, read, "{written}");
@@ -462,16 +500,40 @@ mod tests {
 
     #[test]
     fn the_side_pane_leaves_the_history_its_room() {
-        use side_pane::{DEFAULT, MAX, MIN, clamp, max};
+        use side_pane::{DEFAULT, HISTORY_MIN, MAX, MIN, clamp, max};
         assert_eq!(max(None), MAX, "unmeasured, only the cap");
         assert_eq!(max(Some(1020.0)), 600.0, "the history keeps 420");
         assert_eq!(max(Some(2000.0)), MAX, "never more than 720");
-        assert_eq!(max(Some(500.0)), MIN, "a narrow window still gives the minimum");
+        assert_eq!(max(Some(MIN + HISTORY_MIN)), MIN, "just room for both");
         assert_eq!(clamp(100.0, Some(1020.0)), MIN);
         assert_eq!(clamp(900.0, Some(1020.0)), 600.0);
         assert_eq!(clamp(450.0, Some(1020.0)), 450.0);
         assert_eq!(clamp(f32::NAN, None), DEFAULT);
         assert_eq!(clamp(f32::INFINITY, None), DEFAULT);
+    }
+
+    #[test]
+    fn a_narrow_room_makes_the_pane_give_way_to_the_history() {
+        use side_pane::{DEFAULT, FLOOR, HISTORY_MIN, MIN, clamp, max, min};
+        for width in [200.0_f32, 300.0, 313.0, 400.0, 497.0, 600.0, 699.0] {
+            let room = Some(width);
+            let pane = clamp(DEFAULT, room);
+            assert!(pane <= max(room) && pane >= min(room));
+            let history = width - pane;
+            assert!(pane >= FLOOR.min(width), "the pane keeps its floor at {room:?}");
+            if width >= 497.0 {
+                assert!(history > pane, "the history keeps the larger part at {room:?}: {history} vs {pane}");
+            }
+        }
+        // A 1100 wide window at 150 %: the room is 497 at 100 %.
+        let pane = clamp(DEFAULT, Some(497.0));
+        assert!(497.0 - pane >= 290.0, "about 300 left for the history, not 77");
+        assert!(pane >= FLOOR, "the pane keeps what its header needs");
+        assert!(pane < MIN, "it goes below the minimum to leave the history its room");
+        assert!((min(Some(497.0)) - pane).abs() < 1e-3, "the divider's range ends where it stands");
+        assert!((max(Some(MIN + HISTORY_MIN)) - MIN).abs() < 1e-3);
+        assert!(max(Some(MIN + HISTORY_MIN - 0.01)) <= MIN + 0.01, "no jump at the seam");
+        assert!((max(Some(10.0)) - FLOOR).abs() < 1e-3);
     }
 
     #[test]

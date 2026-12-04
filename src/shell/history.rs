@@ -18,16 +18,26 @@ use crate::prefs::Prefs;
 use crate::settings::{AuthorDisplay, HistoryColumns, history_cols};
 use crate::store::{Store, commits_text, store};
 use crate::ui::controls::{
-    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, hint_bound,
-    icon_button, matched_text, ref_chip_interactive, ref_stack, search_field, skeleton, skeleton_bar,
+    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, hint_bound, icon_button,
+    matched_text, ref_chip_interactive, ref_stack, search_field, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::row_fit::{GAP, MARK_GAP};
 use crate::ui::theme::{self as t, graph as g, motion, row_fit, size, typography::Type};
+use crate::ui::theme::{zpx, zpx_text};
 
 const AVATAR: f32 = 20.0;
 /// Before the chips in the refs column; they run up to the graph.
 const REFS_INSET: f32 = 4.0;
+/// The summary's least room (points at 100 %) before the refs column gives way.
+const SUMMARY_MIN: f32 = 120.0;
+/// Narrower than this the refs column shows no chip worth reading: it is hidden.
+const REFS_KEEP: f32 = 40.0;
+/// The least the graph narrows to in a very narrow history (points at 100 %):
+/// lane 0's node with HEAD's ring and the bar (`INSET + NODE + HEAD_GAP + HEAD_RING + BAR`, 44.5) whole.
+const GRAPH_KEEP: f32 = 48.0;
+/// The graph column's least width (points at 100 %) that shows its header label.
+const GRAPH_LABEL_MIN: f32 = 56.0;
 /// Height of the resizable column header bar above the commit list.
 const HEADER_H: f32 = 28.0;
 /// How long after its last move the list counts as at rest (ms), when a
@@ -97,7 +107,7 @@ fn resolve_cols(width: Option<f32>, cols: HistoryColumns, lanes: usize, author_d
             }
             step(&mut out, short);
         }
-        return out;
+        // Still short (a very narrow history): the last-resort rules below.
     }
     // Keep refs fixed; only drop trailing meta columns if the viewport is very narrow.
     if summary_room(&out) < 160.0 {
@@ -109,7 +119,46 @@ fn resolve_cols(width: Option<f32>, cols: HistoryColumns, lanes: usize, author_d
     if summary_room(&out) < 120.0 {
         out.author = false;
     }
+    // Then the refs column gives way (its chips ellipsize, and under
+    // `REFS_KEEP` it is hidden), so the graph and the summary keep the room.
+    let short = SUMMARY_MIN - summary_room(&out);
+    if short > 0.0 {
+        out.refs = (out.refs - short).max(0.0);
+        if out.refs < REFS_KEEP {
+            out.refs = 0.0;
+        }
+    }
+    // Last, the graph itself narrows (its far lanes clip) to a lane or two,
+    // so the summary is never left a sliver.
+    let short = SUMMARY_MIN - summary_room(&out);
+    if short > 0.0 {
+        out.graph = (out.graph - short).max(out.graph.min(GRAPH_KEEP));
+    }
     out
+}
+
+impl RowCols {
+    /// These widths (points at 100 %) at the window's zoom `z`.
+    fn zoomed(self, z: f32) -> Self {
+        let zf = |w: f32| crate::ui::theme::zoom::scaled(w, z);
+        Self {
+            refs: zf(self.refs),
+            graph: zf(self.graph),
+            author_w: zf(self.author_w),
+            date_w: zf(self.date_w),
+            id_w: zf(self.id_w),
+            mark: zf(self.mark),
+            ..self
+        }
+    }
+}
+
+/// The columns for a history `width` points wide at the window's zoom: the
+/// rule runs in points at 100 % (so the columns give way in their usual
+/// order at every zoom), and its widths are shown at the zoom.
+fn fitted(width: Option<f32>, cols: HistoryColumns, lanes: usize, author_display: AuthorDisplay, on_github: bool) -> RowCols {
+    let z = t::z();
+    resolve_cols(width.map(|w| w / z), cols, lanes, author_display, on_github).zoomed(z)
 }
 
 type Fit = Memo<RowCols>;
@@ -165,7 +214,7 @@ impl Entrance {
             // Before the history is measured, the window's height: no
             // row in view is left out.
             let height = entrance::counted_height(self.height.get(), window().height.0);
-            (entrance::rows_in_view(height, t::ROW_H, ENTRANCE_ROWS, listed, lead), lead)
+            (entrance::rows_in_view(height, t::row_h(), ENTRANCE_ROWS, listed, lead), lead)
         });
         self.rows.replace(Some(r));
         r
@@ -422,7 +471,7 @@ fn stroke_path(mut p: Painter, start: graph::P, segs: &[Seg]) -> Painter {
 /// One row's graph: the ref line, the lanes, the curves, then the node;
 /// while the entrance plays (`enter`), the lanes drawn down to its line
 /// and the node and ref line popping in.
-fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, enter: Option<&Parts>) -> Painter {
+fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, enter: Option<&Parts>) -> Painter {
     let merge = info.row.is_merge();
     let mut geo = g::geometry(info.head, merge);
     let stash = info.row.stash;
@@ -435,8 +484,11 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, enter: Option<&Part
     // A stash is neutral: its mark, its connector and its ref line.
     let muted = color(if selected { theme().foreground } else { theme().muted_foreground });
     let quiet = color(theme().muted_foreground);
-    let mut p = Painter::new().line_cap(LineCap::Round).line_join(LineJoin::Round);
-    if !info.chips.is_empty() {
+    // Drawn in points at 100 % under the zoom's scale, so a lane, a node
+    // and a ring keep their proportions at every step.
+    let s = t::graph_scale();
+    let mut p = Painter::new().scale(s, s).line_cap(LineCap::Round).line_join(LineJoin::Round);
+    if !info.chips.is_empty() && refs_shown {
         // Under everything, so the lanes it passes cross it: from the
         // canvas's leading edge, where the refs column's chips end, to the
         // node, so the names point at their commit.
@@ -541,11 +593,11 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
     let side = move || geom.with(|n| n.as_ref().map_or(0.0, |n| n.d));
     let dot = view()
         .absolute()
-        .left(move || px(geom.with(|n| n.as_ref().map_or(0.0, |n| n.x))))
-        .top(move || px(geom.with(|n| n.as_ref().map_or(0.0, |n| n.y))))
-        .w(move || px(side()))
-        .h(move || px(side()))
-        .p(px(g::RING))
+        .left(move || px(geom.with(|n| n.as_ref().map_or(0.0, |n| n.x)) * t::graph_scale()))
+        .top(move || px(geom.with(|n| n.as_ref().map_or(0.0, |n| n.y)) * t::graph_scale()))
+        .w(move || px(side() * t::graph_scale()))
+        .h(move || px(side() * t::graph_scale()))
+        .p(move || px(g::RING * t::graph_scale()))
         .rounded_full()
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
@@ -562,7 +614,7 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
                 .bg(move || geom.with(|n| n.as_ref().map_or_else(|| theme().background, |n| t::avatar_color(n.hue))))
                 .child(
                     text(move || geom.with(|n| n.as_ref().map(|n| n.letters.clone()).unwrap_or_default()))
-                        .text_size(px(12.0))
+                        .text_size(zpx_text(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1)
                         .text_color(move || theme().primary_foreground),
@@ -594,7 +646,8 @@ fn paint_wip(head: Option<(usize, usize, bool)>, enter: Option<&Parts>) -> Paint
     let (x, m) = (geo.x(lane), geo.mid());
     let r = g::NODE / 2.0;
     let muted = color(theme().muted_foreground);
-    let mut p = Painter::new().line_cap(LineCap::Round).line_width(g::LINE).stroke_color(muted);
+    let scale = t::graph_scale();
+    let mut p = Painter::new().scale(scale, scale).line_cap(LineCap::Round).line_width(g::LINE).stroke_color(muted);
     p = end_part(pop_at(p, enter, x, m).begin_path().arc(x, m, r - g::LINE / 2.0, 0.0, TAU).stroke(), enter);
     if head.is_some_and(|(_, _, joined)| joined) {
         p = end_part(
@@ -623,9 +676,7 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         })
     });
     let head = computed(move || wip_head(store));
-    let selected = move || {
-        store.selected.get().is_none() && store.stash().selected.get().is_none() && store.hubbing().pull.get().is_none()
-    };
+    let selected = move || store.selected.get().is_none() && store.stash().selected.get().is_none() && store.hubbing().pull.get().is_none();
     let label = move || {
         let (m, a, d) = counts.get();
         let mut parts = vec!["Work in progress".to_owned()];
@@ -640,13 +691,16 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         view()
             .flex_row()
             .items_center()
-            .gap_1()
+            .h(zpx(16.0))
+            .flex_shrink_0()
+            .ml(zpx(4.0))
+            .gap(zpx(4.0))
             .style_when(move || n(counts.get()) == 0, Styled::hidden)
             .child(icon(glyph, 12.0).text_color(tone))
             .child(Type::Meta.apply(text(move || n(counts.get()).to_string())).tabular_nums())
     };
     view()
-        .h(px(t::ROW_H))
+        .h(zpx(t::ROW_H))
         .flex_shrink_0()
         .flex_row()
         .items_center()
@@ -665,7 +719,7 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         .child(
             canvas(move || paint_wip(head.get(), enter.as_ref().filter(|_| untracked(|| store.wave()))))
                 .w(move || px(fit.get().graph))
-                .h(px(t::ROW_H))
+                .h(zpx(t::ROW_H))
                 .flex_shrink_0()
                 .overflow_hidden()
                 .accessibility_elements_hidden(true),
@@ -675,16 +729,26 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
             text_part(view(), enter)
                 .flex_1()
                 .min_w(px(0.0))
-                .pl(px(GAP))
+                .pl(zpx(GAP))
                 .flex_row()
                 .items_center()
-                .gap_3()
-                .child(Type::Body.apply(text("Work in progress")).truncate())
+                .gap(zpx(8.0))
+                // The label gives way first, down to its ellipsis; then the
+                // counts wrap onto a second line the box clips, so a count
+                // that does not fit drops whole instead of being cut.
+                .child(Type::Body.apply(text("Work in progress")).truncate().flex_shrink(100.0).min_w(zpx(28.0)))
                 .child(
                     view()
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .h(zpx(16.0))
+                        .overflow_hidden()
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
-                        .gap_1()
+                        // A zero-width first item, so even the first count
+                        // can wrap away rather than sit cut on line one.
+                        .child(view().w(px(0.0)).h(zpx(16.0)))
                         .child(count(Icon::Pencil, t::modified, |c| c.0))
                         .child(count(Icon::Plus, t::added, |c| c.1))
                         .child(count(Icon::Minus, t::deleted, |c| c.2)),
@@ -699,12 +763,12 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
 fn refs_column(fit: Fit) -> View {
     view()
         .w(move || px(fit.get().refs))
-        .h(px(t::ROW_H))
+        .h(zpx(t::ROW_H))
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .justify_end()
-        .pl(px(REFS_INSET))
+        .pl(zpx(REFS_INSET))
         .style_when(move || fit.get().refs <= 0.0, Styled::hidden)
 }
 
@@ -752,19 +816,13 @@ fn chips_view(
             let k = kind(d.kind);
             let name = d.name.clone();
             let head = d.head;
-            view()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .max_w(percentage(1.0))
-                .overflow_hidden()
-                .child(ref_chip_interactive(k, &d.name, lane, head, d.remote_too, selected, move || {
+            view().flex_row().items_center().justify_end().flex_shrink(1.0).min_w(px(0.0)).max_w(percentage(1.0)).overflow_hidden().child(
+                ref_chip_interactive(k, &d.name, lane, head, d.remote_too, selected, move || {
                     if !head && matches!(k, ChipKind::Local | ChipKind::Remote) {
                         checkout_chip(store, cid.clone(), k, name.clone());
                     }
-                }))
+                }),
+            )
         }
         _ => {
             let labels = chips
@@ -788,12 +846,12 @@ fn author_cell(info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit) -> View {
     let stash = move || info.with(|i| i.as_ref().is_some_and(|i| i.stash));
     view()
         .w(move || px(fit.get().author_w))
-        .ml(px(GAP))
+        .ml(zpx(GAP))
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .justify_center()
-        .gap_1()
+        .gap(zpx(4.0))
         .overflow_hidden()
         .tooltip(hint_bound(field(|i| i.author.clone())))
         .style_when(move || !fit.get().author, Styled::hidden)
@@ -816,9 +874,8 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
     let prefs = crate::prefs::prefs();
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
-    let chips = computed(move || {
-        info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.row.lane as usize)).unwrap_or_default())
-    });
+    let chips =
+        computed(move || info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
     let wip_above = computed(move || wip_line(store, at.index()));
     // One memo per row: a new selection reruns the bindings of the row it
     // leaves and the row it lands on, not every binding of every row.
@@ -843,7 +900,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
             arrive.play(motion::enter(
                 motion::BASE,
                 Easing::EaseOut,
-                &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, -motion::SLIDE)],
+                &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, -motion::slide())],
             ));
         }
     });
@@ -862,10 +919,10 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
     };
 
     view()
-        .h(px(t::ROW_H))
+        .h(zpx(t::ROW_H))
         .flex_row()
         .items_center()
-        .pr(px(GAP))
+        .pr(zpx(GAP))
         .bind_motion(&arrive)
         .role(AccessibilityRole::Button)
         .label(label)
@@ -881,10 +938,8 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                 if commit.stash.is_some() {
                     // A stash's row: the pane's actions (Pop, Apply, Drop…).
                     store.select_stash_row(commit.id.clone());
-                    let menu = nsh_core::element::desktop::popup_menu_at(
-                        super::stash::history_menu_items(store, &commit.id),
-                        e.page_position,
-                    );
+                    let menu =
+                        nsh_core::element::desktop::popup_menu_at(super::stash::history_menu_items(store, &commit.id), e.page_position);
                     spawn(async move {
                         menu.await;
                     });
@@ -924,7 +979,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
             view()
                 .relative()
                 .w(move || px(fit.get().graph))
-                .h(px(t::ROW_H))
+                .h(zpx(t::ROW_H))
                 .flex_shrink_0()
                 .overflow_hidden()
                 .accessibility_elements_hidden(true)
@@ -939,9 +994,11 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                         // Drawn plainly once the entrance is over.
                         let enter = enter.as_ref().filter(|_| untracked(|| store.wave()));
                         let selected = is_selected.get();
-                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, wip, selected, enter)))
+                        // No chips beside the graph, nothing to lead from.
+                        let refs_shown = fit.get().refs > 0.0;
+                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, wip, selected, refs_shown, enter)))
                     })
-                    .w(move || px((fit.get().graph - g::BAR).max(0.0)))
+                    .w(move || px((fit.get().graph - g::BAR * t::graph_scale()).max(0.0)))
                     .h(percentage(1.0))
                     .overflow_hidden(),
                 )
@@ -952,7 +1009,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                         .absolute()
                         .left(px(0.0))
                         .top(px(0.0))
-                        .w(move || px((fit.get().graph - g::BAR).max(0.0)))
+                        .w(move || px((fit.get().graph - g::BAR * t::graph_scale()).max(0.0)))
                         .h(percentage(1.0))
                         .overflow_hidden()
                         .pointer_events(PointerEvents::None)
@@ -962,7 +1019,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         .child(graph_edge_shadow(fit))
         // The author, date and id give way to the summary as the history
         // narrows; the row's label still says them.
-        .child(text_part(view(), enter).flex_1().min_w(px(0.0)).pl(px(GAP)).flex_row().items_center().child(dynamic(move || {
+        .child(text_part(view(), enter).flex_1().min_w(px(0.0)).pl(zpx(GAP)).flex_row().items_center().child(dynamic(move || {
             if is_stash.get() {
                 untracked(|| stash_summary(info, selected)).into_element()
             } else {
@@ -976,7 +1033,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                 .tabular_nums()
                 .text_right()
                 .w(move || px(fit.get().date_w))
-                .ml(px(GAP))
+                .ml(zpx(GAP))
                 .flex_shrink_0()
                 .style_when(move || !fit.get().date, Styled::hidden),
             enter,
@@ -985,12 +1042,12 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
             text_part(view(), enter)
                 .style_when(move || !fit.get().id, Styled::hidden)
                 .w(move || px(fit.get().id_w))
-                .ml(px(GAP))
+                .ml(zpx(GAP))
                 .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .gap(px(MARK_GAP))
+                .gap(zpx(MARK_GAP))
                 // The mark's slot, once the repository is on GitHub (B3).
                 .child(
                     controls::status_mark_bound(move || checks.get().map(super::github::status_of))
@@ -1019,19 +1076,19 @@ fn row_band(info: Memo<Option<RowInfo>>, fit: Fit, selected: Memo<bool>, enter: 
         })
     });
     let half = (t::ROW_H - 2.0 * g::BAND_INSET) / 2.0;
-    // Where the cap starts, and whether it is in view at all.
+    // Where the cap starts (in points at 100 %), and whether it is in view at all.
     let cap = move || at.with(|a| a.map(|a| a.0 - half));
     // A node not wholly before the bar sinks under the edge: its row
-    // reads as clipped.
-    let clipped = move || cap().is_some_and(|c| c + 2.0 * half > fit.get().graph - g::BAR);
-    let start = move || if clipped() { 0.0 } else { cap().unwrap_or(0.0).max(0.0) };
-    let radius = move || px(if clipped() || cap().is_some_and(|c| c < 0.0) { 0.0 } else { half });
+    // reads as clipped. `fit` is at the zoom, the cap at 100 %.
+    let clipped = move || cap().is_some_and(|c| (c + 2.0 * half) * t::graph_scale() > fit.get().graph - g::BAR * t::graph_scale());
+    let start = move || if clipped() { 0.0 } else { cap().unwrap_or(0.0).max(0.0) * t::graph_scale() };
+    let radius = move || px(if clipped() || cap().is_some_and(|c| c < 0.0) { 0.0 } else { half * t::graph_scale() });
     text_part(view(), enter)
         .absolute()
-        .top(px(g::BAND_INSET))
-        .h(px(t::ROW_H - 2.0 * g::BAND_INSET))
+        .top(move || px(g::BAND_INSET * t::graph_scale()))
+        .h(move || px((t::ROW_H - 2.0 * g::BAND_INSET) * t::graph_scale()))
         .left(move || px(start()))
-        .w(move || px((fit.get().graph - g::BAR - start()).max(0.0)))
+        .w(move || px((fit.get().graph - g::BAR * t::graph_scale() - start()).max(0.0)))
         .rounded_tl(radius)
         .rounded_bl(radius)
         .pointer_events(PointerEvents::None)
@@ -1055,9 +1112,9 @@ fn graph_edge_shadow(fit: Fit) -> View {
     view()
         .absolute()
         .top(px(0.0))
-        .h(px(t::ROW_H))
-        .w(move || px(t::SHADOW_W.min((fit.get().graph - g::BAR).max(0.0))))
-        .left(move || px(fit.get().refs + (fit.get().graph - g::BAR - t::SHADOW_W).max(0.0)))
+        .h(zpx(t::ROW_H))
+        .w(move || px((t::SHADOW_W * t::z()).min((fit.get().graph - g::BAR * t::graph_scale()).max(0.0))))
+        .left(move || px(fit.get().refs + (fit.get().graph - g::BAR * t::graph_scale() - t::SHADOW_W * t::z()).max(0.0)))
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .bg_linear_to_r()
@@ -1070,14 +1127,21 @@ fn graph_edge_shadow(fit: Fit) -> View {
 fn row_bar(info: Memo<Option<RowInfo>>, fit: Fit, enter: Option<Parts>) -> View {
     text_part(view(), enter)
         .absolute()
-        .top(px(g::BAND_INSET))
-        .h(px(t::ROW_H - 2.0 * g::BAND_INSET))
-        .w(px(g::BAR))
-        .left(move || px((fit.get().graph - g::BAR).max(0.0)))
+        .top(move || px(g::BAND_INSET * t::graph_scale()))
+        .h(move || px((t::ROW_H - 2.0 * g::BAND_INSET) * t::graph_scale()))
+        .w(move || px(g::BAR * t::graph_scale()))
+        .left(move || px((fit.get().graph - g::BAR * t::graph_scale()).max(0.0)))
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .style_when(move || info.with(Option::is_none), Styled::hidden)
-        .bg(move || info.with(|i| i.as_ref().map_or_else(|| theme().background.opacity(0.0), |i| if i.stash { theme().muted_foreground } else { t::lane(i.row.lane as usize) })))
+        .bg(move || {
+            info.with(|i| {
+                i.as_ref().map_or_else(
+                    || theme().background.opacity(0.0),
+                    |i| if i.stash { theme().muted_foreground } else { t::lane(i.row.lane as usize) },
+                )
+            })
+        })
 }
 
 /// A stash row's summary: its message in the muted ink (the colour says it
@@ -1087,7 +1151,7 @@ fn stash_summary(info: Memo<Option<RowInfo>>, selected: impl Fn() -> bool + Copy
     view()
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap(zpx(8.0))
         .flex_1()
         .min_w(px(0.0))
         .tooltip(hint_bound(move || info.with(|i| i.as_ref().map(|i| i.tip.clone()).unwrap_or_default())))
@@ -1167,16 +1231,18 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
         let width = [0.55, 0.4, 0.7, 0.5, 0.62, 0.45][i % 6];
         let geo = g::geometry(false, false);
         view()
-            .h(px(t::ROW_H))
+            .h(zpx(t::ROW_H))
             .flex_row()
             .items_center()
-            .pr(px(GAP))
+            .pr(zpx(GAP))
             .child(refs_column(fit))
             .child(
                 canvas(move || {
                     let (x, m) = (geo.x(0), geo.mid());
                     let ink = color(t::skeleton());
+                    let s = t::graph_scale();
                     Painter::new()
+                        .scale(s, s)
                         .line_width(g::LINE)
                         .stroke_color(ink)
                         .begin_path()
@@ -1189,22 +1255,24 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
                         .fill()
                 })
                 .w(move || px(fit.get().graph))
-                .h(px(t::ROW_H))
+                .h(zpx(t::ROW_H))
                 .flex_shrink_0()
                 .overflow_hidden(),
             )
-            .child(view().flex_1().min_w(px(0.0)).pl(px(GAP)).child(skeleton_bar(percentage(width))))
-            .child(view().w(move || px(fit.get().author_w)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().author, Styled::hidden))
+            .child(view().flex_1().min_w(px(0.0)).pl(zpx(GAP)).child(skeleton_bar(percentage(width))))
+            .child(
+                view().w(move || px(fit.get().author_w)).ml(zpx(GAP)).flex_shrink_0().style_when(move || !fit.get().author, Styled::hidden),
+            )
             .child(
                 view()
                     .w(move || px(fit.get().date_w))
-                    .ml(px(GAP))
+                    .ml(zpx(GAP))
                     .flex_shrink_0()
                     .items_end()
                     .style_when(move || !fit.get().date, Styled::hidden)
-                    .child(skeleton_bar(px(64.0))),
+                    .child(skeleton_bar(zpx(64.0))),
             )
-            .child(view().w(move || px(fit.get().id_w)).ml(px(GAP)).flex_shrink_0().style_when(move || !fit.get().id, Styled::hidden))
+            .child(view().w(move || px(fit.get().id_w)).ml(zpx(GAP)).flex_shrink_0().style_when(move || !fit.get().id, Styled::hidden))
     })))
 }
 
@@ -1235,6 +1303,18 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
     });
     // The rows in full view, to scroll only when the selection leaves them.
     let visible = stored(None::<(usize, usize)>);
+    // A zoom step changes every row's height: the commit at the top stays
+    // at the top, as it was when the step came (no reload, no scroll to
+    // the top).
+    let zoomed_from = stored(untracked(t::z));
+    effect(move || {
+        let zoom = t::z();
+        if (zoomed_from.replace(zoom) - zoom).abs() <= f32::EPSILON {
+            return;
+        }
+        let Some((top, _)) = visible.with(|v| *v) else { return };
+        set_timeout(Duration::ZERO, move || list.scroll_to_index(top as u32, percentage(0.0), px(0.0), false));
+    });
     effect(move || {
         let Some(id) = store.focus().reveal.get() else { return };
         // A key's step scrolls at once; a reveal from outside (branch/tag click)
@@ -1331,7 +1411,8 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         let Some((a, b)) = in_view.get() else { return };
         // Never a stash's: GitHub has no checks for it.
         let ids = store.with_listed(|c| {
-            c.get(a..=b.min(c.len().saturating_sub(1))).map(|c| c.iter().filter(|c| c.stash.is_none()).map(|c| c.id.clone()).collect::<Vec<_>>())
+            c.get(a..=b.min(c.len().saturating_sub(1)))
+                .map(|c| c.iter().filter(|c| c.stash.is_none()).map(|c| c.id.clone()).collect::<Vec<_>>())
         });
         if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
             untracked(|| store.want_checks(ids));
@@ -1362,7 +1443,7 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
                 move |at| commit_row(store, at, focused, fit, entrance, view_of),
             )
             .keys(move || store.with_listed(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
-            .estimated_item_size(px(t::ROW_H))
+            .estimated_item_size(zpx(t::ROW_H))
             .viewability(viewability)
             .on_viewable_items_change(move |v: &ViewableItems| {
                 visible.replace(v.viewable);
@@ -1390,7 +1471,7 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
             })
             // Then room for the floating dock, so the last row can
             // scroll above it.
-            .footer(view().child(older_commits(store, fit)).child(view().h(px(t::dock::CLEARANCE)).test_id("history-end")))
+            .footer(view().child(older_commits(store, fit)).child(view().h(zpx(t::dock::CLEARANCE)).test_id("history-end")))
             .element_ref(&list)
             .flex_1(),
         )
@@ -1401,7 +1482,7 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
 fn older_commits(store: Store, fit: Fit) -> impl IntoElement {
     let more = computed(move || store.listed_more());
     view()
-        .h(px(t::ROW_H))
+        .h(zpx(t::ROW_H))
         .flex_row()
         .items_center()
         .pl(move || px(fit.get().refs + fit.get().graph))
@@ -1442,9 +1523,9 @@ fn col_resize_handle(
         .absolute()
         .top(px(0.0))
         .bottom(px(0.0))
-        .when(leading, |v| v.left(px(-4.0)))
-        .when(!leading, |v| v.right(px(-4.0)))
-        .w(px(8.0))
+        .when(leading, |v| v.left(zpx(-4.0)))
+        .when(!leading, |v| v.right(zpx(-4.0)))
+        .w(zpx(8.0))
         .items_center()
         .justify_center()
         .cursor(Cursor::ColResize)
@@ -1461,13 +1542,13 @@ fn col_resize_handle(
             dragging.set(true);
             on_grab();
         })
-        .on_responder_move(move |e: &ResponderEvent| on_drag(e.gesture.delta.x.0))
+        .on_responder_move(move |e: &ResponderEvent| on_drag(e.gesture.delta.x.0 / untracked(t::z)))
         .on_responder_release(move |_: &ResponderEvent| released())
         .on_responder_terminate(move |_: &ResponderEvent| ended())
         .child(
             view()
-                .w(px(2.0))
-                .h(px(14.0))
+                .w(zpx(2.0))
+                .h(zpx(14.0))
                 .rounded_full()
                 .transition_colors()
                 .duration(motion::INSTANT)
@@ -1489,12 +1570,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
             refs_start.replace(cols.get_untracked().refs);
         },
         move |dx| {
-            let w = history_cols::clamp(
-                refs_start.get() + dx,
-                history_cols::REFS_MIN,
-                history_cols::REFS_MAX,
-                history_cols::REFS_DEFAULT,
-            );
+            let w = history_cols::clamp(refs_start.get() + dx, history_cols::REFS_MIN, history_cols::REFS_MAX, history_cols::REFS_DEFAULT);
             cols.update(|c| c.refs = w);
         },
         save,
@@ -1512,12 +1588,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
             graph_start.replace(cur);
         },
         move |dx| {
-            let w = history_cols::clamp(
-                graph_start.get() + dx,
-                history_cols::GRAPH_MIN,
-                history_cols::GRAPH_MAX,
-                history_cols::GRAPH_MIN,
-            );
+            let w = history_cols::clamp(graph_start.get() + dx, history_cols::GRAPH_MIN, history_cols::GRAPH_MAX, history_cols::GRAPH_MIN);
             cols.update(|c| c.graph = Some(w));
         },
         save,
@@ -1531,10 +1602,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
     let author_handle = col_resize_handle(
         true,
         move || {
-            let cur = cols
-                .get_untracked()
-                .author
-                .unwrap_or_else(|| prefs.get(|s| s.author_display).default_width());
+            let cur = cols.get_untracked().author.unwrap_or_else(|| prefs.get(|s| s.author_display).default_width());
             author_start.replace(cur);
         },
         move |dx| {
@@ -1560,12 +1628,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
             date_start.replace(cols.get_untracked().date);
         },
         move |dx| {
-            let w = history_cols::clamp(
-                date_start.get() - dx,
-                history_cols::DATE_MIN,
-                history_cols::DATE_MAX,
-                history_cols::DATE_DEFAULT,
-            );
+            let w = history_cols::clamp(date_start.get() - dx, history_cols::DATE_MIN, history_cols::DATE_MAX, history_cols::DATE_DEFAULT);
             cols.update(|c| c.date = w);
         },
         save,
@@ -1582,12 +1645,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
             id_start.replace(cols.get_untracked().id);
         },
         move |dx| {
-            let w = history_cols::clamp(
-                id_start.get() - dx,
-                history_cols::ID_MIN,
-                history_cols::ID_MAX,
-                history_cols::ID_DEFAULT,
-            );
+            let w = history_cols::clamp(id_start.get() - dx, history_cols::ID_MIN, history_cols::ID_MAX, history_cols::ID_DEFAULT);
             cols.update(|c| c.id = w);
         },
         save,
@@ -1603,11 +1661,11 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
     };
 
     view()
-        .h(px(HEADER_H))
+        .h(zpx(HEADER_H))
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .pr(px(GAP))
+        .pr(zpx(GAP))
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().border)
@@ -1620,8 +1678,11 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .pl(px(REFS_INSET))
-                .pr(px(8.0))
+                .pl(zpx(REFS_INSET))
+                .pr(zpx(8.0))
+                // Gone with its column, padding and handle too, so the
+                // header's cells sit over the rows' columns.
+                .style_when(move || fit.get().refs <= 0.0, Styled::hidden)
                 .child(Type::Eyebrow.apply(text("REFS")).truncate())
                 .child(refs_handle),
         )
@@ -1634,8 +1695,13 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .px_1()
-                .child(Type::Eyebrow.apply(text("GRAPH")).truncate())
+                .px(zpx(4.0))
+                .child(
+                    Type::Eyebrow
+                        .apply(text("GRAPH"))
+                        .truncate()
+                        .style_when(move || fit.get().graph < t::zf(GRAPH_LABEL_MIN), Styled::hidden),
+                )
                 .child(graph_handle),
         )
         .child(
@@ -1643,7 +1709,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
                 .flex_1()
                 .min_w(px(0.0))
                 .h(percentage(1.0))
-                .pl(px(GAP))
+                .pl(zpx(GAP))
                 .flex_row()
                 .items_center()
                 .child(Type::Eyebrow.apply(text("DESCRIPTION")).truncate()),
@@ -1652,7 +1718,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
             view()
                 .relative()
                 .w(move || px(fit.get().author_w))
-                .ml(px(GAP))
+                .ml(zpx(GAP))
                 .h(percentage(1.0))
                 .flex_shrink_0()
                 .flex_row()
@@ -1681,7 +1747,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
             view()
                 .relative()
                 .w(move || px(fit.get().date_w))
-                .ml(px(GAP))
+                .ml(zpx(GAP))
                 .h(percentage(1.0))
                 .flex_shrink_0()
                 .flex_row()
@@ -1695,7 +1761,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
             view()
                 .relative()
                 .w(move || px(fit.get().id_w))
-                .ml(px(GAP))
+                .ml(zpx(GAP))
                 .h(percentage(1.0))
                 .flex_shrink_0()
                 .flex_row()
@@ -1762,10 +1828,19 @@ pub fn history() -> impl IntoElement {
         }
     });
     let width = signal(None::<f32>);
+    // The zoom stepped, and the columns settle at their new widths.
+    let settling = stored(false);
+    effect(move || {
+        t::z();
+        settling.replace(true);
+        set_timeout(Duration::from_millis(150), move || {
+            settling.replace(false);
+        });
+    });
     let mark = move || store.hubbing().on_github.get();
     let author_display = move || prefs.get(|s| s.author_display);
-    let fit = computed(move || resolve_cols(width.get(), cols.get(), store.lanes.get(), author_display(), mark()));
-    let skeleton_fit = computed(move || resolve_cols(width.get(), cols.get(), 1, author_display(), mark()));
+    let fit = computed(move || fitted(width.get(), cols.get(), store.lanes.get(), author_display(), mark()));
+    let skeleton_fit = computed(move || fitted(width.get(), cols.get(), 1, author_display(), mark()));
     let shows = computed(move || match (store.loaded.get(), store.load_error.with(Option::is_some)) {
         (false, false) => Shows::Loading,
         (false, true) => Shows::Failed,
@@ -1855,7 +1930,7 @@ pub fn history() -> impl IntoElement {
                     },
                 )),
         )
-        .min_h(px(size::LIST_ROW))
+        .min_h(zpx(size::LIST_ROW))
         .on_layout(move |b: &Bounds<Points>| {
             let w = b.size.width.0;
             let Some(was) = width.get_untracked() else { return width.set(Some(w)) };
@@ -1864,7 +1939,8 @@ pub fn history() -> impl IntoElement {
             }
             // A jump (the side pane opening or closing, a zoom) glides
             // the columns; a drag follows the pointer.
-            if (w - was).abs() >= row_fit::JUMP {
+            // A zoom step moves them with the window, not along a glide.
+            if (w - was).abs() >= t::zf(row_fit::JUMP) && !settling.with(|s| *s) {
                 controls::glide(motion::BASE);
             }
             width.set(Some(w));
@@ -2064,10 +2140,10 @@ fn search_band(store: Store) -> impl IntoElement {
     };
     let arrive = motion().entering(motion::fade());
     view()
-        .px_3()
-        .pt_2()
-        .pb_2()
-        .gap_2()
+        .px(zpx(12.0))
+        .pt(zpx(8.0))
+        .pb(zpx(8.0))
+        .gap(zpx(8.0))
         .flex_shrink_0()
         .bg(move || theme().background)
         .role(AccessibilityRole::Group)
@@ -2077,7 +2153,7 @@ fn search_band(store: Store) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap_2()
+                .gap(zpx(8.0))
                 .child(scope_chip)
                 .child(search_field(
                     move || SharedString::from(search.scope.get().placeholder()),
@@ -2093,7 +2169,7 @@ fn search_band(store: Store) -> impl IntoElement {
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap_1()
+                .gap(zpx(4.0))
                 .child(branch_chip)
                 .child(author_chip)
                 .child(view().flex_1())
@@ -2107,8 +2183,31 @@ const SEARCH_SLOW: Duration = Duration::from_millis(motion::REVEAL_DELAY as u64)
 
 #[cfg(test)]
 mod tests {
-    use super::{format_date, wip_clear};
+    use super::{SUMMARY_MIN, format_date, resolve_cols, wip_clear};
     use crate::graph::layout_kinds;
+    use crate::settings::{AuthorDisplay, HistoryColumns};
+
+    #[test]
+    fn a_narrow_history_gives_the_summary_its_room_before_the_refs() {
+        let cols = HistoryColumns::default();
+        let d = AuthorDisplay::default();
+        for w in [150.0, 200.0, 270.0, 330.0, 420.0, 700.0] {
+            let c = resolve_cols(Some(w), cols, 3, d, false);
+            let room = w - super::GAP - c.refs - c.graph;
+            assert!(!c.author && !c.date && !c.id || w > 400.0, "meta columns go first at {w}");
+            if c.refs > 0.0 {
+                assert!(c.refs >= super::REFS_KEEP, "no sliver of refs at {w}");
+            }
+            if w >= 270.0 {
+                assert!(c.graph > 8.0 && room >= SUMMARY_MIN - 1.0, "graph and summary stay at {w}: {c:?}");
+            }
+        }
+        let tiny = resolve_cols(Some(125.0), cols, 3, d, false);
+        assert!(tiny.refs == 0.0 && tiny.graph >= super::GRAPH_KEEP, "a lane stays: {tiny:?}");
+        assert!(125.0 - super::GAP - tiny.graph >= 60.0, "and some summary: {tiny:?}");
+        let wide = resolve_cols(Some(1200.0), cols, 3, d, false);
+        assert_eq!(wide.refs, cols.refs, "a wide history keeps its refs width");
+    }
 
     #[test]
     fn the_work_in_progress_line_reaches_head_through_a_newer_stash() {

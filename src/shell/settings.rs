@@ -21,7 +21,8 @@ use crate::ui::controls::{
     settings_page as page, swatch, switch, tool_button, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
-use crate::ui::theme::{self as t, motion, typography::Type};
+use crate::ui::theme::zpx;
+use crate::ui::theme::{self as t, motion, typography::Type, zoom};
 use crate::workspace::{Repo, Workspace, workspace};
 
 /// The list's width, beside the page.
@@ -59,16 +60,21 @@ pub fn settings_page() -> impl IntoElement {
     });
     let arrive = motion().entering(motion::fade());
     let band = view()
-        .h(px(t::TOOLBAR_H))
+        .h(zpx(t::TOOLBAR_H))
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .justify_end()
-        .px_3()
+        .px(zpx(12.0))
         .window_drag(true)
         .child(with_hint(tool_button(Icon::Close, "Close settings", move || prefs.close()), "Close settings (Esc)"));
-    let list =
-        view().w(px(PAGES_W)).flex_shrink_0().px_3().pt_2().child(Type::Eyebrow.apply(text("SETTINGS")).px_2().pb_2()).child(page_list(
+    let list = view()
+        .w(zpx(PAGES_W))
+        .flex_shrink_0()
+        .px(zpx(12.0))
+        .pt(zpx(8.0))
+        .child(Type::Eyebrow.apply(text("SETTINGS")).px(zpx(8.0)).pb(zpx(8.0)))
+        .child(page_list(
             "Settings pages",
             Page::ALL.into_iter().map(|p| (glyph(p), p.title())).collect(),
             move || prefs.page.get().index(),
@@ -90,7 +96,7 @@ pub fn settings_page() -> impl IntoElement {
             scroll()
                 .flex_1()
                 .bind_motion(&arrive)
-                .child(view().w_full().max_w(px(560.0 + 64.0)).px_8().pt_2().pb_12().child(body))
+                .child(view().w_full().max_w(zpx(560.0 + 64.0)).px(zpx(32.0)).pt(zpx(8.0)).pb(zpx(48.0)).child(body))
                 .into_element()
         })
     });
@@ -119,7 +125,7 @@ fn note(prefs: Prefs) -> impl IntoElement {
         move || message().is_some(),
         move || {
             let arrive = motion().entering(motion::rise());
-            Type::Meta.apply(text(move || SharedString::from(message().unwrap_or_default()))).mt_2().bind_motion(&arrive)
+            Type::Meta.apply(text(move || SharedString::from(message().unwrap_or_default()))).mt(zpx(8.0)).bind_motion(&arrive)
         },
     )
 }
@@ -147,13 +153,20 @@ fn appearance(prefs: Prefs) -> View {
         None,
     );
     let accent = move || prefs.get(|s| s.accent);
-    let swatches = nsh_base::radio_group().accessibility_label("Accent").flex_row().items_center().gap_3().self_start().children(
+    let swatches = nsh_base::radio_group().accessibility_label("Accent").flex_row().items_center().gap(zpx(12.0)).self_start().children(
         t::Accent::ALL
             .into_iter()
             .map(|a| swatch(a, move || accent() == a, move || prefs.update(|s| s.accent = a)).into_element())
             .collect::<Vec<_>>(),
     );
     let name = Type::Meta.apply(text(move || accent().name()));
+    let zoom_mode = choice(
+        "Zoom",
+        zoom::LABELS.into_iter().map(|l| (None, l, l)).collect(),
+        move || prefs.get(|s| zoom::index(s.zoom)),
+        move |i| prefs.zoom_to(zoom::STEPS[i]),
+        None,
+    );
     let author_selected = move || {
         let chosen = prefs.get(|s| s.author_display);
         AuthorDisplay::ALL.iter().position(|a| *a == chosen).unwrap_or(0)
@@ -176,7 +189,8 @@ fn appearance(prefs: Prefs) -> View {
         note(prefs),
         [
             view().child(looks),
-            setting("Accent", None, view().gap_2().child(swatches).child(name)),
+            setting("Accent", None, view().gap(zpx(8.0)).child(swatches).child(name)),
+            setting("Zoom", Some("Makes everything in the window larger or smaller. ⌘+ and ⌘− step through these; ⌘0 is 100%."), zoom_mode),
             setting("Author column", Some("How authors appear in the commit history."), author_mode),
             view().child(stashes),
         ],
@@ -204,7 +218,7 @@ fn repositories(prefs: Prefs, ws: Workspace) -> View {
     let open = view()
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap(zpx(8.0))
         .self_start()
         .child(button("Open repository…", Variant::Default, Size::Md, move || ws.pick()).element_ref(&open_ref))
         .child(button("Clone from GitHub…", Variant::Default, Size::Md, move || ws.ask_clone()));
@@ -221,7 +235,7 @@ fn repositories(prefs: Prefs, ws: Workspace) -> View {
             setting(
                 "Open repositories",
                 Some("Removing one closes its tab. The folder stays where it is."),
-                view().gap_2().child(list).child(open),
+                view().gap(zpx(8.0)).child(list).child(open),
             ),
             setting("Remotes", None, remotes(ws)),
             view().child(reopen),
@@ -279,7 +293,7 @@ fn remotes(ws: Workspace) -> impl IntoElement {
             None => add_ref.focus(),
         });
     });
-    let list = view().gap_1().child(each(
+    let list = view().gap(zpx(4.0)).child(each(
         rows,
         |r: &(u64, String, String)| r.clone(),
         move |r, _| {
@@ -341,7 +355,7 @@ fn remotes(ws: Workspace) -> impl IntoElement {
     .disabled(move || store().is_none_or(|s| s.busy.get() || !s.loaded.get()))
     .self_start();
     view()
-        .gap_2()
+        .gap(zpx(8.0))
         .child(of)
         .child(list)
         .child(note)
@@ -471,7 +485,7 @@ fn repo_row(
 
 fn git(prefs: Prefs, ws: Workspace) -> View {
     let pull = move || prefs.get(|s| s.pull);
-    let radios = nsh_base::radio_group().accessibility_label("Pull").gap_3().self_start().children(
+    let radios = nsh_base::radio_group().accessibility_label("Pull").gap(zpx(12.0)).self_start().children(
         PullStrategy::ALL
             .into_iter()
             .map(|p| radio(p.name(), p.description(), move || pull() == p, move || prefs.update(|s| s.pull = p)).into_element())
@@ -494,7 +508,7 @@ fn git(prefs: Prefs, ws: Workspace) -> View {
             setting(
                 "Fetch automatically",
                 Some("Fetches the shown repository in the background. Skipped while another git command runs."),
-                view().gap_2().child(fetch).child(status),
+                view().gap(zpx(8.0)).child(fetch).child(status),
             ),
             setting("Git", None, git_value(prefs)),
         ],
@@ -531,7 +545,7 @@ fn fetch_status(ws: Workspace) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(zpx(4.0))
         .bind_motion(&arrive)
         .child(icon(Icon::Alert, 12.0).text_color(move || theme().destructive).style_when(move || !line().1, Styled::hidden))
         .child(Type::Meta.apply(text(move || line().0)).flex_1().min_w(px(0.0)).number_of_lines(1))
@@ -544,7 +558,7 @@ fn git_value(prefs: Prefs) -> impl IntoElement {
             let path = git.path.clone().unwrap_or_default();
             let arrive = motion().entering(motion::fade());
             view()
-                .gap(px(2.0))
+                .gap(zpx(2.0))
                 .label(format!("{}, {path}", sentence(&git.version)))
                 .bind_motion(&arrive)
                 .child(Type::Body.apply(text(git.version.clone())))
@@ -552,10 +566,10 @@ fn git_value(prefs: Prefs) -> impl IntoElement {
                 .into_element()
         }
         Load::Ready(None) | Load::Failed(_) => view()
-            .gap_2()
+            .gap(zpx(8.0))
             .child(
                 view()
-                    .gap_1()
+                    .gap(zpx(4.0))
                     .child(Type::Body.apply(text("Git wasn't found")))
                     .child(Type::Meta.apply(text("githago runs the git on your PATH. Install Xcode's command line tools:"))),
             )
@@ -573,19 +587,19 @@ fn sentence(line: &str) -> String {
 fn github(prefs: Prefs) -> View {
     let again =
         move || button("Check again", Variant::Ghost, Size::Sm, move || prefs.check_sign_in()).disabled(move || prefs.checking.get());
-    let ask = move |command: &'static str| view().flex_row().items_center().gap_2().child(command_line(command)).child(again());
+    let ask = move |command: &'static str| view().flex_row().items_center().gap(zpx(8.0)).child(command_line(command)).child(again());
     let body = dynamic(move || {
         let arrive = motion().entering(motion::fade());
         let content = match prefs.sign_in.get() {
             Load::Loading => return after_delay(Type::Meta.apply(text("Checking…"))).into_element(),
             Load::Ready(SignIn::Accounts(accounts)) if accounts.iter().any(|a| a.valid) => view()
-                .gap_2()
+                .gap(zpx(8.0))
                 .children(accounts.into_iter().filter(|a| a.valid).map(|a| {
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_2()
-                        .min_h(px(28.0))
+                        .gap(zpx(8.0))
+                        .min_h(zpx(28.0))
                         .label(format!("Signed in to {} as {}", a.host, a.login))
                         .child(avatar(&a.login, &a.login, 20.0, Tone::Tint))
                         .child(Type::Body.apply(text(a.login.clone())).font_weight(FontWeight::MEDIUM).truncate().min_w(px(0.0)))
@@ -594,21 +608,21 @@ fn github(prefs: Prefs) -> View {
                 .child(Type::Meta.apply(text("githago uses the GitHub CLI's sign-in. It never sees a token."))),
             Load::Ready(SignIn::Accounts(accounts)) => {
                 let login = accounts.first().map(|a| a.login.clone()).unwrap_or_default();
-                view().gap_2().child(Type::Body.apply(text(format!("Sign-in for {login} has expired")))).child(ask("gh auth login"))
+                view().gap(zpx(8.0)).child(Type::Body.apply(text(format!("Sign-in for {login} has expired")))).child(ask("gh auth login"))
             }
             Load::Ready(SignIn::Missing) => view()
-                .gap_2()
+                .gap(zpx(8.0))
                 .child(
                     view()
-                        .gap_1()
+                        .gap(zpx(4.0))
                         .child(Type::Body.apply(text("GitHub CLI not installed")))
                         .child(Type::Meta.apply(text("Install it, then sign in."))),
                 )
                 .child(ask("brew install gh")),
             Load::Ready(SignIn::SignedOut) | Load::Failed(_) => view()
-                .gap_2()
+                .gap(zpx(8.0))
                 .label("Not signed in to GitHub")
-                .child(view().gap_1().child(Type::Body.apply(text("Not signed in"))).child(
+                .child(view().gap(zpx(4.0)).child(Type::Body.apply(text("Not signed in"))).child(
                     Type::Meta.apply(text("Pull requests and issues come from the GitHub CLI. Run this in Terminal, then check again.")),
                 ))
                 .child(ask("gh auth login")),

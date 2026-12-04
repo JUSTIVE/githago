@@ -12,6 +12,7 @@ use crate::shell::details::{file_list, first_files, glyph_of, loading, pane_head
 use crate::store::{Load, Prompt, PromptField, Store, store};
 use crate::ui::controls::{Size, Variant, button, file_row_bound, glyph_button, icon_button};
 use crate::ui::icons::Icon;
+use crate::ui::theme::zpx;
 use crate::ui::theme::{motion, typography::Type};
 
 /// Seconds since the epoch, now.
@@ -214,15 +215,15 @@ fn body(store: Store, id: String) -> impl IntoElement {
         view()
             .child(
                 view()
-                    .p_4()
+                    .p(zpx(16.0))
                     .child(Type::Title.apply(text(move || SharedString::from(label()))).selectable(true))
-                    .child(Type::Meta.apply(text(move || SharedString::from(meta()))).mt_1())
+                    .child(Type::Meta.apply(text(move || SharedString::from(meta()))).mt(zpx(4.0)))
                     .child(
                         view()
-                            .mt_4()
+                            .mt(zpx(16.0))
                             .flex_row()
                             .items_center()
-                            .gap_2()
+                            .gap(zpx(8.0))
                             .child(
                                 button("Pop", Variant::Primary, Size::Md, move || store.stash_op(pop_id.clone(), StashOp::Pop))
                                     .accessibility_label(move || Some(named("Pop")))
@@ -248,8 +249,8 @@ fn body(store: Store, id: String) -> impl IntoElement {
                 move || failed().is_some(),
                 move || {
                     view()
-                        .p_4()
-                        .gap_2()
+                        .p(zpx(16.0))
+                        .gap(zpx(8.0))
                         .items_start()
                         .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
                         .child(button("Try again", Variant::Ghost, Size::Sm, move || store.stash().retry.update(|n| *n += 1)))
@@ -261,7 +262,7 @@ fn body(store: Store, id: String) -> impl IntoElement {
                     .child(
                         pane_header(false)
                             .label(move || SharedString::from(format!("Changed files ({})", files.with(Vec::len))))
-                            .gap(px(6.0))
+                            .gap(zpx(6.0))
                             .child(Type::Eyebrow.apply(text("CHANGED FILES")))
                             .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
                             .child(view().flex_1())
@@ -274,7 +275,7 @@ fn body(store: Store, id: String) -> impl IntoElement {
                     )
                     .child(
                         view()
-                            .pb_2()
+                            .pb(zpx(8.0))
                             .child(file_list(first_files(files, all_files), move |f, at| stash_file(store, row_id.clone(), f, at, &refs)))
                             .child(show_all(files, all_files)),
                     ),
@@ -302,7 +303,7 @@ pub fn stash_pane() -> impl IntoElement {
         .child(
             pane_header(false)
                 .child(icon_button(Icon::Close, "Back to work in progress", move || store.select_stash(None)))
-                .child(Type::Heading.apply(text("Stash")).ml_1())
+                .child(Type::Heading.apply(text("Stash")).ml(zpx(4.0)))
                 .child(view().flex_1())
                 .child(Type::Mono.apply(text(name)).selectable(true)),
         )

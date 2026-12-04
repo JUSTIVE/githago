@@ -13,6 +13,7 @@ use crate::ui::controls::{
     skeleton_bar, status_glyph, status_tone,
 };
 use crate::ui::icons::Icon;
+use crate::ui::theme::zpx;
 use crate::ui::theme::{self as t, motion, size, typography::Type};
 
 /// The conflict glyph's tone (A11).
@@ -33,12 +34,12 @@ pub(super) fn change_glyph(change: Change) -> (Icon, fn() -> AdaptiveColor) {
 /// under it when `rule`.
 pub(super) fn pane_header(rule: bool) -> View {
     view()
-        .h(px(size::PANE_HEADER))
+        .h(zpx(size::PANE_HEADER))
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .gap_1()
-        .px_3()
+        .gap(zpx(4.0))
+        .px(zpx(12.0))
         .when(rule, |v| v.border_b_1().border_color(move || theme().border))
 }
 
@@ -58,10 +59,10 @@ pub(super) fn show_all(files: Memo<Vec<FileChange>>, all: Signal<bool>) -> impl 
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .pl_3()
-        .pr_3()
-        .h(px(size::LIST_ROW))
+        .gap(zpx(8.0))
+        .pl(zpx(12.0))
+        .pr(zpx(12.0))
+        .h(zpx(size::LIST_ROW))
         .style_when(move || all.get() || hidden() == 0, Styled::hidden)
         .child(Type::Meta.apply(text(move || SharedString::from(format!("{} more", hidden())))).tabular_nums())
         .child(button(
@@ -111,7 +112,7 @@ pub(super) fn file_list<R: IntoElement>(
         },
     )
     .keys(move || keys.get())
-    .estimated_item_size(px(size::LIST_ROW))
+    .estimated_item_size(zpx(size::LIST_ROW))
     .viewport(ListViewport::Parent)
     .element_ref(&list_ref);
     view().element_ref(&me).child(list)
@@ -346,7 +347,7 @@ pub(super) fn tree_list<R: IntoElement>(
         },
     )
     .keys(move || keys.get())
-    .estimated_item_size(px(size::LIST_ROW))
+    .estimated_item_size(zpx(size::LIST_ROW))
     .viewport(ListViewport::Parent)
     .element_ref(&list_ref);
     view().element_ref(&me).child(list)
@@ -411,13 +412,13 @@ fn commit_file(
 pub(super) fn loading() -> impl IntoElement {
     skeleton(
         view()
-            .p_4()
-            .gap_3()
-            .child(view().h(px(18.0)).justify_center().child(skeleton_bar(percentage(0.8))))
+            .p(zpx(16.0))
+            .gap(zpx(12.0))
+            .child(view().h(zpx(18.0)).justify_center().child(skeleton_bar(percentage(0.8))))
             .child(skeleton_bar(percentage(1.0)))
             .child(skeleton_bar(percentage(0.6)))
-            .child(view().h(px(16.0)))
-            .children((0..3).map(|_| view().h(px(size::LIST_ROW)).justify_center().child(skeleton_bar(percentage(0.5))))),
+            .child(view().h(zpx(16.0)))
+            .children((0..3).map(|_| view().h(zpx(size::LIST_ROW)).justify_center().child(skeleton_bar(percentage(0.5))))),
     )
 }
 
@@ -474,8 +475,8 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                 move || failed().is_some(),
                 move || {
                     view()
-                        .p_4()
-                        .gap_2()
+                        .p(zpx(16.0))
+                        .gap(zpx(8.0))
                         .items_start()
                         .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
                         .child(button("Try again", Variant::Ghost, Size::Sm, move || store.refresh()))
@@ -486,7 +487,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                     .style_when(move || !ready(), Styled::hidden)
                     .child(
                         view()
-                            .p_4()
+                            .p(zpx(16.0))
                             .child(
                                 Type::Title
                                     .apply(text(move || {
@@ -501,7 +502,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                                         let m = message();
                                         m.split_once('\n').map(|(_, rest)| rest.trim().to_owned()).unwrap_or_default()
                                     }))
-                                    .mt_2()
+                                    .mt(zpx(8.0))
                                     .selectable(true)
                                     .style_when(
                                         move || message().split_once('\n').is_none_or(|(_, r)| r.trim().is_empty()),
@@ -510,10 +511,10 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                             )
                             .child(
                                 view()
-                                    .mt_4()
+                                    .mt(zpx(16.0))
                                     .flex_row()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(zpx(8.0))
                                     .child(avatar(&commit.author, &commit.email, 28.0, Tone::Solid))
                                     .child(
                                         view()
@@ -529,7 +530,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                     .child(
                         pane_header(false)
                             .label(move || SharedString::from(format!("Changed files ({})", files.with(Vec::len))))
-                            .gap(px(6.0))
+                            .gap(zpx(6.0))
                             .child(Type::Eyebrow.apply(text("CHANGED FILES")))
                             .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
                             .child(view().flex_1())
@@ -540,7 +541,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                     )
                     .child(
                         view()
-                            .pb_2()
+                            .pb(zpx(8.0))
                             .child(dynamic(move || {
                                 let (row_commit, refs) = (row_commit.clone(), refs.clone());
                                 let shown = first_files(files, all_files);
@@ -598,13 +599,13 @@ pub(super) fn checks_list(c: &crate::github::CommitChecks) -> View {
         .child(
             pane_header(false)
                 .label(format!("Checks ({}), {spoken}", c.checks.len()))
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .child(Type::Eyebrow.apply(text("CHECKS")))
                 .child(Type::Meta.apply(text(c.checks.len().to_string())).tabular_nums())
                 .child(view().flex_1())
                 .child(fact_line(status_glyph(status), status_tone(status), spoken.clone())),
         )
-        .child(view().pb_2().children(c.checks.iter().map(|ch| {
+        .child(view().pb(zpx(8.0)).children(c.checks.iter().map(|ch| {
             let (s, _) = super::github::status_of(ch.state);
             check_row(s, &ch.name, ch.state.word(), ch.url.clone())
         })))
@@ -612,7 +613,7 @@ pub(super) fn checks_list(c: &crate::github::CommitChecks) -> View {
 
 /// `Parents`, then each parent's short id as a button that selects it.
 fn parents(store: Store, commit: &Commit) -> impl IntoElement {
-    let row = view().mt_3().flex_row().items_center().gap_1().child(Type::Meta.apply(text(if commit.parents.is_empty() {
+    let row = view().mt(zpx(12.0)).flex_row().items_center().gap(zpx(4.0)).child(Type::Meta.apply(text(if commit.parents.is_empty() {
         "Root commit"
     } else {
         "Parents"
@@ -650,7 +651,7 @@ pub fn details() -> impl IntoElement {
         .child(
             pane_header(false)
                 .child(icon_button(Icon::Close, "Back to work in progress", move || store.select(None)))
-                .child(Type::Heading.apply(text("Commit")).ml_1())
+                .child(Type::Heading.apply(text("Commit")).ml(zpx(4.0)))
                 .child(view().flex_1())
                 .child(Type::Mono.apply(text(short)).selectable(true))
                 .child(icon_button(Icon::Copy, "Copy commit sha", move || {

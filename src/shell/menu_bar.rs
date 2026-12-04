@@ -11,6 +11,7 @@ use crate::commands::{self, Command, FileSubject, Item, MenuState, OpMenu, Role}
 use crate::git::Remote;
 use crate::prefs::{Prefs, prefs};
 use crate::ui::controls::editing;
+use crate::ui::theme::zoom;
 use crate::workspace::{Workspace, workspace};
 
 /// The file File History and Blame would act on (tracked): the file view's,
@@ -56,6 +57,7 @@ pub(super) fn state(ws: Workspace, prefs: Prefs) -> MenuState {
         }),
         recent: ws.recent.with(|r| commands::recent_labels(r, std::env::var_os("HOME").map(std::path::PathBuf::from).as_deref())),
         rail_collapsed: prefs.get(|s| s.rail_collapsed),
+        zoom: commands::Zoom(prefs.get(|s| s.zoom)),
         pull: prefs.get(|s| s.pull),
         changes: store.map_or(0, |s| s.change_count()),
         newest_stash: store.and_then(|s| s.newest_stash()).map(|s| s.label()),
@@ -98,6 +100,9 @@ pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
         }
         Command::ClearRecent => ws.clear_recent(),
         Command::ToggleRail => prefs.update(|s| s.rail_collapsed = !s.rail_collapsed),
+        Command::ZoomIn => prefs.zoom_by(zoom::bigger),
+        Command::ZoomOut => prefs.zoom_by(zoom::smaller),
+        Command::ActualSize => prefs.zoom_to(zoom::DEFAULT),
         Command::CloseRepository => {
             if let Some(id) = ws.active.get_untracked() {
                 ws.close(id);
@@ -200,6 +205,12 @@ fn item(ws: Workspace, prefs: Prefs, entry: Item) -> MenuItem {
 pub fn menu_bar() {
     let ws = workspace();
     let prefs = prefs();
+    // ⌘+ is ⇧⌘=, which the Zoom In item's ⌘= does not match. Like the
+    // items, it acts in a text field too, and with a dialog up: the zoom is
+    // the window's.
+    on_key_with("mod+shift+=", KeyOptions { when: nsh_core::keymap::When::Always, ..KeyOptions::default() }, move |_| {
+        run(ws, prefs, Command::ZoomIn);
+    });
     if is_desktop() {
         effect(move || {
             let menus = commands::menu_bar(&state(ws, prefs));
@@ -222,7 +233,15 @@ pub fn menu_bar() {
         }
     }
     for (k, not_editing) in keys {
-        let when = if not_editing { nsh_core::keymap::When::NotEditing } else { nsh_core::keymap::When::Auto };
+        // The zoom keys are not editing keys: they work in a text field.
+        let zoom_key = matches!(k, "mod+0" | "mod+=" | "mod+-");
+        let when = if not_editing {
+            nsh_core::keymap::When::NotEditing
+        } else if zoom_key {
+            nsh_core::keymap::When::Always
+        } else {
+            nsh_core::keymap::When::Auto
+        };
         on_key_with(k, KeyOptions { when, ..KeyOptions::default() }, move |_| {
             let menus = untracked(|| commands::menu_bar(&state(ws, prefs)));
             let found = commands::shortcuts(&menus).into_iter().find(|(key, ..)| *key == k);

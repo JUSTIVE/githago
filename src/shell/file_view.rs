@@ -18,6 +18,7 @@ use crate::ui::controls::{
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, size, typography::Type};
+use crate::ui::theme::{zpx, zpx_text};
 
 /// The file shown and its lens, now.
 fn open_path(store: Store) -> String {
@@ -35,7 +36,7 @@ fn back(store: Store, moves: DiffMotion) {
         moves.history.play(motion::enter(
             motion::FAST,
             Easing::EaseOut,
-            &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, -motion::SLIDE)],
+            &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, -motion::slide())],
         ));
     }
 }
@@ -68,7 +69,7 @@ fn header(store: Store, moves: DiffMotion) -> impl IntoElement {
     let more = element_ref();
     let history = move || lens(store) == Lens::History;
     pane_header(true)
-        .gap_2()
+        .gap(zpx(8.0))
         .child(icon_button(Icon::Back, "Back to history", move || back(store, moves)))
         .child(
             view()
@@ -81,11 +82,17 @@ fn header(store: Store, moves: DiffMotion) -> impl IntoElement {
         )
         .child(Type::Meta.apply(text(origin)).truncate().min_w(px(0.0)).flex_shrink(1.0))
         .child(view().flex_1())
-        .child(view().flex_row().gap_1().style_when(move || !history(), Styled::hidden).child(crate::shell::diff::layout_segments(store)))
         .child(
             view()
                 .flex_row()
-                .gap_1()
+                .gap(zpx(4.0))
+                .style_when(move || !history(), Styled::hidden)
+                .child(crate::shell::diff::layout_segments(store)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(zpx(4.0))
                 .role(AccessibilityRole::Radiogroup)
                 .label("File view")
                 .child(segment(Icon::Clock, "History", history, move || store.set_lens(Lens::History)))
@@ -138,10 +145,12 @@ fn history_body(store: Store) -> impl IntoElement {
         .flex_1()
         .min_h(px(0.0))
         // The diff ends above the floating dock.
-        .pb(px(crate::ui::theme::dock::CLEARANCE))
+        .pb(zpx(crate::ui::theme::dock::CLEARANCE))
         .bind_motion(&arrive)
         .child(
             diff_view()
+                .font_size(zpx_text(13.0))
+                .line_height(zpx(size::DIFF_LINE))
                 .patch(patch)
                 .layout(move || crate::shell::diff::layout(store))
                 .flex_1()
@@ -153,17 +162,17 @@ fn history_body(store: Store) -> impl IntoElement {
 /// Twelve skeleton lines of a blame: gutter bars of 48 and 72 and code
 /// bars of varying length.
 fn blame_skeleton() -> impl IntoElement {
-    skeleton(view().pt_2().children((0..12).map(|i| {
+    skeleton(view().pt(zpx(8.0)).children((0..12).map(|i| {
         let code = [0.5, 0.35, 0.62, 0.28, 0.44, 0.55][i % 6];
         view()
-            .h(px(size::DIFF_LINE))
+            .h(zpx(size::DIFF_LINE))
             .flex_row()
             .items_center()
-            .pl_3()
-            .child(skeleton_bar(px(48.0)))
-            .child(view().w(px(8.0)))
-            .child(skeleton_bar(px(72.0)))
-            .child(view().w(px(blame_gutter::WIDTH - 12.0 - 48.0 - 8.0 - 72.0 + 52.0)))
+            .pl(zpx(12.0))
+            .child(skeleton_bar(zpx(48.0)))
+            .child(view().w(zpx(8.0)))
+            .child(skeleton_bar(zpx(72.0)))
+            .child(view().w(zpx(blame_gutter::WIDTH - 12.0 - 48.0 - 8.0 - 72.0 + 52.0)))
             .child(skeleton_bar(percentage(code)))
     })))
 }
@@ -310,7 +319,7 @@ fn blame_list(store: Store, blame: Blame) -> impl IntoElement {
             )
         },
     )
-    .estimated_item_size(px(size::DIFF_LINE))
+    .estimated_item_size(zpx(size::DIFF_LINE))
     .viewability(Viewability { item_visible_threshold: Some(Percentage(1.0)), ..Viewability::default() })
     .on_viewable_items_change(move |v: &ViewableItems| {
         visible.replace(v.viewable);
@@ -350,7 +359,7 @@ fn blame_list(store: Store, blame: Blame) -> impl IntoElement {
         .on_blur(move || focused.set(false))
         .role(AccessibilityRole::List)
         .label(format!("Blame of {path} at {at_label}"))
-        .child(view().w(px(width)).h(percentage(1.0)).child(list))
+        .child(view().w(zpx(width)).h(percentage(1.0)).child(list))
 }
 
 /// Blame: its lines, or why there are none. Built again as its shape
@@ -389,12 +398,12 @@ fn blame_body(store: Store) -> impl IntoElement {
 
 /// A pane's failure: git's line in `destructive` Meta and Try again.
 fn failed(store: Store, message: impl Fn() -> SharedString + 'static) -> View {
-    view().p_4().gap_2().items_start().child(Type::Meta.apply(text(message)).text_color(move || theme().destructive)).child(button(
-        "Try again",
-        Variant::Ghost,
-        Size::Sm,
-        move || store.retry_file(),
-    ))
+    view()
+        .p(zpx(16.0))
+        .gap(zpx(8.0))
+        .items_start()
+        .child(Type::Meta.apply(text(message)).text_color(move || theme().destructive))
+        .child(button("Try again", Variant::Ghost, Size::Sm, move || store.retry_file()))
 }
 
 /// The middle pane while a file is shown: its header, then the History
@@ -405,7 +414,7 @@ pub fn file_pane(moves: DiffMotion) -> impl IntoElement {
     let arrive = motion().entering(motion::enter(
         motion::BASE,
         Easing::EaseOut,
-        &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::TRAVEL)],
+        &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::travel())],
     ));
     let lens = computed(move || lens(store));
     view().flex_1().min_w(px(0.0)).bind_motion(&arrive).bg(move || theme().background).child(header(store, moves)).child(dynamic(
@@ -469,13 +478,13 @@ fn history_skeleton() -> impl IntoElement {
     skeleton(view().children((0..6).map(|i| {
         let w = [0.7, 0.5, 0.6][i % 3];
         view()
-            .h(px(44.0))
+            .h(zpx(44.0))
             .flex_row()
             .items_center()
-            .gap_2()
-            .px_3()
-            .child(view().size(px(20.0)).rounded_full().bg(t::skeleton))
-            .child(view().flex_1().gap_2().child(skeleton_bar(percentage(w))).child(skeleton_bar(px(120.0))))
+            .gap(zpx(8.0))
+            .px(zpx(12.0))
+            .child(view().size(zpx(20.0)).rounded_full().bg(t::skeleton))
+            .child(view().flex_1().gap(zpx(8.0)).child(skeleton_bar(percentage(w))).child(skeleton_bar(zpx(120.0))))
     })))
 }
 
@@ -542,9 +551,9 @@ pub fn file_history_pane() -> impl IntoElement {
         .border_color(move || theme().border)
         .child(
             pane_header(false)
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .child(icon_button(Icon::Close, "Close file history", move || store.close_file()))
-                .child(Type::Eyebrow.apply(text("FILE HISTORY")).ml_1())
+                .child(Type::Eyebrow.apply(text("FILE HISTORY")).ml(zpx(4.0)))
                 .child(Type::Meta.apply(text(count_text)).tabular_nums()),
         )
         .child(when(loading, || after_delay(history_skeleton())))
@@ -562,7 +571,7 @@ pub fn file_history_pane() -> impl IntoElement {
                 .child(
                     virtual_list(move || list.with(Vec::len), move |at| history_row(store, list, at, focused))
                         .keys(move || list.with(|l| l.iter().map(|f| f.commit.id.clone()).collect::<Vec<_>>()))
-                        .estimated_item_size(px(44.0))
+                        .estimated_item_size(zpx(44.0))
                         .viewability(Viewability { item_visible_threshold: Some(Percentage(1.0)), ..Viewability::default() })
                         .on_viewable_items_change(move |v: &ViewableItems| {
                             visible.replace(v.viewable);

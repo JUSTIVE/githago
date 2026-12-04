@@ -10,11 +10,12 @@ use crate::shell::KeyRefs;
 use crate::shell::details::{Leaving, file_list, first_files, glyph_of, pane_header, path_of, show_all, tree_list};
 use crate::store::{FileGroup, FileView, Store, store};
 use crate::ui::controls::{
-    Size, Variant, button, checkbox, empty_state, file_row_at, glide, hint_bound, icon_button, icon_button_bound, section_header, segment,
-    skeleton, skeleton_bar, tracks_editing,
+    Size, Variant, button, checkbox, empty_state, file_row_at, glide, hint_bound, icon_button, icon_button_bound, keep_place_on_zoom,
+    section_header, segment_compact, skeleton, skeleton_bar, tracks_editing,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
+use crate::ui::theme::{zpx, zpx_text};
 
 const SUMMARY_MAX: usize = 72;
 
@@ -103,6 +104,11 @@ fn name_files(paths: &[&str]) -> String {
         _ => format!("{} and {} more files", paths[..SHOWN].join(", "), paths.len() - SHOWN),
     }
 }
+
+/// The header's width (points at 100 %) under which the files count goes.
+const HEADER_COUNT: f32 = 330.0;
+/// ... and under which the Path / Tree segments are their glyphs alone.
+const HEADER_WORDS: f32 = 290.0;
 
 /// Asks before Discard throws `discard`'s changes away, naming the files;
 /// a copy goes on the stash list first, which the alert says.
@@ -476,10 +482,10 @@ fn skeleton_rows() -> impl IntoElement {
         view()
             .flex_row()
             .items_center()
-            .gap_2()
-            .h(px(size::LIST_ROW))
-            .px_3()
-            .child(view().size(px(size::GLYPH_SM)).rounded(radius::sm()).bg(t::skeleton))
+            .gap(zpx(8.0))
+            .h(zpx(size::LIST_ROW))
+            .px(zpx(12.0))
+            .child(view().size(zpx(size::GLYPH_SM)).rounded(radius::sm).bg(t::skeleton))
             .child(skeleton_bar(percentage(w)))
     })))
 }
@@ -497,9 +503,9 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
     let header = section_header(title, move || files.with(Vec::len), open, true).element_ref(&header_ref);
     let all = signal(false);
     view()
-        .pb_2()
+        .pb(zpx(8.0))
         .child(
-            view().flex_row().items_center().pr_3().child(header.flex_1()).child(
+            view().flex_row().items_center().pr(zpx(12.0)).child(header.flex_1().min_w(px(0.0)).overflow_hidden()).child(
                 button(action, Variant::Ghost, Size::Sm, move || side.act(store, Vec::new()))
                     .disabled(move || store.busy.get())
                     .style_when(move || side == Side::Conflicted || files.with(Vec::is_empty), Styled::hidden),
@@ -569,12 +575,14 @@ fn composer(store: Store) -> impl IntoElement {
         .flex_shrink_0()
         .border_t_1()
         .border_color(move || theme().border)
-        .p_3()
-        .gap_2()
+        .p(zpx(12.0))
+        // Room for the dock when it covers the pane.
+        .pb(super::dock::pane_clearance(12.0))
+        .gap(zpx(8.0))
         .child(checkbox("Amend previous commit", move || store.amend.get(), move |_| store.toggle_amend()))
         .child(
             view()
-                .rounded(radius::md())
+                .rounded(radius::md)
                 .bg(move || theme().secondary)
                 .border_1()
                 .border_color(move || theme().secondary)
@@ -585,7 +593,7 @@ fn composer(store: Store) -> impl IntoElement {
                     view()
                         .flex_row()
                         .items_center()
-                        .pr_3()
+                        .pr(zpx(12.0))
                         .child(
                             tracks_editing(input())
                                 .value(move || store.summary.get())
@@ -595,9 +603,10 @@ fn composer(store: Store) -> impl IntoElement {
                                 .placeholder_color(|| color(theme().muted_foreground))
                                 .caret_color(|| color(theme().primary))
                                 .flex_1()
-                                .h(px(size::LG))
-                                .px_3()
-                                .text_sm(),
+                                .h(zpx(size::LG))
+                                .px(zpx(12.0))
+                                .text_size(zpx_text(14.0))
+                                .line_height(zpx_text(20.0)),
                         )
                         .child(
                             Type::Meta
@@ -615,10 +624,11 @@ fn composer(store: Store) -> impl IntoElement {
                         .placeholder_color(|| color(theme().muted_foreground))
                         .caret_color(|| color(theme().primary))
                         .multiline(true)
-                        .h(px(96.0))
-                        .px_3()
-                        .py_1()
-                        .text_sm(),
+                        .h(zpx(96.0))
+                        .px(zpx(12.0))
+                        .py(zpx(4.0))
+                        .text_size(zpx_text(14.0))
+                        .line_height(zpx_text(20.0)),
                 ),
         )
         .child(commit.w_full())
@@ -665,6 +675,12 @@ pub fn changes() -> impl IntoElement {
     let clean = computed(move || store.loaded.get() && count() == 0 && !store.amend.get());
     // Coming back from a commit's details: a cross-fade.
     let arrive = motion().entering(motion::fade());
+    let list_at = element_ref();
+    // The header's width at 100 %: in a narrow pane its parts give way in
+    // order (the count, then the segments' words), so Discard stays in it.
+    let header_w = signal(f32::INFINITY);
+    let no_count = move || header_w.get() < HEADER_COUNT;
+    let compact = move || header_w.get() < HEADER_WORDS;
     view()
         .flex_1()
         .flex_shrink_0()
@@ -674,8 +690,14 @@ pub fn changes() -> impl IntoElement {
         .border_color(move || theme().border)
         .child(
             pane_header(false)
-                .gap(px(6.0))
-                .child(Type::Heading.apply(text("Changes")))
+                .gap(zpx(6.0))
+                .on_layout(move |b: &Bounds<Points>| {
+                    let w = b.size.width.0 / t::z();
+                    if (header_w.get_untracked() - w).abs() > 0.5 {
+                        header_w.set(w);
+                    }
+                })
+                .child(Type::Heading.apply(text("Changes")).truncate().min_w(px(0.0)).flex_shrink(1.0))
                 .child(
                     Type::Meta
                         .apply(text(move || match count() {
@@ -683,24 +705,26 @@ pub fn changes() -> impl IntoElement {
                             n => format!("{n} files"),
                         }))
                         .tabular_nums()
-                        .style_when(move || count() == 0, Styled::hidden),
+                        .style_when(move || count() == 0 || no_count(), Styled::hidden),
                 )
                 .child(view().flex_1())
-                .child(segment(
+                .child(segment_compact(
                     Icon::List,
                     "Path",
                     move || store.file_view() == FileView::Path,
                     move || {
                         store.set_file_view(FileView::Path);
                     },
+                    compact,
                 ))
-                .child(segment(
+                .child(segment_compact(
                     Icon::Tree,
                     "Tree",
                     move || store.file_view() == FileView::Tree,
                     move || {
                         store.set_file_view(FileView::Tree);
                     },
+                    compact,
                 ))
                 .child(
                     view()
@@ -718,7 +742,7 @@ pub fn changes() -> impl IntoElement {
                                 confirm_discard(store, Discard { files, all: true });
                             })
                             .disabled(move || store.busy.get() || count() == 0 || had_conflicts.get())
-                            .ml_1(),
+                            .ml(zpx(4.0)),
                         ),
                 ),
         )
@@ -741,7 +765,7 @@ pub fn changes() -> impl IntoElement {
                 .min_h(px(0.0))
                 .style_when(move || clean.get(), Styled::hidden)
                 .child(
-                    scroll().flex_1().child(
+                    scroll().flex_1().element_ref(&list_at).on_scroll(keep_place_on_zoom(list_at)).child(
                         view()
                             // Room for the dock when it covers the pane.
                             .pb(super::dock::pane_clearance(8.0))

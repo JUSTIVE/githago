@@ -164,6 +164,19 @@ everystate AvatarCache.tla                                                 # a v
 everystate -config AvatarCacheRekey.cfg AvatarCache.tla                    # a variant (clearing the map forgets the answered checks too): passes
 everystate -config AvatarCacheAsWritten.cfg AvatarCache.tla                # the code before (avatars cleared past AVATARS_MAX, checks kept): must exit 12 (Portrait; fixed)
 everystate -config AvatarCacheEvict.cfg AvatarCache.tla                    # the code (past AVATARS_MAX only the listed rows' authors stay): passes
+everystate -config ZoomPill.cfg ZoomPill.tla                             # the code (shell::zoom_indicator, with motion): passes
+everystate -config ZoomPillReduced.cfg ZoomPill.tla                      # the code under reduced motion: passes
+everystate -config ZoomPillUnchecked.cfg ZoomPill.tla                    # mutation (the hold's step == mine test dropped): must exit 12 (ShownDuringHold)
+everystate -config ZoomPillFadeUnchecked.cfg ZoomPill.tla                # mutation (the fade task's step == mine test dropped): must exit 12 (ShownDuringHold)
+everystate -config ZoomSettleAsWritten.cfg ZoomSettle.tla                # the code (history's `settling`, keys every 2 frames, layouts within 2): must exit 12 (NoGlideOnZoom; open finding)
+everystate -config ZoomSettleAsWrittenTwoPresses.cfg ZoomSettle.tla      # the code (two presses about 117 ms apart): must exit 12 (NoGlideOnZoom; open finding)
+everystate -config ZoomSettleAsWrittenSlow.cfg ZoomSettle.tla            # the code (one press, layout 10 frames late): must exit 12 (NoGlideOnZoom; open finding)
+everystate -config ZoomSettleChoiceAsWritten.cfg ZoomSettle.tla          # the code (choice's 100 ms `settle`): must exit 12 (NoGlideOnZoom; open finding)
+everystate -config ZoomSettleGen.cfg ZoomSettle.tla                      # suggested fix A (a timer clears only its own step's flag), layouts within 2 frames: passes
+everystate -config ZoomSettleGenSlow.cfg ZoomSettle.tla                  # fix A with a layout 10 frames late: must exit 12 (NoGlideOnZoom)
+everystate -config ZoomSettle.cfg ZoomSettle.tla                         # suggested fix B (on_layout compares the zoom it last laid out at; no timer): passes
+everystate -config ZoomAnchorAsWritten.cfg ZoomAnchor.tla                # the code (commit_list's re-scroll to visible.0): must exit 12 (TopKept; open finding)
+everystate -config ZoomAnchor.cfg ZoomAnchor.tla                         # suggested fix (first row in view with its cut, or no re-scroll): passes
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -222,6 +235,9 @@ mean something.
 | `TakeConfirm` | `changes::confirm_take` / `operation::edited_since_stop` (at the click, on a blocking thread: the work-tree file's cleaned blob against `merge-file --object-id` of the index stages with the labels and marker size of the file's own markers, or a side's stage; anything not shown to be git's counts as edited), `Store::take_file` / `operation::take_file` (`src/shell/changes.rs`, `src/operation.rs`, `src/store.rs`); lazy tabs (a hidden tab is not read, `Watcher.tla`) | a Take never replaces the user's edits to the file without the red confirm | 2026-12-01, rigor review of everyday git part 2, second round, then its fix (uncommitted on `fb78fca`), `MaxV = 5`: `TakeConfirmStages.cfg` (the code: no map, compare with git's conflict from the index stages; the stop made while the tab was hidden) passes (161 distinct states); `TakeConfirm.cfg` (mutation, the code before: `Store::note_conflicts` hashed the file when the first applied read listed it) exits 12 on `NoSilentReplace`: Stop, Edit, Show, ReadStart, ReadApply (the hash recorded is of the edited file), Take with no confirm; `TakeConfirmShown.cfg` (that mutation with githago reading from the start and edits only after the window lists the conflict) passes (104 distinct states). `src/operation.rs` `a_conflict_as_git_wrote_it_is_not_edited` checks the comparison for merge, diff3, zdiff3, a rebase and `checkout -m`. Left out: `take_region` (it compares the whole diff shown) |
 | `TakeConfirmWindow` | `changes::confirm_take` (blocking `operation::edited_since_stop`, then the confirm if edited), `Store::take_file` -> `run_then` -> `operation::take_file` (`src/shell/changes.rs`, `src/store.rs`, `src/operation.rs`) | a Take never replaces the user's edits to the file without the red confirm, with the check and the take as two steps | 2026-12-01, rigor review of everyday git part 2, third round, `MaxV = 4`: `TakeConfirmWindow.cfg` (the code) exits 12 on `NoSilentReplace`: Click, Check (file as git wrote it: no confirm), Edit (an editor's save or autosave lands while take_file is queued, e.g. behind a background fetch's stop), Apply (`checkout --theirs` overwrites the edit, no confirm). `TakeConfirmWindowRecheck.cfg` (re-hash in the work closure, refuse when it differs) passes (34 distinct states). Left out: the confirm-answered path (the user agreed to replace; an edit after that is replaced too, as in the code) |
 | `BranchDeleteWindow` | `Confirmed::delete` (`src/git.rs`: `Tips::read`, `git worktree list`, `git update-ref -d refs/heads/<name> <tip>`), run by `Store::start` | as `BranchDelete`: a delete that leaves commits unreachable has had "Delete anyway" on an alert naming that many | 2026-12-01, rigor review of everyday git part 1's second fix round, `MaxUnmerged = 2`, two moves: `BranchDeleteWindow.cfg` (the code) exits 12 on `ForceNamed`: the count is 0, the recheck passes, a terminal `git reset --hard HEAD~1` on HEAD's branch (or a terminal `git fetch` rewinding the upstream) lands before `update-ref -d`, whose compare covers the branch's tip only; the branch goes with 1 commit on no other ref and no red alert. `BranchDelete.tla` folds the recheck and the delete into one step, so it did not see this. The window is a few milliseconds (two git processes) and the commit stays in HEAD's (or the remote-tracking ref's) reflog. `BranchDeleteWindowAtomic.cfg` (one `git update-ref --stdin` transaction: `verify HEAD <oid>`, `verify <upstream> <oid>`, `delete refs/heads/<name> <tip>`) passes (90 distinct states) |
+| `ZoomPill` | `shell::zoom_indicator` (`step` / `mine`, `m.reset()`, the `INDICATOR_HOLD` set_timeout, the exit's `end.await` task, `shown`) (`src/shell/mod.rs`), `Prefs::zoom_to` bumping `zoomed` (`src/prefs.rs`) | while the newest step's hold runs the pill is on screen, never fading or gone (`ShownDuringHold`); once every hold, fade and animation is over it is unmounted (`GoneWhenQuiet`); not shown before a step (`NotAtLaunch`) | 2026-12-04, review of the UI zoom (uncommitted on `e1f2c7f`, worktree `githago-zoom`), `MaxSteps = 3`: `ZoomPill.cfg` (the code, with motion) passes (58 distinct states), `ZoomPillReduced.cfg` passes (15); mutations `ZoomPillUnchecked.cfg` (the hold's `step != mine` return dropped) and `ZoomPillFadeUnchecked.cfg` (the fade task's test dropped) exit 12 on `ShownDuringHold`. The `zoom-pill` scene's hold, the label's text and the timer's length are left out; a reset's `end` is allowed to resolve or not |
+| `ZoomSettle` | `shell::history`'s `settling` (effect on `t::z()`, set_timeout 150 ms) and `on_layout`'s `controls::glide` on a width jump (`src/shell/history.rs`); the same pattern as `settle` in `controls::choice` (100 ms) (`src/ui/controls.rs`) | a zoom step never glides the history's columns (`NoGlideOnZoom`) | 2026-12-04, review of the UI zoom, time in 16.7 ms frames, up to 5 steps (80 % to 150 %): the code exits 12 on `NoGlideOnZoom` in `ZoomSettleAsWritten.cfg` (keys every 2 frames, layouts within 2: the first step's timer fires at frame 9, the fifth step came at frame 8, its layout at 10 glides), `ZoomSettleAsWrittenTwoPresses.cfg` (a second press 7 frames after the first, its layout 2 frames later), `ZoomSettleAsWrittenSlow.cfg` (one press, layout 10 frames late) and `ZoomSettleChoiceAsWritten.cfg` (choice's 6-frame settle); fix A, a generation (`ZoomSettleGen.cfg`) passes (18415 distinct states) but `ZoomSettleGenSlow.cfg` exits 12; fix B, comparing the zoom in `on_layout` (`ZoomSettle.cfg`) passes with layouts up to 10 frames late (158291). Only zoom-caused layouts are modelled: a side pane opened inside the 150 ms (which the flag also keeps from gliding) is left out |
+| `ZoomAnchor` | `commit_list`'s effect on `t::z()` (`visible` from `on_viewable_items_change` at `item_visible_threshold: 1.0`, `scroll_to_index(top, 0 %, 0)` in set_timeout(ZERO)) (`src/shell/history.rs`); nsh's list keeping its first visible row on a size change (`core/list.rs` `set_estimated` / `keep_in_place`) | a zoom step keeps the commit at the top of the history at the top (`TopKept`) | 2026-12-04, review of the UI zoom, `Rows = 3`, `MaxSteps = 2`: `ZoomAnchorAsWritten.cfg` (the code) exits 12 (142 distinct states): the top row partly scrolled out, a step scrolls the first row in full view (the next one) to the top; `ZoomAnchor.cfg` (the first row in view with its cut, a suggested fix) passes (3204). Row heights and pixel offsets are abstracted to "cut or not"; the diff's, sidebar's and changes' scrollers (no re-anchor at all) are left out |
 
 All the configurations above were rerun in the rigor review of the safety
 batch (uncommitted on `d766067`), with the results each row gives. The
@@ -262,6 +278,28 @@ its generations are unchanged (`StoreRefresh`).
   thousands of rows below its stash, so the cut left all 29 standing alone.
   A stash now connects whenever its base is among the loaded rows, and only
   one whose base is not loaded stands alone (no lane to the bottom edge).
+
+- **ZoomSettle: a zoom step can glide the history's columns** (minor;
+  `ZoomSettleAsWritten.cfg`, `ZoomSettleAsWrittenTwoPresses.cfg`,
+  `ZoomSettleAsWrittenSlow.cfg`, exit 12 on `NoGlideOnZoom`). `settling` is
+  set by every step and cleared by every step's 150 ms timer, with no
+  generation. A step's layout that lands after an earlier step's timer
+  (two presses about 120 to 150 ms apart, or ⌘= held across 80 % to 150 %
+  with a layout over about two frames, or any layout slower than 150 ms)
+  sees `settling` false and calls `controls::glide(BASE)`. `choice`'s
+  100 ms `settle` (Settings' fill) has the same shape
+  (`ZoomSettleChoiceAsWritten.cfg`). Fix: drop the timers; in `on_layout`
+  keep the zoom the last width was laid out at and glide only when it is
+  unchanged (`ZoomSettle.cfg` passes); in `choice`, the same against the
+  frames' zoom.
+
+- **ZoomAnchor: a step from a partly scrolled history moves it by a row**
+  (minor; `ZoomAnchorAsWritten.cfg`, exit 12 on `TopKept`). `visible` holds
+  the rows in full view (threshold 1.0), so the re-scroll puts the second
+  row at the top and the partly shown top row goes. nsh's list already keeps
+  its first visible row on the size change. Fix: anchor the first row in
+  view and its cut (scaled by z_new / z_old), or drop the re-scroll after
+  checking nsh keeps it (`ZoomAnchor.cfg` passes).
 
 - **StashLanes: a merge after a stash takes the stash's lane** (fixed in
   e1f2c7f: the fork loop skips `dashing` lanes, so `StashLanesFix.cfg` is

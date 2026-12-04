@@ -30,6 +30,7 @@
 //! | `rail-collapsed-recents` | `open-recents` beside the folded rail |
 //! | `insights` | the Insights page, all time on the current branch (docs/design/insights.md) |
 //! | `insights-all` | the Insights page, all time on all branches |
+//! | `zoom-pill` | the zoom at 125 % and its percentage pill, held for good (docs/design/ui-zoom.md) |
 //! | `insights-loading` | the Insights page with its first read held for good: the skeleton |
 
 use std::time::Duration;
@@ -47,6 +48,12 @@ pub fn entrance_at() -> Option<f32> {
         Ok("entrance-60") => Some(0.6),
         _ => None,
     }
+}
+
+/// Whether the zoom's percentage pill stays for good (`zoom-pill`), for a
+/// shot of it.
+pub fn holds_zoom_pill() -> bool {
+    std::env::var("GITHAGO_SCENE").as_deref() == Ok("zoom-pill")
 }
 
 /// Before the workspace is made: whether to start with no tabs
@@ -70,6 +77,11 @@ pub fn apply_root() {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
     if scene.starts_with("rail-collapsed") || scene == "open-recents" {
         rail_scene(&scene);
+        return;
+    }
+    if scene == "zoom-pill" {
+        let prefs = crate::prefs::prefs();
+        set_timeout(Duration::from_millis(1500), move || prefs.zoom_to(1.25));
         return;
     }
     if !scene.starts_with("settings") {

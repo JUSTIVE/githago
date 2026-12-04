@@ -2742,13 +2742,8 @@ mod tests {
         let commits: Vec<Commit> = (0..n)
             .map(|i| Commit { id: format!("c{i}"), time: 1000 - i as i64, parents: vec![format!("c{}", i + 1)], ..Commit::default() })
             .collect();
-        let stash = |base: &str| Stash {
-            name: "stash@{0}".into(),
-            id: "s".into(),
-            time: 2000,
-            message: "On main: x".into(),
-            base: base.into(),
-        };
+        let stash =
+            |base: &str| Stash { name: "stash@{0}".into(), id: "s".into(), time: 2000, message: "On main: x".into(), base: base.into() };
         // The last loaded commit, hundreds of rows below the stash: joined.
         let woven = weave_stashes(&commits, &[stash(&format!("c{}", n - 1))], true).unwrap();
         assert_eq!(woven[0].parents, [format!("c{}", n - 1)]);

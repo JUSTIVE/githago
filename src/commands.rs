@@ -4,6 +4,7 @@
 //! platform's menus and runs the commands.
 
 use crate::git::PullStrategy;
+use crate::ui::theme::zoom;
 
 /// A standard item the platform carries out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,11 @@ pub enum Command {
     /// View ▸ Collapse (or Expand) Repositories (⌃⌘S): the rail folds to
     /// its tabs' marks, or unfolds.
     ToggleRail,
+    /// View ▸ Actual Size (⌘0), Zoom In (⌘=, and ⌘+) and Zoom Out (⌘-): the
+    /// window's zoom, one step (docs/design/ui-zoom.md).
+    ActualSize,
+    ZoomIn,
+    ZoomOut,
     /// View ▸ File History (⇧⌘H) and Blame (⇧⌘B) of the file in view (A16).
     FileHistory,
     Blame,
@@ -100,10 +106,23 @@ pub struct Menu {
     pub items: Vec<Item>,
 }
 
+/// The window's zoom (1.0 is 100 %), 100 % by default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Zoom(pub f32);
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self(crate::ui::theme::zoom::DEFAULT)
+    }
+}
+
 /// What the menus follow.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[allow(clippy::struct_excessive_bools)] // independent facts of the window, not a state machine
 pub struct MenuState {
+    /// The window's zoom: Zoom In, Zoom Out and Actual Size are dimmed at
+    /// their limits.
+    pub zoom: Zoom,
     pub settings_shown: bool,
     /// A repository tab is shown (under Settings or not).
     pub repository: bool,
@@ -313,6 +332,10 @@ fn view(state: &MenuState, browsing: bool) -> Vec<Item> {
             true,
         ),
         Item::Separator,
+        action("Actual Size", Some("mod+0"), Command::ActualSize, (state.zoom.0 - zoom::DEFAULT).abs() > f32::EPSILON),
+        action("Zoom In", Some("mod+="), Command::ZoomIn, zoom::bigger(state.zoom.0).is_some()),
+        action("Zoom Out", Some("mod+-"), Command::ZoomOut, zoom::smaller(state.zoom.0).is_some()),
+        Item::Separator,
         action("Search History", Some("mod+f"), Command::SearchHistory, browsing),
         action(history, Some("mod+shift+h"), Command::FileHistory, file),
         action(blame, Some("mod+shift+b"), Command::Blame, file),
@@ -435,6 +458,9 @@ mod tests {
             ("mod+shift+b", Command::Blame),
             ("mod+shift+i", Command::Insights),
             ("ctrl+cmd+s", Command::ToggleRail),
+            ("mod+0", Command::ActualSize),
+            ("mod+=", Command::ZoomIn),
+            ("mod+-", Command::ZoomOut),
         ] {
             assert!(keys.contains(&want), "{want:?} in {keys:?}");
         }
@@ -647,6 +673,47 @@ mod tests {
         assert!(enabled(&empty, "View", "Collapse Repositories"));
         let folded = menu_bar(&MenuState { rail_collapsed: true, ..MenuState::default() });
         assert!(enabled(&folded, "View", "Expand Repositories"), "with no repository open too");
+    }
+
+    /// View ▸ Actual Size, Zoom In and Zoom Out sit in a group of their own
+    /// after Collapse Repositories; each is dimmed at its limit, and Actual
+    /// Size at 100 %. They work with no repository open.
+    #[test]
+    fn the_zoom_items_follow_the_zoom_and_dim_at_their_limits() {
+        let view_of = |zoom: f32| {
+            let menus = menu_bar(&MenuState { zoom: Zoom(zoom), ..MenuState::default() });
+            menus.into_iter().find(|m| m.title == "View").unwrap().items
+        };
+        let items = view_of(1.0);
+        let at = |label: &str| {
+            items.iter().position(|i| matches!(i, Item::Action { label: l, .. } if l == label)).unwrap_or_else(|| panic!("no {label}"))
+        };
+        let collapse = at("Collapse Repositories");
+        assert_eq!(items[collapse + 1], Item::Separator);
+        assert_eq!(at("Actual Size"), collapse + 2);
+        assert_eq!(at("Zoom In"), collapse + 3);
+        assert_eq!(at("Zoom Out"), collapse + 4);
+        assert_eq!(items[collapse + 5], Item::Separator);
+        let state = |zoom: f32| {
+            let menus = menu_bar(&MenuState { zoom: Zoom(zoom), ..MenuState::default() });
+            ["Actual Size", "Zoom In", "Zoom Out"].map(|l| enabled(&menus, "View", l))
+        };
+        assert_eq!(state(1.0), [false, true, true], "at 100 %");
+        assert_eq!(state(1.5), [true, false, true], "at the largest");
+        assert_eq!(state(0.8), [true, true, false], "at the smallest");
+        let keys: Vec<_> = shortcuts(&menu_bar(&MenuState::default()))
+            .into_iter()
+            .filter(|(_, c, ..)| matches!(c, Command::ActualSize | Command::ZoomIn | Command::ZoomOut))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("mod+0", Command::ActualSize, false, false),
+                ("mod+=", Command::ZoomIn, true, false),
+                ("mod+-", Command::ZoomOut, true, false)
+            ],
+            "no key waits for a text field to be left"
+        );
     }
 
     #[test]

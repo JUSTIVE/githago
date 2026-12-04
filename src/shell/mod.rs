@@ -33,6 +33,7 @@ use crate::prefs::prefs;
 use crate::store::{Store, store};
 use crate::ui::controls::{Divider, Size, Variant, banner, button, glide, hint_bound, icon_button, pane_divider};
 use crate::ui::icons::{Icon, icon};
+use crate::ui::theme::zpx;
 use crate::ui::theme::{motion, size, typography::Type};
 use crate::workspace::workspace;
 
@@ -192,7 +193,25 @@ fn auto_fetch(ws: crate::workspace::Workspace, prefs: crate::prefs::Prefs) {
 pub fn window() -> impl IntoElement {
     let ws = workspace();
     let prefs = prefs();
+    // The title bar is as tall as the toolbar band, so the window's
+    // controls stay centred in it as the zoom steps. It is set once, at
+    // the zoom read at launch; a step sets it again on the next frame
+    // (after the layout, so AppKit's buttons are not left half-placed) and
+    // only when the height changed.
+    let applied = stored(untracked(|| crate::ui::theme::zf(crate::ui::theme::TOOLBAR_H)));
     toolbar::hide_title_bar();
+    effect(move || {
+        let height = crate::ui::theme::zf(crate::ui::theme::TOOLBAR_H);
+        if (applied.with(|a| *a) - height).abs() <= f32::EPSILON {
+            return;
+        }
+        set_timeout(Duration::ZERO, move || {
+            let height = crate::ui::theme::zf(crate::ui::theme::TOOLBAR_H);
+            if (applied.replace(height) - height).abs() > f32::EPSILON {
+                toolbar::hide_title_bar();
+            }
+        });
+    });
     // The rail's fold, which the toolbar follows too.
     provide_context(rail::fold(prefs));
     let shown = computed(move || ws.active.get());
@@ -220,11 +239,79 @@ pub fn window() -> impl IntoElement {
                         None => empty().into_element(),
                     })
                 })))
-                .child(when(in_settings, settings::settings_page)),
+                .child(when(in_settings, settings::settings_page))
+                .child(zoom_indicator()),
         )
         // ⌘K's palette, over everything, rail included.
         .child(palette::palette_layer())
         .child(when(move || ws.cloning.get(), rail::clone_dialog))
+}
+
+/// The percentage after a zoom step: a pill over the content, centred
+/// below the toolbar. One pill serves repeated steps (its number updates in
+/// place and the hold restarts); it fades out `INDICATOR_HOLD` after the
+/// last, or just goes under reduced motion. Not shown at launch.
+fn zoom_indicator() -> impl IntoElement {
+    use crate::ui::theme::zoom;
+    let prefs = prefs();
+    let shown = signal(false);
+    let m = motion();
+    // Each step's number, and which step's hold is still running.
+    let seen = stored(untracked(|| prefs.zoomed.get()));
+    let step = stored(0_u64);
+    effect(move || {
+        let n = prefs.zoomed.get();
+        if seen.replace(n) == n {
+            return;
+        }
+        let mine = step.with(|s| {
+            *s += 1;
+            *s
+        });
+        let mounted = untracked(|| shown.get());
+        // Another step during the fade: the pill is back at rest.
+        m.reset();
+        if !mounted && !reduce_motion() {
+            m.play(motion::enter(motion::FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER)]));
+        }
+        shown.set(true);
+        set_timeout(Duration::from_millis(zoom::INDICATOR_HOLD as u64), move || {
+            if step.with(|s| *s) != mine {
+                return;
+            }
+            #[cfg(debug_assertions)]
+            if scene::holds_zoom_pill() {
+                return;
+            }
+            if reduce_motion() {
+                shown.set(false);
+                return;
+            }
+            let end = m.play(motion::exit(motion::FAST, Easing::EaseIn, &[(MotionChannel::Opacity, 0.0)]));
+            spawn(async move {
+                let _ = end.await;
+                if step.with(|s| *s) == mine {
+                    shown.set(false);
+                }
+            });
+        });
+    });
+    let label = move || SharedString::from(zoom::label(prefs.get(|s| s.zoom)));
+    when(
+        move || shown.get(),
+        move || {
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .top(move || px(crate::ui::theme::zf(crate::ui::theme::TOOLBAR_H) + crate::ui::theme::zf(zoom::INDICATOR_TOP)))
+                .flex_row()
+                .justify_center()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .child(crate::ui::controls::zoom_pill(label).bind_motion(&m))
+        },
+    )
 }
 
 /// No repository open: a headline and the way to open one.
@@ -236,7 +323,7 @@ fn empty() -> impl IntoElement {
     let arrive = motion().entering(motion::enter(
         motion::SLOW,
         Easing::EaseOut,
-        &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, motion::SLIDE)],
+        &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, motion::slide())],
     ));
     view().flex_1().window_drag(true).child(
         view()
@@ -245,17 +332,22 @@ fn empty() -> impl IntoElement {
             .bind_motion(&arrive)
             .child(view().flex_grow(1.0))
             .child(Type::Hero.apply(text("No repository open")))
-            .child(Type::Body.apply(text("Open a folder that holds a git repository.")).mt_2().text_color(move || theme().muted_foreground))
+            .child(
+                Type::Body
+                    .apply(text("Open a folder that holds a git repository."))
+                    .mt(zpx(8.0))
+                    .text_color(move || theme().muted_foreground),
+            )
             .child(
                 view()
                     .flex_row()
                     .items_center()
-                    .gap_2()
-                    .mt_6()
+                    .gap(zpx(8.0))
+                    .mt(zpx(24.0))
                     .child(button("Open repository…", Variant::Primary, Size::Lg, move || ws.pick()).element_ref(&open))
                     .child(button("Clone from GitHub…", Variant::Default, Size::Lg, move || ws.ask_clone())),
             )
-            .child(Type::Meta.apply(text("⌘O")).mt_2())
+            .child(Type::Meta.apply(text("⌘O")).mt(zpx(8.0)))
             .child(view().flex_grow(2.0)),
     )
 }
@@ -278,10 +370,10 @@ fn error_bar(refresh: ElementRef) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .min_h(px(36.0))
+        .gap(zpx(8.0))
+        .px(zpx(12.0))
+        .py(zpx(8.0))
+        .min_h(zpx(36.0))
         .bg(move || theme().destructive.opacity(0.1))
         .role(AccessibilityRole::Alert)
         .label(move || SharedString::from(format!("Error: {}", message())))
@@ -515,7 +607,8 @@ fn repository() -> impl IntoElement {
     // the area right of the rail, clear of the pane's divider when it can
     // be (the panes it covers read it to leave room at their ends).
     let pane_w = signal(crate::settings::side_pane::DEFAULT);
-    let placement = dock::Placement::new(move || room.get().map(|r| r + crate::ui::theme::SIDEBAR_W), move || pane_w.get());
+    let placement =
+        dock::Placement::new(move || room.get().map(|r| r + crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W)), move || pane_w.get());
     provide_context(placement);
     view()
         .relative()
@@ -531,7 +624,7 @@ fn repository() -> impl IntoElement {
                 // What the history and the right pane share: the row
                 // less the sidebar.
                 .on_layout(move |b: &Bounds<Points>| {
-                    let shared = Some(b.size.width.0 - crate::ui::theme::SIDEBAR_W);
+                    let shared = Some(b.size.width.0 - crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W));
                     if room.get_untracked() != shared {
                         room.set(shared);
                     }
@@ -592,10 +685,14 @@ fn side_pane(room: Signal<Option<f32>>, shown: Signal<f32>, pane: impl Fn() -> A
     // The width while a drag goes on, and the width it began at.
     let live = signal(None::<f32>);
     let from = stored(0.0_f32);
-    let width = move || clamp(live.get().unwrap_or_else(|| prefs.get(|s| s.side_pane_width)), room.get());
+    // Widths are kept in points at 100 %, and shown at the zoom: the room
+    // the window leaves is turned to 100 % to be held against them.
+    let room100 = move || room.get().map(|r| r / crate::ui::theme::z());
+    let room100_now = move || room.get_untracked().map(|r| r / untracked(crate::ui::theme::z));
+    let width = move || clamp(live.get().unwrap_or_else(|| prefs.get(|s| s.side_pane_width)), room100());
     let save = move |w: f32| prefs.update(|s| s.side_pane_width = w);
     let divider = Divider {
-        value: Rc::new(move || (width(), sp::MIN, sp::max(room.get()))),
+        value: Rc::new(move || (width(), sp::min(room100()), sp::max(room100()))),
         step: sp::STEP,
         large_step: sp::STEP_LARGE,
         grab: Rc::new(move || {
@@ -603,7 +700,7 @@ fn side_pane(room: Signal<Option<f32>>, shown: Signal<f32>, pane: impl Fn() -> A
             from.replace(now);
             live.set(Some(now));
         }),
-        drag: Rc::new(move |dx| live.set(Some(clamp(from.get() - dx, room.get_untracked())))),
+        drag: Rc::new(move |dx| live.set(Some(clamp(from.get() - dx / untracked(crate::ui::theme::z), room100_now())))),
         // A press that never moved (a click of a double-click) saves
         // nothing, so it cannot undo the reset.
         drop: Rc::new(move || {
@@ -623,12 +720,12 @@ fn side_pane(room: Signal<Option<f32>>, shown: Signal<f32>, pane: impl Fn() -> A
                 save(sp::DEFAULT);
             });
         }),
-        nudge: Rc::new(move |by| save(clamp(untracked(width) + by, room.get_untracked()))),
+        nudge: Rc::new(move |by| save(clamp(untracked(width) + by, room100_now()))),
     };
     view()
         .relative()
         .flex_shrink_0()
-        .w(move || px(width()))
+        .w(move || px(crate::ui::theme::zf(width())))
         .test_id("side-pane")
         .on_layout(move |b: &Bounds<Points>| {
             let w = b.size.width.0;

@@ -16,6 +16,7 @@ use crate::ui::controls::{
     RowMeta, empty_row, field, sidebar_row, sidebar_row_meta, skeleton, skeleton_bar, sticky_section, with_double_click, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
+use crate::ui::theme::zpx;
 use crate::ui::theme::{self as t, size, typography::Type};
 use crate::workspace::workspace;
 
@@ -78,10 +79,10 @@ pub(super) fn skeleton_list() -> impl IntoElement {
         view()
             .flex_row()
             .items_center()
-            .gap_2()
-            .h(px(size::LIST_ROW))
-            .px(px(12.0))
-            .child(view().size(px(size::GLYPH_SM)).rounded_full().bg(t::skeleton))
+            .gap(zpx(8.0))
+            .h(zpx(size::LIST_ROW))
+            .px(zpx(12.0))
+            .child(view().size(zpx(size::GLYPH_SM)).rounded_full().bg(t::skeleton))
             .child(skeleton_bar(percentage(w)))
     })))
 }
@@ -349,7 +350,7 @@ pub fn sidebar() -> impl IntoElement {
     let worktrees = computed(move || store.snapshot.with(|s| s.worktrees.clone()));
 
     view()
-        .w(px(t::SIDEBAR_W))
+        .w(zpx(t::SIDEBAR_W))
         .flex_shrink_0()
         .bg(move || theme().sidebar)
         .border_r_1()
@@ -357,15 +358,15 @@ pub fn sidebar() -> impl IntoElement {
         .child(
             view()
                 .relative()
-                .px_3()
-                .pt_3()
-                .pb_2()
-                .child(with_hint(field("Filter", store.filter).pr(px(26.0)).element_ref(&filter), "Filter branches (⌘⌥F)"))
+                .px(zpx(12.0))
+                .pt(zpx(12.0))
+                .pb(zpx(8.0))
+                .child(with_hint(field("Filter", store.filter).pr(zpx(26.0)).element_ref(&filter), "Filter branches (⌘⌥F)"))
                 .child(
                     view()
                         .absolute()
-                        .right(px(18.0))
-                        .top(px(19.0))
+                        .right(zpx(18.0))
+                        .top(zpx(19.0))
                         .text_color(move || theme().muted_foreground)
                         .accessibility_elements_hidden(true)
                         .child(icon(Icon::Search, size::GLYPH_SM)),
@@ -376,6 +377,8 @@ pub fn sidebar() -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_hidden()
+                // Room for the dock when it covers the sidebar.
+                .pb(super::dock::sidebar_clearance())
                 .child(sticky_section(
                     "LOCAL",
                     count(|s| s.local.len()),
@@ -467,7 +470,7 @@ pub fn sidebar() -> impl IntoElement {
                                         }
                                     },
                                 )
-                                .child(Type::Meta.apply(text(folder)).truncate().max_w(px(80.0)));
+                                .child(Type::Meta.apply(text(folder)).truncate().max_w(zpx(80.0)));
                                 with_menu(
                                     row,
                                     move |at| {

@@ -18,6 +18,7 @@ use crate::ui::controls::{
     glide, hint_if, icon_button, monogram, rail_item, recents_card, tilde,
 };
 use crate::ui::icons::{Icon, icon};
+use crate::ui::theme::zpx;
 use crate::ui::theme::{self as t, motion, radius, size, typography::Type};
 use crate::workspace::{Recent, Repo, Workspace, workspace};
 
@@ -77,7 +78,7 @@ pub fn fold(prefs: Prefs) -> RailFold {
 
 /// The rail's width now: the tabs' marks alone while folded.
 pub fn width(fold: RailFold) -> f32 {
-    if fold.narrow.get() { t::RAIL_COLLAPSED_W } else { t::RAIL_W }
+    t::zf(if fold.narrow.get() { t::RAIL_COLLAPSED_W } else { t::RAIL_W })
 }
 
 /// Where the toolbar's content may start, from the rail's trailing edge:
@@ -85,7 +86,7 @@ pub fn width(fold: RailFold) -> f32 {
 /// it is folded, over the toolbar's leading end (tracked).
 pub fn toolbar_lead(fold: Option<RailFold>, pad: f32) -> f32 {
     let controls = title_bar().left.0.max(t::TRAFFIC_LIGHTS_W);
-    let rail = fold.map_or(t::RAIL_W, width);
+    let rail = fold.map_or(t::zf(t::RAIL_W), width);
     (controls - rail).max(pad)
 }
 
@@ -132,11 +133,11 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
             .relative()
             .flex_row()
             .items_center()
-            .gap_2()
-            .h(px(TAB_H))
-            .mx_2()
-            .px_2()
-            .rounded(radius::md())
+            .gap(zpx(8.0))
+            .h(zpx(TAB_H))
+            .mx(zpx(8.0))
+            .px(zpx(8.0))
+            .rounded(radius::md)
             .transition_colors()
             .duration(motion::INSTANT)
             .hover(|s| s.bg(move || theme().secondary))
@@ -146,9 +147,9 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
                     // Folded, the work in progress is a dot on the mark.
                     view()
                         .absolute()
-                        .top(px(-3.0))
-                        .right(px(-3.0))
-                        .size(px(10.0))
+                        .top(zpx(-3.0))
+                        .right(zpx(-3.0))
+                        .size(zpx(10.0))
                         .rounded_full()
                         .bg(t::modified)
                         .border_2()
@@ -162,7 +163,7 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
             .child(
                 fold.words(
                     view()
-                        .gap(px(2.0))
+                        .gap(zpx(2.0))
                         .child(
                             Type::Body
                                 .apply(text(name.clone()))
@@ -173,7 +174,7 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap_1()
+                                .gap(zpx(4.0))
                                 .text_color(move || theme().muted_foreground)
                                 // A tab not shown yet has not been read: no branch
                                 // until it is.
@@ -183,8 +184,8 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
                                 .child(
                                     // The work in progress, as a dot.
                                     view()
-                                        .size(px(6.0))
-                                        .ml(px(2.0))
+                                        .size(zpx(6.0))
+                                        .ml(zpx(2.0))
                                         .flex_shrink_0()
                                         .rounded_full()
                                         .bg(t::modified)
@@ -218,11 +219,15 @@ fn selection(ws: Workspace, prefs: Prefs) -> impl IntoElement {
         let active = ws.active.get()?;
         ws.repos.with(|r| r.iter().position(|r| r.id == active))
     });
-    let y = animated_value(untracked(|| at.get()).map_or(0.0, |i| i as f32 * (TAB_H + TAB_GAP)));
+    let pitch = || t::zf(TAB_H) + t::zf(TAB_GAP);
+    let y = animated_value(untracked(|| at.get()).map_or(0.0, |i| i as f32 * pitch()));
+    let at_zoom = stored(untracked(t::z));
     effect(move || {
+        let zoom = t::z();
         let Some(i) = at.get() else { return };
-        let to = i as f32 * (TAB_H + TAB_GAP);
-        if reduce_motion() {
+        let to = i as f32 * pitch();
+        // A zoom step moves the fill with the tabs, not along a glide.
+        if reduce_motion() || (at_zoom.replace(zoom) - zoom).abs() > f32::EPSILON {
             y.set(to);
         } else {
             y.timing(to, motion::BASE, Easing::EaseInOut);
@@ -231,10 +236,10 @@ fn selection(ws: Workspace, prefs: Prefs) -> impl IntoElement {
     view()
         .absolute()
         .top(px(0.0))
-        .left(px(8.0))
-        .right(px(8.0))
-        .h(px(TAB_H))
-        .rounded(radius::md())
+        .left(zpx(8.0))
+        .right(zpx(8.0))
+        .h(zpx(TAB_H))
+        .rounded(radius::md)
         .bg(t::rail_selection)
         .accessibility_elements_hidden(true)
         .bind_translate_y(&y)
@@ -360,15 +365,15 @@ fn recents_step(ws: Workspace, prefs: Prefs, at: ElementRef) -> impl IntoElement
         motion().entering(motion::enter(
             motion::FAST,
             Easing::EaseOut,
-            &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER), (MotionChannel::TranslateX, -motion::SLIDE)],
+            &[(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, motion::ENTER), (MotionChannel::TranslateX, -motion::slide())],
         ))
     };
     overlay()
         .anchor(&at)
         .placement(Placement::Right)
         .align(Align::End)
-        .offset(px(8.0))
-        .margin(px(8.0))
+        .offset(zpx(8.0))
+        .margin(zpx(8.0))
         .on_press_outside(move |_: &Point<Points>| ws.close_recents())
         .on_cancel(close)
         .child(view().bind_motion(&arrive).child(recents_card(query, items, rows, empty, choose, close)))
@@ -399,20 +404,20 @@ pub fn rail() -> impl IntoElement {
         .flex_shrink_0()
         .overflow_hidden()
         .bg(t::rail)
-        .pt(move || title_bar().top.max(px(t::TOOLBAR_H)))
+        .pt(move || title_bar().top.max(px(t::zf(t::TOOLBAR_H))))
         .window_drag(true)
         .child(
             Type::Eyebrow
                 .apply(text("REPOSITORIES"))
                 .number_of_lines(1)
-                .px_4()
-                .pb_2()
+                .px(zpx(16.0))
+                .pb(zpx(8.0))
                 .opacity(move || if fold.labels.get() { 1.0_f32 } else { 0.0 })
                 .transition_opacity()
                 .duration(if reduce_motion() { 0.0 } else { motion::FAST })
                 .accessibility_elements_hidden(move || fold.narrow.get()),
         )
-        .child(scroll().flex_1().child(view().relative().gap(px(TAB_GAP)).child(selection(ws, prefs)).child(each(
+        .child(scroll().flex_1().child(view().relative().gap(zpx(TAB_GAP)).child(selection(ws, prefs)).child(each(
             ws.repos,
             |r: &Repo| r.id,
             move |r, _| {
@@ -423,18 +428,18 @@ pub fn rail() -> impl IntoElement {
         .child(rail_item(Icon::Plus, "Open repository", "Open repository (⌘O)", stepping, fold, open_at, move || ws.ask_open()))
         .child(
             rail_item(Icon::Github, "Clone from GitHub", "Clone from GitHub", cloning, fold, clone_at, move || ws.ask_clone())
-                .mt(px(TAB_GAP)),
+                .mt(zpx(TAB_GAP)),
         )
         .child(
             rail_item(Icon::Settings, "Settings", "Settings (⌘,)", move || prefs.shown.get(), fold, back, move || prefs.open())
-                .mt(px(TAB_GAP)),
+                .mt(zpx(TAB_GAP)),
         )
         .child(
             view()
                 .flex_row()
-                .px(px(16.0))
-                .mt_1()
-                .mb_3()
+                .px(zpx(16.0))
+                .mt(zpx(4.0))
+                .mb(zpx(12.0))
                 .child(fold_toggle(collapsed, move || prefs.update(|s| s.rail_collapsed = !s.rail_collapsed))),
         )
         .child(when(stepping, move || recents_step(ws, prefs, open_at)))
@@ -479,9 +484,8 @@ pub fn clone_dialog() -> impl IntoElement {
         error.set(None);
         spawn(async move {
             let dest_clone = dest.clone();
-            let result = blocking(move || crate::workspace::clone_repository(&url, &dest_clone))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
+            let result =
+                blocking(move || crate::workspace::clone_repository(&url, &dest_clone)).await.unwrap_or_else(|e| Err(e.to_string()));
             running.set(false);
             match result {
                 Ok(()) => {
@@ -532,10 +536,10 @@ pub fn clone_dialog() -> impl IntoElement {
         .on_press(close)
         .child(
             view()
-                .w(px(440.0))
-                .p_5()
-                .gap_3()
-                .rounded(radius::lg())
+                .w(zpx(440.0))
+                .p(zpx(20.0))
+                .gap(zpx(12.0))
+                .rounded(radius::lg)
                 .bg(move || theme().popover)
                 .border_1()
                 .border_color(move || theme().border)
@@ -545,55 +549,44 @@ pub fn clone_dialog() -> impl IntoElement {
                 .on_press(|| {})
                 .child(Type::Title.apply(text("Clone from GitHub")))
                 .child(
-                    view()
-                        .gap_1p5()
-                        .child(Type::Meta.apply(text("Repository (owner/repo or URL)")))
-                        .child(
-                            flat_input("owner/repo or https://github.com/owner/repo")
-                                .value(move || source.get())
-                                .on_change(move |v: &str| {
-                                    error.set(None);
-                                    source.set(v.to_owned());
-                                })
-                                .on_submit(move |_: &str| enter_clone())
-                                .disabled(move || running.get())
-                                .element_ref(&input_ref),
-                        ),
+                    view().gap(zpx(6.0)).child(Type::Meta.apply(text("Repository (owner/repo or URL)"))).child(
+                        flat_input("owner/repo or https://github.com/owner/repo")
+                            .value(move || source.get())
+                            .on_change(move |v: &str| {
+                                error.set(None);
+                                source.set(v.to_owned());
+                            })
+                            .on_submit(move |_: &str| enter_clone())
+                            .disabled(move || running.get())
+                            .element_ref(&input_ref),
+                    ),
                 )
                 .child(
                     view()
-                        .gap_1p5()
+                        .gap(zpx(6.0))
                         .child(Type::Meta.apply(text("Destination folder")))
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap_2()
+                                .gap(zpx(8.0))
                                 .child(
                                     Type::Body
                                         .apply(text(move || SharedString::from(tilde(&parent.get()))))
                                         .flex_1()
                                         .min_w(px(0.0))
                                         .truncate()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(radius::md())
+                                        .px(zpx(8.0))
+                                        .py(zpx(4.0))
+                                        .rounded(radius::md)
                                         .bg(move || theme().secondary),
                                 )
-                                .child(
-                                    ui_button("Choose…", Variant::Default, Size::Md, choose_folder)
-                                        .disabled(move || running.get()),
-                                ),
+                                .child(ui_button("Choose…", Variant::Default, Size::Md, choose_folder).disabled(move || running.get())),
                         )
                         .child(
                             Type::Meta
                                 .apply(text(move || {
-                                    SharedString::from(
-                                        destination
-                                            .get()
-                                            .map(|d| format!("Clones into {}", tilde(&d)))
-                                            .unwrap_or_default(),
-                                    )
+                                    SharedString::from(destination.get().map(|d| format!("Clones into {}", tilde(&d))).unwrap_or_default())
                                 }))
                                 .truncate()
                                 .style_when(move || destination.with(Option::is_none), Styled::hidden),
@@ -604,8 +597,8 @@ pub fn clone_dialog() -> impl IntoElement {
                     view()
                         .flex_row()
                         .justify_end()
-                        .gap_2()
-                        .mt_1()
+                        .gap(zpx(8.0))
+                        .mt(zpx(4.0))
                         .child(ui_button("Cancel", Variant::Ghost, Size::Md, close).disabled(move || running.get()))
                         .child(
                             ui_button(
@@ -642,7 +635,11 @@ mod tests {
         assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["beta", "Choose folder…", "Clone from GitHub…"]);
         assert!(!rows.0[&items[0].id].ranges.is_empty(), "the name's match is lit");
         let (items, _, _, _) = recent_rows("other", &list);
-        assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["gamma", "Choose folder…", "Clone from GitHub…"], "by its path");
+        assert_eq!(
+            items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(),
+            ["gamma", "Choose folder…", "Clone from GitHub…"],
+            "by its path"
+        );
         let (items, _, _, none) = recent_rows("zzqx", &list);
         assert!(none);
         assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["Choose folder…", "Clone from GitHub…"]);

@@ -13,14 +13,26 @@ use crate::git::Remote;
 use crate::store::store;
 use crate::ui::controls::{hint_bound, tool_toggle, with_hint};
 use crate::ui::icons::{Icon, icon};
+use crate::ui::theme::zpx;
 use crate::ui::theme::{self as t, motion, typography::Type};
+
+/// Where the window's controls sit from the window's left edge, and their
+/// size (macOS's traffic lights, 100 % of the system's own).
+const CONTROLS_X: f32 = 8.0;
+const CONTROLS_SIZE: f32 = 14.0;
 
 /// Hides the system's title bar: the tabs and the toolbar draw their own,
 /// the window's controls over the tabs' top.
 pub fn hide_title_bar() {
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;
-    bar.height = Some(px(t::TOOLBAR_H));
+    let height = t::zf(t::TOOLBAR_H);
+    bar.height = Some(px(height));
+    // The controls at an explicit place in the band's middle: nsh then
+    // writes them once the system's layout is done, which keeps the three
+    // on one row at a tall band (centring them itself, the green one was
+    // sometimes left off the row at 150 %).
+    bar.controls_offset = Some(Point::new(px(CONTROLS_X), px(((height - CONTROLS_SIZE) / 2.0).round())));
     let mut attributes = WindowAttributes::default();
     attributes.title_bar = Some(bar);
     current_window().set(attributes);
@@ -46,13 +58,13 @@ pub fn toolbar() -> impl IntoElement {
     // end while the rail is folded (and glide with it).
     let fold = use_context::<crate::ui::controls::RailFold>();
     view()
-        .h(px(t::TOOLBAR_H))
+        .h(zpx(t::TOOLBAR_H))
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .gap_4()
-        .pl(move || px(super::rail::toolbar_lead(fold, LEAD)))
-        .pr_3()
+        .gap(zpx(16.0))
+        .pl(move || px(super::rail::toolbar_lead(fold, t::zf(LEAD))))
+        .pr(zpx(12.0))
         .window_drag(true)
         .bg(move || theme().background)
         .border_b_1()
@@ -61,14 +73,14 @@ pub fn toolbar() -> impl IntoElement {
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap(px(2.0))
+                .gap(zpx(2.0))
                 .test_id("toolbar-title")
                 .child(Type::Title.apply(text(move || store.snapshot.with(|s| s.name.clone()))).truncate())
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_1()
+                        .gap(zpx(4.0))
                         .text_color(move || theme().muted_foreground)
                         .child(icon(Icon::Branch, 12.0))
                         .child(Type::Meta.apply(text(move || store.head_name())).truncate().min_w(px(0.0)))

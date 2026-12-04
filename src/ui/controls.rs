@@ -9,14 +9,15 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition, element::StyleRef
 
 use super::icons::{Icon, icon, icon_bound};
 use super::theme::{self as t, motion, radius, size, typography::Type};
+use super::theme::{zpx, zpx_text};
 
 pub fn focus_ring(s: StyleRefinement) -> StyleRefinement {
-    s.outline(px(2.0)).outline_color(move || theme().ring)
+    s.outline(px(t::zf(2.0))).outline_color(move || theme().ring)
 }
 
 /// A full-width row's focus ring: inset, so the list's clip keeps it.
 pub fn focus_ring_inset(s: StyleRefinement) -> StyleRefinement {
-    s.outline(px(2.0)).outline_offset(px(-2.0)).outline_color(move || theme().ring)
+    s.outline(px(t::zf(2.0))).outline_offset(px(-t::zf(2.0))).outline_color(move || theme().ring)
 }
 
 /// A row's selection: a fill behind its content that washes in and out
@@ -55,9 +56,9 @@ pub fn hint(label: impl Into<SharedString>) -> impl IntoTooltip {
 /// [`hint`] whose words follow `label` ("Undo commit “Fix it”").
 pub fn hint_bound(label: impl Fn() -> SharedString + 'static) -> impl IntoTooltip {
     tooltip()
-        .px_2()
-        .py_1()
-        .rounded(radius::sm())
+        .px(zpx(8.0))
+        .py(zpx(4.0))
+        .rounded(radius::sm)
         .bg(move || theme().popover)
         .border_1()
         .border_color(move || theme().border)
@@ -69,9 +70,9 @@ pub fn hint_bound(label: impl Fn() -> SharedString + 'static) -> impl IntoToolti
 pub fn hint_if(label: impl Fn() -> SharedString + 'static, shown: impl Fn() -> bool + 'static) -> impl IntoTooltip {
     tooltip()
         .disabled(move || !shown())
-        .px_2()
-        .py_1()
-        .rounded(radius::sm())
+        .px(zpx(8.0))
+        .py(zpx(4.0))
+        .rounded(radius::sm)
         .bg(move || theme().popover)
         .border_1()
         .border_color(move || theme().border)
@@ -124,9 +125,9 @@ fn icon_frame(label: SharedString, sz: IconSize) -> nsh_base::ButtonElement {
         .accessibility_label(label)
         .items_center()
         .justify_center()
-        .size(px(sz.box_size()))
+        .size(zpx(sz.box_size()))
         .flex_shrink_0()
-        .rounded(if dock { px(t::dock::BUTTON / 2.0) } else { radius::md() })
+        .rounded(move || if dock { px(t::zf(t::dock::BUTTON / 2.0)) } else { radius::md() })
         .text_color(rest_fg)
         .map(|b| if dock { b.transition().duration(motion::INSTANT).ease_out() } else { b.transition_colors().duration(motion::INSTANT) })
         .hover(move |s| s.bg(wash).text_color(hover_fg))
@@ -177,10 +178,10 @@ pub fn dock_bar(label: &'static str, groups: impl IntoIterator<Item = View>) -> 
     view()
         .flex_row()
         .items_center()
-        .gap(px(t::dock::GROUP_GAP))
-        .h(px(t::dock::H))
-        .px(px(t::dock::PAD))
-        .rounded(px(t::dock::H / 2.0))
+        .gap(zpx(t::dock::GROUP_GAP))
+        .h(zpx(t::dock::H))
+        .px(zpx(t::dock::PAD))
+        .rounded(zpx(t::dock::H / 2.0))
         .bg(t::dock_bg)
         .border_1()
         .border_color(t::dock_border)
@@ -191,7 +192,7 @@ pub fn dock_bar(label: &'static str, groups: impl IntoIterator<Item = View>) -> 
 
 /// One group of a [`dock_bar`]: its items in a row, `dock::GAP` apart.
 pub fn dock_group(items: impl IntoIterator<Item = View>) -> View {
-    view().flex_row().items_center().gap(px(t::dock::GAP)).children(items)
+    view().flex_row().items_center().gap(zpx(t::dock::GAP)).children(items)
 }
 
 /// A dock action with one glyph: a 32 pt circle, muted at rest.
@@ -232,12 +233,12 @@ pub fn dock_action(
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(t::dock::COUNT_GAP))
-        .h(px(t::dock::BUTTON))
-        .min_w(px(t::dock::ACTION_MIN_W))
-        .px(px(t::dock::ACTION_PX))
+        .gap(zpx(t::dock::COUNT_GAP))
+        .h(zpx(t::dock::BUTTON))
+        .min_w(zpx(t::dock::ACTION_MIN_W))
+        .px(zpx(t::dock::ACTION_PX))
         .flex_shrink_0()
-        .rounded(px(t::dock::BUTTON / 2.0))
+        .rounded(zpx(t::dock::BUTTON / 2.0))
         .text_color(t::dock_fg)
         .bg(fill)
         .transition()
@@ -251,7 +252,7 @@ pub fn dock_action(
             view()
                 .flex_row()
                 .items_center()
-                .gap(px(t::dock::GLYPH_GAP))
+                .gap(zpx(t::dock::GLYPH_GAP))
                 .bind_motion(&breath)
                 .child(icon(glyph, size::GLYPH_SM).accessibility_elements_hidden(true))
                 .child(Type::Body.apply(text(label)).number_of_lines(1)),
@@ -282,11 +283,11 @@ fn count_badge(count: impl Fn() -> Option<usize> + Copy + 'static) -> View {
         .flex_row()
         .items_center()
         .justify_center()
-        .h(px(t::dock::COUNT_H))
-        .min_w(px(t::dock::COUNT_H))
-        .px(px(t::dock::COUNT_PX))
+        .h(zpx(t::dock::COUNT_H))
+        .min_w(zpx(t::dock::COUNT_H))
+        .px(zpx(t::dock::COUNT_PX))
         .flex_shrink_0()
-        .rounded(px(t::dock::COUNT_H / 2.0))
+        .rounded(zpx(t::dock::COUNT_H / 2.0))
         .bg(move || theme().primary)
         .child(
             view().bind_motion(&number).child(
@@ -296,7 +297,8 @@ fn count_badge(count: impl Fn() -> Option<usize> + Copy + 'static) -> View {
                         n => n.to_string(),
                     })
                 })
-                .text_xs()
+                .text_size(zpx_text(12.0))
+                .line_height(zpx_text(16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .tabular_nums()
                 .number_of_lines(1)
@@ -443,15 +445,15 @@ pub fn glyph_button(
         .flex_row()
         .items_center()
         .justify_center()
-        .gap_1p5()
-        .h(px(sz.height()))
+        .gap(zpx(6.0))
+        .h(zpx(sz.height()))
         .flex_shrink_0()
-        .px(px(match sz {
+        .px(zpx(match sz {
             Size::Xs => 6.0,
             Size::Sm => 8.0,
             Size::Md | Size::Lg => 12.0,
         }))
-        .rounded(if xs { radius::sm() } else { radius::md() })
+        .rounded(move || if xs { radius::sm() } else { radius::md() })
         .transition_colors()
         .duration(motion::INSTANT)
         .map(|b| match variant {
@@ -482,9 +484,20 @@ pub fn glyph_button(
         .child(glyph.map(|g| icon(g, if xs { 12.0 } else { size::GLYPH_SM })))
         .child(
             text(label)
-                .map(|t| if xs { t.text_xs() } else { t.text_sm() })
+                .map(|t| {
+                    if xs {
+                        t.text_size(zpx_text(12.0)).line_height(zpx_text(16.0))
+                    } else {
+                        t.text_size(zpx_text(14.0)).line_height(zpx_text(20.0))
+                    }
+                })
                 .font_weight(if primary { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                .number_of_lines(1),
+                .number_of_lines(1)
+                // A label wider than its button ends in an ellipsis inside
+                // the padding instead of running to the edges.
+                .truncate()
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
         )
 }
 
@@ -508,10 +521,10 @@ pub fn hunk_header(
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .h(px(size::DIFF_LINE))
-        .pl(px(8.0))
-        .pr(px(1.0))
+        .gap(zpx(8.0))
+        .h(zpx(size::DIFF_LINE))
+        .pl(zpx(8.0))
+        .pr(zpx(1.0))
         .role(AccessibilityRole::Group)
         .label(label)
         .accessibility_state(move || AccessibilityState { selected: focused(), ..AccessibilityState::default() })
@@ -528,7 +541,7 @@ pub fn hunk_header(
                 .style_with(move |s| if focused() { s.text_color(move || theme().foreground) } else { s }),
         )
         .child(Type::Mono.apply(text(context)).truncate().flex_1().min_w(px(0.0)).accessibility_elements_hidden(true))
-        .child(view().flex_row().items_center().gap(px(2.0)).flex_shrink_0().children(actions))
+        .child(view().flex_row().items_center().gap(zpx(2.0)).flex_shrink_0().children(actions))
 }
 
 /// The tints of a conflict's diff (docs/design/everyday-git-2.md, A11):
@@ -569,10 +582,10 @@ pub fn banner(
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .min_h(px(size::BANNER))
+        .gap(zpx(8.0))
+        .px(zpx(12.0))
+        .py(zpx(8.0))
+        .min_h(zpx(size::BANNER))
         .flex_shrink_0()
         .bg(move || theme().accent)
         .role(AccessibilityRole::Alert)
@@ -587,12 +600,12 @@ pub fn banner(
                 .min_w(px(0.0))
                 .flex_row()
                 .items_baseline()
-                .gap_2()
+                .gap(zpx(8.0))
                 .accessibility_elements_hidden(true)
                 .child(Type::Heading.apply(text(title)).truncate().min_w(px(0.0)).flex_shrink(1.0))
                 .child(Type::Meta.apply(text(detail)).tabular_nums().number_of_lines(1).flex_shrink_0()),
         )
-        .child(view().flex_row().items_center().gap_2().flex_shrink_0().children(actions))
+        .child(view().flex_row().items_center().gap(zpx(8.0)).flex_shrink_0().children(actions))
 }
 
 /// One of a few choices (Path / Tree, Unified / Split): SM, the chosen one
@@ -603,28 +616,46 @@ pub fn segment(
     selected: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    base_button()
-        .on_press(on_press)
-        .selected(selected)
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .h(px(size::SM))
-        .px_2()
-        .rounded(radius::md())
-        .transition_colors()
-        .duration(motion::BASE)
-        .style_with(move |s| {
-            if selected() {
-                s.bg(move || theme().secondary).text_color(move || theme().foreground)
-            } else {
-                s.text_color(move || theme().muted_foreground)
-            }
-        })
-        .hover(|s| s.text_color(move || theme().foreground))
-        .focus_visible(focus_ring)
-        .child(icon(glyph, size::GLYPH_SM))
-        .child(text(label).text_sm())
+    segment_compact(glyph, label, selected, on_press, || false)
+}
+
+/// [`segment`] that drops its words for its glyph alone while `compact`
+/// (a header too narrow for them); it is still said by its label.
+pub fn segment_compact(
+    glyph: Icon,
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    compact: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    // The glyph alone says little: hovering names it.
+    with_hint(
+        base_button()
+            .on_press(on_press)
+            .selected(selected)
+            .accessibility_label(label)
+            .flex_row()
+            .items_center()
+            .gap(zpx(6.0))
+            .h(zpx(size::SM))
+            .px(zpx(8.0))
+            .rounded(radius::md)
+            .transition_colors()
+            .duration(motion::BASE)
+            .style_with(move |s| {
+                if selected() {
+                    s.bg(move || theme().secondary).text_color(move || theme().foreground)
+                } else {
+                    s.text_color(move || theme().muted_foreground)
+                }
+            })
+            .hover(|s| s.text_color(move || theme().foreground))
+            .focus_visible(focus_ring)
+            .child(icon(glyph, size::GLYPH_SM))
+            .child(text(label).text_size(zpx_text(14.0)).line_height(zpx_text(20.0)).style_when(compact, Styled::hidden))
+            .style_when(compact, |s| s.gap(px(0.0))),
+        label,
+    )
 }
 
 /// [`segment`] in words alone (All time / 1 year / 90 days): SM, the
@@ -636,9 +667,9 @@ pub fn word_segment(label: &'static str, selected: impl Fn() -> bool + Copy + 's
         .accessibility_label(label)
         .flex_row()
         .items_center()
-        .h(px(size::SM))
-        .px_2()
-        .rounded(radius::md())
+        .h(zpx(size::SM))
+        .px(zpx(8.0))
+        .rounded(radius::md)
         .transition_colors()
         .duration(motion::BASE)
         .style_with(move |s| {
@@ -650,12 +681,12 @@ pub fn word_segment(label: &'static str, selected: impl Fn() -> bool + Copy + 's
         })
         .hover(|s| s.text_color(move || theme().foreground))
         .focus_visible(focus_ring)
-        .child(text(label).text_sm())
+        .child(text(label).text_size(zpx_text(14.0)).line_height(zpx_text(20.0)))
 }
 
 /// A row of segments for one choice, said as a radio group named `label`.
 pub fn segments(label: &'static str, items: impl IntoIterator<Item = AnyElement>) -> View {
-    view().flex_row().gap_1().role(AccessibilityRole::Radiogroup).label(label).children(items)
+    view().flex_row().gap(zpx(4.0)).role(AccessibilityRole::Radiogroup).label(label).children(items)
 }
 
 /// A figure: a number in Hero (24 light, tabular) over its label in Meta,
@@ -663,7 +694,7 @@ pub fn segments(label: &'static str, items: impl IntoIterator<Item = AnyElement>
 pub fn figure(value: impl Fn() -> SharedString + Clone + 'static, label: &'static str) -> View {
     let said = value.clone();
     view()
-        .gap_1()
+        .gap(zpx(4.0))
         .min_w(px(0.0))
         .role(AccessibilityRole::Text)
         .label(move || SharedString::from(format!("{label}, {}", said())))
@@ -672,9 +703,8 @@ pub fn figure(value: impl Fn() -> SharedString + Clone + 'static, label: &'stati
 }
 
 /// One block of a skeleton, `width` by `height` (a chart's bar).
-pub fn skeleton_block(width: impl Into<Length>, height: f32) -> View {
-    let width: Length = width.into();
-    view().w(width).h(px(height)).flex_shrink_0().rounded(radius::sm()).bg(t::skeleton)
+pub fn skeleton_block(width: impl IntoReactive<Length>, height: f32) -> View {
+    view().w(width).h(zpx(height)).flex_shrink_0().rounded(radius::sm).bg(t::skeleton)
 }
 
 /// "PULL REQUESTS" as screen readers say a title: "Pull requests".
@@ -717,10 +747,10 @@ pub fn section_header(title: &'static str, count: impl Fn() -> usize + Copy + 's
         .accessibility_state(move || AccessibilityState { expanded: Some(open.get()), ..AccessibilityState::default() })
         .flex_row()
         .items_center()
-        .gap(px(6.0))
-        .h(px(size::LIST_ROW))
+        .gap(zpx(6.0))
+        .h(zpx(size::LIST_ROW))
         .flex_shrink_0()
-        .px_3()
+        .px(zpx(12.0))
         .text_color(move || theme().muted_foreground)
         .hover(|s| s.text_color(move || theme().foreground))
         .focus_visible(focus_ring_inset)
@@ -735,7 +765,7 @@ pub fn section_header(title: &'static str, count: impl Fn() -> usize + Copy + 's
 #[allow(dead_code)]
 pub fn section(title: &'static str, count: impl Fn() -> usize + Copy + 'static, open: Signal<bool>, body: impl IntoElement) -> View {
     view()
-        .pb_2()
+        .pb(zpx(8.0))
         .overflow_hidden()
         .child(section_header(title, count, open, false))
         .child(view().overflow_hidden().style_when(move || !open.get(), Styled::hidden).child(body))
@@ -752,10 +782,34 @@ pub fn section_with_header(
     body: impl IntoElement,
 ) -> View {
     view()
-        .pb_2()
+        .pb(zpx(8.0))
         .overflow_hidden()
         .child(section_header(title, count, open, false).element_ref(&header))
         .child(view().overflow_hidden().style_when(move || !open.get(), Styled::hidden).child(body))
+}
+
+/// Keeps a scroll view's place through a zoom step: the content at the top
+/// stays at the top, as the offset follows the content's scale (taken at the
+/// step, before the layout can clamp it, and applied on the next frame).
+/// Give the returned listener to the scroll view's `on_scroll`, and its
+/// `element_ref` to `at`.
+pub fn keep_place_on_zoom(at: ElementRef) -> impl Fn(&ScrollEvent) + 'static {
+    let offset = stored(0.0_f32);
+    let from = stored(untracked(t::z));
+    effect(move || {
+        let zoom = t::z();
+        let old = from.replace(zoom);
+        if (old - zoom).abs() <= f32::EPSILON || old <= 0.0 {
+            return;
+        }
+        let y = offset.with(|y| *y) * zoom / old;
+        if y > 0.0 {
+            set_timeout(Duration::ZERO, move || at.scroll_to(Point::new(px(0.0), px(y)), false));
+        }
+    });
+    move |e| {
+        offset.replace(e.offset.y.0);
+    }
 }
 
 /// A sticky accordion section for the sidebar: its header is always visible
@@ -773,16 +827,27 @@ pub fn sticky_section(
     if let Some(h) = header {
         hdr = hdr.element_ref(&h);
     }
+    let body_at = element_ref();
+    let keep = keep_place_on_zoom(body_at);
     view()
         .overflow_hidden()
         .border_t_1()
         .border_color(move || theme().border.opacity(0.5))
         .style_with(move |s| {
             if open.get() {
-                let max_h = size::LIST_ROW + ideal_body_h().max(size::LIST_ROW) + 6.0;
-                s.flex_grow(1.0).flex_shrink(1.0).min_h(px(size::LIST_ROW)).max_h(px(max_h))
+                // Whole rows at this zoom: each row is `zf(LIST_ROW)` (on the
+                // half point), so the cap counts rows rather than scaling
+                // their sum, which would end a row short or long.
+                let body = ideal_body_h().max(size::LIST_ROW);
+                let rows = body / size::LIST_ROW;
+                let max_h = if rows.fract() == 0.0 {
+                    t::zf(size::LIST_ROW) * (1.0 + rows) + t::zf(4.0) + 2.0
+                } else {
+                    t::zf(size::LIST_ROW + body + 6.0)
+                };
+                s.flex_grow(1.0).flex_shrink(1.0).min_h(zpx(size::LIST_ROW)).max_h(px(max_h))
             } else {
-                s.flex_grow(0.0).flex_shrink(0.0).h(px(size::LIST_ROW))
+                s.flex_grow(0.0).flex_shrink(0.0).h(zpx(size::LIST_ROW))
             }
         })
         .child(hdr)
@@ -790,8 +855,10 @@ pub fn sticky_section(
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
+                .element_ref(&body_at)
+                .on_scroll(keep)
                 .style_when(move || !open.get(), Styled::hidden)
-                .child(view().pb_1().child(body)),
+                .child(view().pb(zpx(4.0)).child(body)),
         )
 }
 
@@ -870,11 +937,11 @@ fn row_of_sidebar(
         .selected(selected)
         .flex_row()
         .items_center()
-        .gap_2()
-        .h(px(size::LIST_ROW))
-        .mx(px(6.0))
-        .px(px(6.0))
-        .rounded(radius::md())
+        .gap(zpx(8.0))
+        .h(zpx(size::LIST_ROW))
+        .mx(zpx(6.0))
+        .px(zpx(6.0))
+        .rounded(radius::md)
         .transition_colors()
         .duration(motion::INSTANT)
         .hover(|s| s.bg(move || theme().secondary))
@@ -902,7 +969,7 @@ fn row_of_sidebar(
     };
     row.child(
         // The current branch's dot, in a fixed trailing slot.
-        view().size(px(6.0)).rounded_full().bg(move || theme().primary).accessibility_elements_hidden(true).when(!current, Styled::hidden),
+        view().size(zpx(6.0)).rounded_full().bg(move || theme().primary).accessibility_elements_hidden(true).when(!current, Styled::hidden),
     )
 }
 
@@ -927,7 +994,7 @@ pub fn file_row_bound(
 /// How far a tree's row at `depth` is indented: the 12 pt spine and a
 /// [`TREE_STEP`] per level.
 fn tree_inset(depth: usize) -> Points {
-    px(12.0 + TREE_STEP * depth as f32)
+    px(t::zf(12.0 + TREE_STEP * depth as f32))
 }
 
 /// A level of a folder tree, in points.
@@ -967,10 +1034,10 @@ pub fn file_row_at(
         .relative()
         .flex_row()
         .items_center()
-        .gap_2()
-        .h(px(size::LIST_ROW))
+        .gap(zpx(8.0))
+        .h(zpx(size::LIST_ROW))
         .pl(move || tree_inset(depth.get().unwrap_or(0)))
-        .pr(px(6.0))
+        .pr(zpx(6.0))
         .transition_colors()
         .duration(motion::INSTANT)
         .hover(|s| s.bg(move || theme().muted))
@@ -1047,10 +1114,10 @@ pub fn folder_row_bound(
         .relative()
         .flex_row()
         .items_center()
-        .gap_2()
-        .h(px(size::LIST_ROW))
+        .gap(zpx(8.0))
+        .h(zpx(size::LIST_ROW))
         .pl(move || tree_inset(folder.with(|f| f.depth)))
-        .pr(px(6.0))
+        .pr(zpx(6.0))
         .transition_colors()
         .duration(motion::INSTANT)
         .hover(|s| s.bg(move || theme().muted))
@@ -1064,7 +1131,7 @@ pub fn folder_row_bound(
                 .min_w(px(0.0))
                 .flex_row()
                 .items_baseline()
-                .gap(px(6.0))
+                .gap(zpx(6.0))
                 .accessibility_elements_hidden(true)
                 .child(Type::Body.apply(text(move || folder.with(|f| f.name.clone()))).flex_shrink(1.0).min_w(px(0.0)).truncate())
                 .child(Type::Meta.apply(text(move || folder.with(|f| f.count.to_string()))).tabular_nums().flex_shrink_0()),
@@ -1099,11 +1166,11 @@ pub fn item_row(
         .selected(selected)
         .flex_row()
         .items_center()
-        .gap_2()
-        .h(px(44.0))
-        .mx(px(6.0))
-        .px(px(6.0))
-        .rounded(radius::md())
+        .gap(zpx(8.0))
+        .h(zpx(44.0))
+        .mx(zpx(6.0))
+        .px(zpx(6.0))
+        .rounded(radius::md)
         .role(role)
         .accessibility_label(title.clone())
         .on_press(on_press)
@@ -1118,7 +1185,7 @@ pub fn item_row(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap(px(2.0))
+                .gap(zpx(2.0))
                 .child(Type::Body.apply(text(title)).truncate())
                 .child(Type::Meta.apply(text(meta.into())).truncate()),
         )
@@ -1143,10 +1210,10 @@ pub fn person_row(
     base_button()
         .flex_row()
         .items_center()
-        .gap_3()
-        .h(px(36.0))
-        .px_2()
-        .rounded(radius::md())
+        .gap(zpx(12.0))
+        .h(zpx(36.0))
+        .px(zpx(8.0))
+        .rounded(radius::md)
         .accessibility_label(spoken)
         .on_press(on_press)
         .transition_colors()
@@ -1156,8 +1223,8 @@ pub fn person_row(
         .focus_visible(focus_ring)
         .child(avatar(name, email, 24.0, Tone::Solid))
         .child(Type::Body.apply(text(name.to_owned())).truncate().flex_1().min_w(px(0.0)))
-        .child(super::charts::share_bar(share, hue_of(email)).w(px(PERSON_SHARE_W)).flex_shrink_0())
-        .child(Type::Meta.apply(text(count.to_owned())).tabular_nums().text_right().w(px(PERSON_COUNT_W)).flex_shrink_0())
+        .child(super::charts::share_bar(share, hue_of(email)).w(zpx(PERSON_SHARE_W)).flex_shrink_0())
+        .child(Type::Meta.apply(text(count.to_owned())).tabular_nums().text_right().w(zpx(PERSON_COUNT_W)).flex_shrink_0())
 }
 
 /// What a commit's or a pull request's checks came to (docs/quality.md,
@@ -1196,7 +1263,7 @@ pub fn status_mark_bound(status: impl Fn() -> Option<(Status, SharedString)> + '
     let status = computed(status);
     let state = move || status.with(|s| s.as_ref().map(|s| s.0));
     view()
-        .size(px(size::GLYPH_SM))
+        .size(zpx(size::GLYPH_SM))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -1222,10 +1289,10 @@ pub fn check_row(status: Status, name: &str, state: &str, url: Option<String>) -
         view()
             .flex_row()
             .items_center()
-            .gap_2()
-            .h(px(size::LIST_ROW))
-            .pl_3()
-            .pr_3()
+            .gap(zpx(8.0))
+            .h(zpx(size::LIST_ROW))
+            .pl(zpx(12.0))
+            .pr(zpx(12.0))
             .child(icon(status.glyph(), size::GLYPH_SM).text_color(move || status.tone()).accessibility_elements_hidden(true))
             .child(Type::Body.apply(text(name.to_owned())).flex_1().min_w(px(0.0)).truncate().accessibility_elements_hidden(true))
             .child(Type::Meta.apply(text(state.to_owned())).flex_shrink_0().accessibility_elements_hidden(true))
@@ -1259,8 +1326,8 @@ pub fn fact_line(glyph: Icon, tone: fn() -> AdaptiveColor, words: impl Into<Shar
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .min_h(px(20.0))
+        .gap(zpx(8.0))
+        .min_h(zpx(20.0))
         .label(words.clone())
         .child(icon(glyph, size::GLYPH_SM).text_color(tone).accessibility_elements_hidden(true))
         .child(Type::Meta.apply(text(words)).flex_shrink(1.0).min_w(px(0.0)).truncate().accessibility_elements_hidden(true))
@@ -1287,7 +1354,7 @@ fn muted() -> AdaptiveColor {
 
 /// A line in Meta on the row spine: what a group with nothing in it says.
 pub fn empty_row(message: impl IntoReactive<SharedString>) -> Text {
-    Type::Meta.apply(text(message)).pl(px(12.0)).pr_3().py_1()
+    Type::Meta.apply(text(message)).pl(zpx(12.0)).pr(zpx(12.0)).py(zpx(4.0))
 }
 
 /// Why a field's value cannot be used, under the field in the
@@ -1312,10 +1379,11 @@ pub fn flat_input(placeholder: &'static str) -> nsh_base::Input {
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().primary))
-        .h(px(size::MD))
-        .px_2()
-        .text_sm()
-        .rounded(radius::md())
+        .h(zpx(size::MD))
+        .px(zpx(8.0))
+        .text_size(zpx_text(14.0))
+        .line_height(zpx_text(20.0))
+        .rounded(radius::md)
         .bg(move || theme().secondary)
         .border_1()
         .border_color(move || theme().secondary)
@@ -1332,16 +1400,16 @@ pub fn checkbox(label: &'static str, checked: impl Fn() -> bool + Copy + 'static
         .accessibility_label(label)
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap(zpx(8.0))
         .self_start()
-        .rounded(radius::sm())
+        .rounded(radius::sm)
         .focus_visible(focus_ring)
         .disabled_style(|s| s.opacity(0.35))
         .indicator_style(|s| {
-            s.size(px(16.0))
+            s.size(zpx(16.0))
                 .items_center()
                 .justify_center()
-                .rounded(radius::sm())
+                .rounded(radius::sm)
                 .bg(move || theme().input)
                 .checked(|s| s.bg(move || theme().primary))
         })
@@ -1392,7 +1460,7 @@ pub fn avatar(name: &str, email: &str, size: f32, tone: Tone) -> View {
     let key = if name.trim().is_empty() { email } else { name };
     let hue = hue_of(key);
     view()
-        .size(px(size))
+        .size(zpx(size))
         .flex_shrink_0()
         .rounded_full()
         .items_center()
@@ -1401,7 +1469,8 @@ pub fn avatar(name: &str, email: &str, size: f32, tone: Tone) -> View {
         .bg(move || if tone == Tone::Solid { t::avatar_color(hue) } else { t::avatar_tint(hue) })
         .child(
             text(initials(name))
-                .text_xs()
+                .text_size(zpx_text(12.0))
+                .line_height(zpx_text(16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || if tone == Tone::Solid { theme().primary_foreground } else { t::avatar_color(hue) }),
         )
@@ -1411,7 +1480,7 @@ pub fn avatar(name: &str, email: &str, size: f32, tone: Tone) -> View {
 pub fn avatar_bound(initials: impl Fn() -> SharedString + 'static, hue: impl Fn() -> usize + 'static, size: f32, tone: Tone) -> View {
     let hue = computed(hue);
     view()
-        .size(px(size))
+        .size(zpx(size))
         .flex_shrink_0()
         .rounded_full()
         .items_center()
@@ -1420,7 +1489,8 @@ pub fn avatar_bound(initials: impl Fn() -> SharedString + 'static, hue: impl Fn(
         .bg(move || if tone == Tone::Solid { t::avatar_color(hue.get()) } else { t::avatar_tint(hue.get()) })
         .child(
             text(initials)
-                .text_xs()
+                .text_size(zpx_text(12.0))
+                .line_height(zpx_text(16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || if tone == Tone::Solid { theme().primary_foreground } else { t::avatar_color(hue.get()) }),
         )
@@ -1432,14 +1502,20 @@ pub fn monogram(name: &str, size: f32) -> View {
     let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
     let hue = name.bytes().fold(11u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))) as usize;
     view()
-        .size(px(size))
+        .size(zpx(size))
         .flex_shrink_0()
-        .rounded(radius::md())
+        .rounded(radius::md)
         .items_center()
         .justify_center()
         .accessibility_elements_hidden(true)
         .bg(move || t::lane(hue))
-        .child(text(letter).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || theme().primary_foreground))
+        .child(
+            text(letter)
+                .text_size(zpx_text(12.0))
+                .line_height(zpx_text(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().primary_foreground),
+        )
 }
 
 /// What a ref chip names.
@@ -1471,7 +1547,7 @@ mod chip {
 /// on the selection's tint. Only the name gives way when space is short,
 /// down to [`size::CHIP_NAME_MIN`] (a shorter name stays whole).
 pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool, selected: impl Fn() -> bool + 'static) -> View {
-    chip_body(kind, name, lane, head, remote_too, selected, || chip::NAME_MAX)
+    chip_body(kind, name, lane, head, remote_too, selected, || t::zf(chip::NAME_MAX))
         .min_w(px(0.0))
         .max_w(percentage(1.0))
         .flex_shrink(1.0)
@@ -1519,11 +1595,11 @@ fn chip_body(
     view()
         .flex_row()
         .items_center()
-        .gap(px(GAP))
-        .h(px(size::CHIP))
-        .px(px(PAD))
+        .gap(zpx(GAP))
+        .h(zpx(size::CHIP))
+        .px(zpx(PAD))
         .overflow_hidden()
-        .rounded(radius::sm())
+        .rounded(radius::sm)
         .bg(move || {
             if selected() {
                 theme().background
@@ -1536,7 +1612,8 @@ fn chip_body(
         .child(icon(glyph, GLYPH).flex_shrink_0().text_color(move || if stash { theme().muted_foreground } else { t::lane(lane) }))
         .child(
             text(name.to_owned())
-                .text_xs()
+                .text_size(zpx_text(12.0))
+                .line_height(zpx_text(16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().foreground)
                 .truncate()
@@ -1681,11 +1758,11 @@ pub fn ref_stack(
         let k32 = k as f32;
         view()
             .absolute()
-            .top(px(size::CHIP + (k32 - 1.0) * edge + 1.0))
-            .h(px(edge - 1.0))
-            .left(px(k32 * inset))
-            .right(px(k32 * inset))
-            .rounded_b(radius::sm())
+            .top(zpx(size::CHIP + (k32 - 1.0) * edge + 1.0))
+            .h(zpx(edge - 1.0))
+            .left(zpx(k32 * inset))
+            .right(zpx(k32 * inset))
+            .rounded_b(radius::sm)
             .bg(move || t::stack_edge(lane, k))
     };
 
@@ -1694,7 +1771,7 @@ pub fn ref_stack(
     let top_name = top.name.clone();
     let top_head = top.head;
     let top_checkout = on_checkout.clone();
-    let mut top_card = chip_body(top.kind, &top.name, lane, top.head, top.remote_too, selected, || chip::NAME_MAX)
+    let mut top_card = chip_body(top.kind, &top.name, lane, top.head, top.remote_too, selected, || t::zf(chip::NAME_MAX))
         .min_w(px(0.0))
         .max_w(percentage(1.0))
         .flex_shrink(1.0)
@@ -1706,7 +1783,8 @@ pub fn ref_stack(
     if more > 0 {
         top_card = top_card.child(
             text(format!("+{more}"))
-                .text_xs()
+                .text_size(zpx_text(12.0))
+                .line_height(zpx_text(16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().muted_foreground)
                 .flex_shrink_0(),
@@ -1720,18 +1798,11 @@ pub fn ref_stack(
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .max_w(percentage(1.0))
-        .mb(px(2.0 * lift))
+        .mb(zpx(2.0 * lift))
         .children((1..=behind).map(edge_strip))
         .child(top_card);
 
-    let collapsed = view()
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .w(percentage(1.0))
-        .h(percentage(1.0))
-        .overflow_hidden()
-        .child(stack);
+    let collapsed = view().flex_row().items_center().justify_end().w(percentage(1.0)).h(percentage(1.0)).overflow_hidden().child(stack);
 
     let id = format!("refs-{}", labels[0].name);
     let labels_rc: std::rc::Rc<[RefLabel]> = labels.into();
@@ -1744,7 +1815,7 @@ pub fn ref_stack(
             motion().entering(motion::enter(
                 motion::FAST,
                 Easing::EaseOut,
-                &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, -3.0)],
+                &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateY, -t::zf(3.0))],
             ))
         };
         let shown_count = labels_rc.len().min(STACK_POPOVER_MAX);
@@ -1756,10 +1827,18 @@ pub fn ref_stack(
             let head = l.head;
             let remote_too = l.remote_too;
             let cb = popover_checkout.clone();
-            let chip = chip_body(kind, &l.name, lane, head, remote_too, || false, move || {
-                let bare = 2.0 * chip::PAD + chip::GLYPH + chip::GAP + if remote_too { chip::GAP + chip::GLYPH } else { 0.0 };
-                (room.get() - 14.0 - bare).max(32.0)
-            })
+            let chip = chip_body(
+                kind,
+                &l.name,
+                lane,
+                head,
+                remote_too,
+                || false,
+                move || {
+                    let bare = 2.0 * chip::PAD + chip::GLYPH + chip::GAP + if remote_too { chip::GAP + chip::GLYPH } else { 0.0 };
+                    (room.get() - t::zf(14.0) - t::zf(bare)).max(t::zf(32.0))
+                },
+            )
             .max_w(percentage(1.0))
             .tooltip(hint(l.name.clone()))
             .on_press(move |e: &PressEvent| {
@@ -1774,33 +1853,27 @@ pub fn ref_stack(
                 view()
                     .flex_row()
                     .items_center()
-                    .h(px(size::CHIP))
-                    .px(px(chip::PAD))
+                    .h(zpx(size::CHIP))
+                    .px(zpx(chip::PAD))
                     .child(Type::Meta.apply(text(format!("+{extra} more")))),
             );
         }
-        overlay()
-            .anchor(&me)
-            .placement(Placement::Bottom)
-            .align(Align::Start)
-            .offset(px(2.0))
-            .margin(px(8.0))
-            .child(
-                view()
-                    .items_start()
-                    .max_w(move || px(room.get().max(120.0)))
-                    .p(px(6.0))
-                    .gap(px(4.0))
-                    .rounded(radius::md())
-                    .bg(move || theme().popover)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .bind_motion(&arrive)
-                    .test_id("ref-fan")
-                    .on_mouse_enter(move |_: &MouseEvent| popover_hovered.set(true))
-                    .on_mouse_leave(move |_: &MouseEvent| popover_hovered.set(false))
-                    .children(rows),
-            )
+        overlay().anchor(&me).placement(Placement::Bottom).align(Align::Start).offset(zpx(2.0)).margin(zpx(8.0)).child(
+            view()
+                .items_start()
+                .max_w(move || px(room.get().max(t::zf(120.0))))
+                .p(zpx(6.0))
+                .gap(zpx(4.0))
+                .rounded(radius::md)
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .bind_motion(&arrive)
+                .test_id("ref-fan")
+                .on_mouse_enter(move |_: &MouseEvent| popover_hovered.set(true))
+                .on_mouse_leave(move |_: &MouseEvent| popover_hovered.set(false))
+                .children(rows),
+        )
     };
 
     view()
@@ -1841,9 +1914,8 @@ pub fn skeleton(content: impl IntoElement) -> View {
 }
 
 /// One bar of a skeleton, `width` wide.
-pub fn skeleton_bar(width: impl Into<Length>) -> View {
-    let width: Length = width.into();
-    view().w(width).h(px(10.0)).flex_shrink_0().rounded(radius::sm()).bg(t::skeleton)
+pub fn skeleton_bar(width: impl IntoReactive<Length>) -> View {
+    view().w(width).h(zpx(10.0)).flex_shrink_0().rounded(radius::sm).bg(t::skeleton)
 }
 
 /// One version of an image in its diff (D4): its side's name in Label, the
@@ -1863,7 +1935,7 @@ pub fn image_version(
     view()
         .flex_1()
         .min_w(px(0.0))
-        .gap_2()
+        .gap(zpx(8.0))
         .role(AccessibilityRole::Group)
         .label(spoken)
         .child(Type::Eyebrow.apply(text(side.to_uppercase())))
@@ -1871,10 +1943,10 @@ pub fn image_version(
             view()
                 .flex_1()
                 .min_h(px(0.0))
-                .p_4()
+                .p(zpx(16.0))
                 .items_center()
                 .justify_center()
-                .rounded(radius::md())
+                .rounded(radius::md)
                 .bg(move || theme().secondary)
                 .child(
                     image(move || nsh_core::element::ImageSrc::from(src().unwrap_or_default()))
@@ -1900,11 +1972,11 @@ pub fn empty_state(
     view()
         .flex_1()
         .items_center()
-        .px_4()
+        .px(zpx(16.0))
         .child(view().flex_grow(1.0))
         .child(ty.apply(text(title)).text_center())
-        .child(Type::Meta.apply(text(hint)).text_center().mt_2())
-        .child(action.map(|a| view().mt_6().child(a)))
+        .child(Type::Meta.apply(text(hint)).text_center().mt(zpx(8.0)))
+        .child(action.map(|a| view().mt(zpx(24.0)).child(a)))
         .child(view().flex_grow(2.0))
 }
 
@@ -1943,7 +2015,7 @@ pub fn settings_page(title: &'static str, note: impl IntoElement, settings: impl
         .label(title)
         .child(Type::Hero.apply(text(title)).role(AccessibilityRole::Header))
         .child(note)
-        .child(view().mt_8().gap_6().children(settings))
+        .child(view().mt(zpx(32.0)).gap(zpx(24.0)).children(settings))
 }
 
 /// A row of [`page_list`], and the gap between rows.
@@ -2013,8 +2085,8 @@ pub fn page_list(
         .top(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
-        .h(px(PAGE_ROW_H))
-        .rounded(radius::md())
+        .h(zpx(PAGE_ROW_H))
+        .rounded(radius::md)
         .bg(t::rail_selection)
         .accessibility_elements_hidden(true)
         .bind_translate_y(&y);
@@ -2043,10 +2115,10 @@ pub fn page_list(
             })
             .flex_row()
             .items_center()
-            .gap_2()
-            .h(px(PAGE_ROW_H))
-            .px_2()
-            .rounded(radius::md())
+            .gap(zpx(8.0))
+            .h(zpx(PAGE_ROW_H))
+            .px(zpx(8.0))
+            .rounded(radius::md)
             .transition_colors()
             .duration(motion::INSTANT)
             .text_color(move || if chosen() { theme().foreground } else { theme().muted_foreground })
@@ -2061,15 +2133,15 @@ pub fn page_list(
             .child(icon(glyph, size::GLYPH_SM))
             .child(Type::Body.apply(text(name)).style_with(move |s| if chosen() { s.font_weight(FontWeight::MEDIUM) } else { s }))
     });
-    view().role(AccessibilityRole::Tablist).label(label).relative().gap(px(PAGE_ROW_GAP)).child(fill).children(rows.collect::<Vec<_>>())
+    view().role(AccessibilityRole::Tablist).label(label).relative().gap(zpx(PAGE_ROW_GAP)).child(fill).children(rows.collect::<Vec<_>>())
 }
 
 /// One setting: its name (Heading), an optional description (Meta) 4
 /// under it, then the control 8 under that. All on the column's spine.
 pub fn setting(label: &'static str, description: Option<&'static str>, control: impl IntoElement) -> View {
     view()
-        .gap_2()
-        .child(view().gap_1().child(Type::Heading.apply(text(label))).child(description.map(|d| Type::Meta.apply(text(d)))))
+        .gap(zpx(8.0))
+        .child(view().gap(zpx(4.0)).child(Type::Heading.apply(text(label))).child(description.map(|d| Type::Meta.apply(text(d)))))
         .child(control)
 }
 
@@ -2104,13 +2176,23 @@ pub fn choice(
     }
     let x = animated_value(0.0);
     let placed = stored(false);
+    // The zoom stepped: the segments' frames change with it, so the fill is
+    // set to its new frame while they settle, not glided between two scales.
+    let settle = stored(false);
+    effect(move || {
+        t::z();
+        settle.replace(true);
+        set_timeout(Duration::from_millis(100), move || {
+            settle.replace(false);
+        });
+    });
     effect(move || {
         let at = selected();
         let Some((to, width)) = frames.with(|f| f.get(at).copied()) else { return };
         if width <= 0.0 {
             return;
         }
-        if reduce_motion() || !placed.replace(true) {
+        if reduce_motion() || !placed.replace(true) || settle.with(|s| *s) {
             x.set(to);
         } else {
             x.timing(to, motion::BASE, Easing::EaseInOut);
@@ -2121,9 +2203,9 @@ pub fn choice(
         .absolute()
         .top(px(0.0))
         .left(px(0.0))
-        .h(px(size::MD))
+        .h(zpx(size::MD))
         .w(width)
-        .rounded(radius::md())
+        .rounded(radius::md)
         .bg(move || theme().secondary)
         .accessibility_elements_hidden(true)
         .bind_translate_x(&x);
@@ -2180,10 +2262,10 @@ pub fn choice(
             })
             .flex_row()
             .items_center()
-            .gap_1p5()
-            .h(px(size::MD))
-            .px_3()
-            .rounded(radius::md())
+            .gap(zpx(6.0))
+            .h(zpx(size::MD))
+            .px(zpx(12.0))
+            .rounded(radius::md)
             .transition_colors()
             .duration(motion::INSTANT)
             .text_color(move || if chosen() { theme().foreground } else { theme().muted_foreground })
@@ -2199,7 +2281,7 @@ pub fn choice(
             .focus_visible(focus_ring)
             .disabled_style(|s| s.opacity(0.35))
             .child(glyph.map(|g| icon(g, size::GLYPH_SM)))
-            .child(text(caption).text_sm())
+            .child(text(caption).text_size(zpx_text(14.0)).line_height(zpx_text(20.0)))
     });
     view()
         .role(AccessibilityRole::Radiogroup)
@@ -2207,7 +2289,7 @@ pub fn choice(
         .relative()
         .flex_row()
         .self_start()
-        .gap(px(2.0))
+        .gap(zpx(2.0))
         .child(fill)
         .children(segments.collect::<Vec<_>>())
 }
@@ -2239,17 +2321,17 @@ pub fn swatch(accent: t::Accent, selected: impl Fn() -> bool + Copy + 'static, o
         .on_change(move |_: &bool| on_choose())
         .accessibility_label(accent.name())
         .hit_slop(EdgeInsets::all(px(4.0)))
-        .size(px(20.0))
+        .size(zpx(20.0))
         .items_center()
         .justify_center()
         .rounded_full()
         .bg(move || accent.swatch())
-        .outline_offset(px(2.0))
+        .outline_offset(px(t::zf(2.0)))
         .transition_colors()
         .duration(motion::INSTANT)
-        .hover(|s| s.outline(px(2.0)).outline_color(move || theme().input))
+        .hover(|s| s.outline(px(t::zf(2.0))).outline_color(move || theme().input))
         .active(|s| s.scale(0.9))
-        .focus_visible(|s| s.outline(px(2.0)).outline_offset(px(2.0)).outline_color(move || theme().ring))
+        .focus_visible(|s| s.outline(px(t::zf(2.0))).outline_offset(px(t::zf(2.0))).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.35))
         .child(icon(Icon::Check, 12.0).text_color(move || accent.swatch_foreground()).bind_motion(&check))
 }
@@ -2269,16 +2351,16 @@ pub fn switch(
         .accessibility_label(label)
         .flex_row()
         .items_start()
-        .gap_3()
+        .gap(zpx(12.0))
         .self_start()
-        .rounded(radius::sm())
-        .focus_visible(|s| s.outline(px(2.0)).outline_offset(px(2.0)).outline_color(move || theme().ring))
+        .rounded(radius::sm)
+        .focus_visible(|s| s.outline(px(t::zf(2.0))).outline_offset(px(t::zf(2.0))).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.35))
         .track_style(|s| {
-            s.w(px(28.0))
-                .h(px(16.0))
-                .mt(px(2.0))
-                .p(px(2.0))
+            s.w(zpx(28.0))
+                .h(zpx(16.0))
+                .mt(zpx(2.0))
+                .p(zpx(2.0))
                 .flex_shrink_0()
                 .rounded_full()
                 .bg(move || theme().input)
@@ -2287,14 +2369,14 @@ pub fn switch(
                 .checked(|s| s.bg(move || theme().primary))
         })
         .thumb_style(|s| {
-            s.size(px(12.0))
+            s.size(zpx(12.0))
                 .rounded_full()
                 .bg(move || theme().muted_foreground)
                 .transition_transform()
                 .duration(if reduce_motion() { 0.0 } else { motion::FAST })
-                .checked(|s| s.bg(move || theme().primary_foreground).translate_x(px(12.0)))
+                .checked(|s| s.bg(move || theme().primary_foreground).translate_x(zpx(12.0)))
         })
-        .child(view().gap_1().child(Type::Heading.apply(text(label))).child(description.map(|d| Type::Meta.apply(text(d)))))
+        .child(view().gap(zpx(4.0)).child(Type::Heading.apply(text(label))).child(description.map(|d| Type::Meta.apply(text(d)))))
 }
 
 /// A radio of a vertical group (Pull): a 16 pt disc (`primary` with a dot
@@ -2322,15 +2404,15 @@ pub fn radio(
         .group()
         .flex_row()
         .items_start()
-        .gap_2()
+        .gap(zpx(8.0))
         .self_start()
-        .rounded(radius::sm())
-        .focus_visible(|s| s.outline(px(2.0)).outline_offset(px(2.0)).outline_color(move || theme().ring))
+        .rounded(radius::sm)
+        .focus_visible(|s| s.outline(px(t::zf(2.0))).outline_offset(px(t::zf(2.0))).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.35))
         .child(
             view()
-                .size(px(16.0))
-                .mt(px(2.0))
+                .size(zpx(16.0))
+                .mt(zpx(2.0))
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
@@ -2347,9 +2429,9 @@ pub fn radio(
                 })
                 .group_active(|s| s.scale(motion::PRESS_ICON))
                 .accessibility_elements_hidden(true)
-                .child(view().size(px(6.0)).rounded_full().bg(move || theme().primary_foreground).bind_scale(&dot)),
+                .child(view().size(zpx(6.0)).rounded_full().bg(move || theme().primary_foreground).bind_scale(&dot)),
         )
-        .child(view().gap_1().child(Type::Body.apply(text(label))).child(Type::Meta.apply(text(description))))
+        .child(view().gap(zpx(4.0)).child(Type::Body.apply(text(label))).child(Type::Meta.apply(text(description))))
 }
 
 /// A command to run in Terminal (`gh auth login`), on a `secondary` well,
@@ -2388,19 +2470,19 @@ pub fn command_line(command: &'static str) -> View {
         .child(
             view()
                 .relative()
-                .size(px(size::GLYPH_SM))
+                .size(zpx(size::GLYPH_SM))
                 .child(view().absolute().child(glyph(Icon::Copy, false)))
                 .child(view().absolute().child(glyph(Icon::Check, true))),
         );
     view()
         .flex_row()
         .items_center()
-        .gap_1()
+        .gap(zpx(4.0))
         .self_start()
-        .h(px(size::MD))
-        .pl_2()
-        .pr(px(2.0))
-        .rounded(radius::md())
+        .h(zpx(size::MD))
+        .pl(zpx(8.0))
+        .pr(zpx(2.0))
+        .rounded(radius::md)
         .bg(move || theme().secondary)
         .role(AccessibilityRole::Group)
         .label(format!("Command: {command}"))
@@ -2487,11 +2569,11 @@ fn rail_row(
         .selected(selected)
         .flex_row()
         .items_center()
-        .gap_2()
-        .h(px(36.0))
-        .mx_2()
-        .px_2()
-        .rounded(radius::md())
+        .gap(zpx(8.0))
+        .h(zpx(36.0))
+        .mx(zpx(8.0))
+        .px(zpx(8.0))
+        .rounded(radius::md)
         .text_color(move || theme().muted_foreground)
         .transition_colors()
         .duration(motion::FAST)
@@ -2501,10 +2583,10 @@ fn rail_row(
         .focus_visible(focus_ring)
         .child(
             view()
-                .size(px(size::SM))
+                .size(zpx(size::SM))
                 .items_center()
                 .justify_center()
-                .rounded(radius::md())
+                .rounded(radius::md)
                 .bg(move || theme().secondary)
                 .child(icon(glyph, size::GLYPH_SM)),
         )
@@ -2531,16 +2613,16 @@ pub fn remote_row(name: &str, url: &str, actions: Vec<nsh_base::ButtonElement>) 
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .min_h(px(44.0))
+        .gap(zpx(8.0))
+        .min_h(zpx(44.0))
         .label(format!("{name}, {url}"))
         .child(
             view()
-                .size(px(size::SM))
+                .size(zpx(size::SM))
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .rounded(radius::md())
+                .rounded(radius::md)
                 .bg(move || theme().secondary)
                 .text_color(move || theme().muted_foreground)
                 .accessibility_elements_hidden(true)
@@ -2550,11 +2632,11 @@ pub fn remote_row(name: &str, url: &str, actions: Vec<nsh_base::ButtonElement>) 
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap(px(2.0))
+                .gap(zpx(2.0))
                 .child(Type::Body.apply(text(name.to_owned())).truncate())
                 .child(view().tooltip(hint(url.to_owned())).child(Type::Mono.apply(text(url.to_owned())).truncate().selectable(true))),
         )
-        .child(view().flex_row().items_center().gap_1().flex_shrink_0().children(actions))
+        .child(view().flex_row().items_center().gap(zpx(4.0)).flex_shrink_0().children(actions))
 }
 
 /// An open repository in Settings: its monogram, name (Body) and path
@@ -2565,19 +2647,19 @@ pub fn repository_row(name: &str, path: &std::path::Path, actions: Vec<nsh_base:
     view()
         .flex_row()
         .items_center()
-        .gap_2()
-        .min_h(px(44.0))
+        .gap(zpx(8.0))
+        .min_h(zpx(44.0))
         .label(format!("{name}, {full}"))
         .child(monogram(name, size::SM))
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap(px(2.0))
+                .gap(zpx(2.0))
                 .child(Type::Body.apply(text(name.to_owned())).truncate())
                 .child(view().tooltip(hint(full)).child(Type::Mono.apply(text(tilde(path))).truncate().selectable(true))),
         )
-        .child(view().flex_row().items_center().gap_1().flex_shrink_0().children(actions))
+        .child(view().flex_row().items_center().gap(zpx(4.0)).flex_shrink_0().children(actions))
 }
 
 // --- Finding things (docs/design/finding-things.md, section 3) ----------
@@ -2688,9 +2770,9 @@ fn palette_row(entry: &nsh_base::CommandEntry, rows: Signal<PaletteRows>, lit: S
         .flex_1()
         .flex_row()
         .items_center()
-        .h(px(t::ROW_H))
-        .px(px(10.0))
-        .rounded(radius::sm())
+        .h(zpx(t::ROW_H))
+        .px(zpx(10.0))
+        .rounded(radius::sm)
         .transition_colors()
         .duration(if reduced { 0.0 } else { motion::INSTANT })
         .ease_out()
@@ -2698,15 +2780,15 @@ fn palette_row(entry: &nsh_base::CommandEntry, rows: Signal<PaletteRows>, lit: S
         .group_active(|s| s.bg(move || theme().secondary))
         .opacity(if disabled { 0.6 } else { 1.0 })
         .accessibility_elements_hidden(true)
-        .child(view().size(px(16.0)).flex_shrink_0().items_center().justify_center().child(glyph_view))
-        .child(view().w(px(12.0)).flex_shrink_0())
+        .child(view().size(zpx(16.0)).flex_shrink_0().items_center().justify_center().child(glyph_view))
+        .child(view().w(zpx(12.0)).flex_shrink_0())
         .child(
             view().flex_row().items_baseline().flex_1().min_w(px(0.0)).child(label_view).child(
                 view()
                     .flex_row()
                     .items_baseline()
-                    .gap_1()
-                    .ml_2()
+                    .gap(zpx(4.0))
+                    .ml(zpx(8.0))
                     .flex_shrink(1000.0)
                     .min_w(px(0.0))
                     .overflow_hidden()
@@ -2714,7 +2796,7 @@ fn palette_row(entry: &nsh_base::CommandEntry, rows: Signal<PaletteRows>, lit: S
                     .child(Type::Meta.apply(text(detail)).truncate().flex_shrink(1.0).min_w(px(0.0))),
             ),
         )
-        .child(Type::Meta.apply(text(trailing)).tabular_nums().flex_shrink_0().ml_2())
+        .child(Type::Meta.apply(text(trailing)).tabular_nums().flex_shrink_0().ml(zpx(8.0)))
 }
 
 /// The command palette's card (docs/design/finding-things.md, G6), on
@@ -2754,20 +2836,20 @@ pub fn palette(
         .placeholder("Search commands, branches, commits…")
         .accessibility_label("Results")
         .search_accessibility_label("Search commands, repositories, branches and commits")
-        .search_bar_style(|s| s.flex_row().items_center().h(px(t::PALETTE_FIELD_H)).flex_shrink_0().px(px(16.0)).gap(px(12.0)))
+        .search_bar_style(|s| s.flex_row().items_center().h(zpx(t::PALETTE_FIELD_H)).flex_shrink_0().px(zpx(16.0)).gap(zpx(12.0)))
         .search_prefix(icon(Icon::Search, 16.0).text_color(move || theme().muted_foreground))
         .search_style(|s| {
             Type::Title
                 .apply(s)
                 .flex_1()
                 .min_w(px(0.0))
-                .h(px(t::PALETTE_FIELD_H))
+                .h(zpx(t::PALETTE_FIELD_H))
                 .text_color(move || theme().foreground)
                 .bg(move || theme().popover.opacity(0.0))
                 .border(px(0.0))
         })
-        .list_style(|s| s.pb(px(6.0)))
-        .item_style(|s| s.mx(px(6.0)).flex_row().group())
+        .list_style(|s| s.pb(zpx(6.0)))
+        .item_style(|s| s.mx(zpx(6.0)).flex_row().group())
         .render_group(move |g: &nsh_base::CommandGroup| {
             let heading = g.heading.clone();
             let first = {
@@ -2778,9 +2860,9 @@ pub fn palette(
                 .child(no_matches(move || empty().unwrap_or_default()).style_when(move || !(first() && empty().is_some()), Styled::hidden))
                 .child(
                     view()
-                        .h(px(size::LIST_ROW))
-                        .pt(px(4.0))
-                        .px(px(16.0))
+                        .h(zpx(size::LIST_ROW))
+                        .pt(zpx(4.0))
+                        .px(zpx(16.0))
                         .justify_center()
                         .child(Type::Eyebrow.apply(text(heading.clone())).label(sentence(&heading))),
                 )
@@ -2792,7 +2874,7 @@ pub fn palette(
     view()
         .w(move || px(width()))
         .max_h(move || px(max_h()))
-        .rounded(radius::lg())
+        .rounded(radius::lg)
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
@@ -2832,40 +2914,40 @@ pub fn recents_card(
         .placeholder("Filter repositories")
         .accessibility_label("Recent repositories")
         .search_accessibility_label("Filter recent repositories")
-        .search_bar_style(|s| s.flex_row().items_center().h(px(t::RECENTS_FIELD_H)).flex_shrink_0().px(px(16.0)).gap(px(10.0)))
+        .search_bar_style(|s| s.flex_row().items_center().h(zpx(t::RECENTS_FIELD_H)).flex_shrink_0().px(zpx(16.0)).gap(zpx(10.0)))
         .search_prefix(icon(Icon::Search, size::GLYPH_SM).text_color(move || theme().muted_foreground))
         .search_style(|s| {
             Type::Body
                 .apply(s)
                 .flex_1()
                 .min_w(px(0.0))
-                .h(px(t::RECENTS_FIELD_H))
+                .h(zpx(t::RECENTS_FIELD_H))
                 .text_color(move || theme().foreground)
                 .bg(move || theme().popover.opacity(0.0))
                 .border(px(0.0))
         })
-        .list_style(|s| s.pb(px(6.0)))
-        .item_style(|s| s.mx(px(6.0)).flex_row().group())
+        .list_style(|s| s.pb(zpx(6.0)))
+        .item_style(|s| s.mx(zpx(6.0)).flex_row().group())
         .render_group(move |g: &nsh_base::CommandGroup| {
             let heading = g.heading.clone();
             view()
-                .h(px(size::LIST_ROW))
-                .pt(px(4.0))
-                .px(px(16.0))
+                .h(zpx(size::LIST_ROW))
+                .pt(zpx(4.0))
+                .px(zpx(16.0))
                 .justify_center()
                 .child(Type::Eyebrow.apply(text(heading.clone())).label(sentence(&heading)))
         })
         // Each row the card's width (its hairline and the rows' 6 pt insets
         // aside): in the overlay the list is laid out to its content
         // otherwise, and a long path would not truncate.
-        .render_item(move |e: &nsh_base::CommandEntry| view().w(px(t::RECENTS_W - 14.0)).flex_row().child(palette_row(e, rows, lit)))
+        .render_item(move |e: &nsh_base::CommandEntry| view().w(zpx(t::RECENTS_W - 14.0)).flex_row().child(palette_row(e, rows, lit)))
         .empty(no_matches(move || empty().unwrap_or_default()))
         .flex_shrink(1.0)
         .min_h(px(0.0));
     view()
-        .w(px(t::RECENTS_W))
-        .max_h(px(t::RECENTS_MAX_H))
-        .rounded(radius::lg())
+        .w(zpx(t::RECENTS_W))
+        .max_h(zpx(t::RECENTS_MAX_H))
+        .rounded(radius::lg)
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().popover)
@@ -2879,7 +2961,7 @@ pub fn recents_card(
 /// The palette's line for a query nothing matched: 64 pt, Body in
 /// `muted_foreground`, on the 16 pt spine.
 fn no_matches(message: impl Fn() -> SharedString + 'static) -> View {
-    view().h(px(64.0)).justify_center().px(px(16.0)).child(Type::Body.apply(text(message)).text_color(move || theme().muted_foreground))
+    view().h(zpx(64.0)).justify_center().px(zpx(16.0)).child(Type::Body.apply(text(message)).text_color(move || theme().muted_foreground))
 }
 
 /// The search band's field (`flat_input`'s look, MD 28): a leading 14 pt
@@ -2905,13 +2987,14 @@ pub fn search_field(
         .submit_behavior(SubmitBehavior::Submit)
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
-        .h(px(size::MD))
+        .h(zpx(size::MD))
         .flex_1()
         .min_w(px(0.0))
-        .pl(px(28.0))
-        .pr(px(24.0))
-        .text_sm()
-        .rounded(radius::md())
+        .pl(zpx(28.0))
+        .pr(zpx(24.0))
+        .text_size(zpx_text(14.0))
+        .line_height(zpx_text(20.0))
+        .rounded(radius::md)
         .bg(move || theme().secondary)
         .border_1()
         .border_color(move || theme().secondary)
@@ -2919,7 +3002,7 @@ pub fn search_field(
         .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
         .focus(|s| s.border_color(move || theme().ring).bg(move || theme().background));
     let clear = icon_frame("Clear search".into(), IconSize::Sm)
-        .size(px(20.0))
+        .size(zpx(20.0))
         .on_press(move || on_change(String::new()))
         .child(icon(Icon::Close, 12.0));
     view()
@@ -2927,16 +3010,16 @@ pub fn search_field(
         .flex_row()
         .items_center()
         .flex_1()
-        .min_w(px(120.0))
+        .min_w(zpx(120.0))
         .child(input)
         .child(
             icon(Icon::Search, size::GLYPH_SM)
                 .absolute()
-                .left(px(8.0))
+                .left(zpx(8.0))
                 .text_color(move || if focused.get() { theme().foreground } else { theme().muted_foreground })
                 .accessibility_elements_hidden(true),
         )
-        .child(view().absolute().right(px(2.0)).style_when(move || value().is_empty(), Styled::hidden).child(clear))
+        .child(view().absolute().right(zpx(2.0)).style_when(move || value().is_empty(), Styled::hidden).child(clear))
 }
 
 /// A filter chip (SM 24): its value and a 12 pt chevron; it opens a menu
@@ -2971,11 +3054,11 @@ pub fn filter_chip(
         })
         .flex_row()
         .items_center()
-        .gap_1()
-        .h(px(size::SM))
-        .px(px(8.0))
+        .gap(zpx(4.0))
+        .h(zpx(size::SM))
+        .px(zpx(8.0))
         .flex_shrink_0()
-        .rounded(radius::md())
+        .rounded(radius::md)
         .transition_colors()
         .duration(if reduced { 0.0 } else { motion::INSTANT })
         .style_with(move |s| {
@@ -2996,7 +3079,7 @@ pub fn filter_chip(
         })
         .focus_visible(focus_ring)
         .disabled_style(|s| s.opacity(0.35))
-        .child(text(label).text_sm().font_weight(FontWeight::NORMAL).number_of_lines(1))
+        .child(text(label).text_size(zpx_text(14.0)).line_height(zpx_text(20.0)).font_weight(FontWeight::NORMAL).number_of_lines(1))
         .child(icon(Icon::ChevronDown, 12.0))
 }
 
@@ -3038,12 +3121,12 @@ pub fn commit_line(
     on_press: impl Fn() + 'static,
 ) -> View {
     view()
-        .h(px(44.0))
+        .h(zpx(44.0))
         .flex_row()
         .items_center()
-        .gap_2()
-        .pl_3()
-        .pr_3()
+        .gap(zpx(8.0))
+        .pl(zpx(12.0))
+        .pr(zpx(12.0))
         .relative()
         .role(AccessibilityRole::Button)
         .label(label)
@@ -3058,7 +3141,7 @@ pub fn commit_line(
         .child(avatar_bound(initials, hue, 20.0, Tone::Tint).style_when(wip, Styled::hidden))
         .child(
             view()
-                .size(px(20.0))
+                .size(zpx(20.0))
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
@@ -3066,11 +3149,11 @@ pub fn commit_line(
                 .child(icon(Icon::Pencil, 12.0).text_color(t::modified)),
         )
         .child(
-            view().flex_1().min_w(px(0.0)).gap(px(2.0)).child(Type::Body.apply(text(summary)).truncate()).child(
+            view().flex_1().min_w(px(0.0)).gap(zpx(2.0)).child(Type::Body.apply(text(summary)).truncate()).child(
                 view()
                     .flex_row()
                     .items_baseline()
-                    .gap_1()
+                    .gap(zpx(4.0))
                     .min_w(px(0.0))
                     .child(Type::Mono.apply(text(sha)).flex_shrink_0().style_when(wip, Styled::hidden))
                     .child(Type::Meta.apply(text(meta)).truncate().min_w(px(0.0))),
@@ -3206,11 +3289,11 @@ where
         .absolute()
         .top(px(0.0))
         .left(px(0.0))
-        .w(px(WIDTH))
-        .h(px(size::DIFF_LINE))
+        .w(zpx(WIDTH))
+        .h(zpx(size::DIFF_LINE))
         .flex_row()
         .items_center()
-        .pl_3()
+        .pl(zpx(12.0))
         .bind_translate_x(scroll_x)
         .transition_colors()
         .duration(if reduced { 0.0 } else { motion::INSTANT })
@@ -3224,13 +3307,13 @@ where
         .on_press_down(move |_: &PressEvent| on_press_down(true))
         .on_press_up(move |_: &PressEvent| on_press_down(false))
         .on_press(on_press)
-        .child(Type::Mono.apply(text(sha)).w(px(SHA_W)).flex_shrink_0().style_when(move || !first(), Styled::invisible))
+        .child(Type::Mono.apply(text(sha)).w(zpx(SHA_W)).flex_shrink_0().style_when(move || !first(), Styled::invisible))
         .child(
             Type::Meta
                 .apply(text(author))
                 .truncate()
-                .w(px(AUTHOR_W))
-                .ml_2()
+                .w(zpx(AUTHOR_W))
+                .ml(zpx(8.0))
                 .flex_shrink_0()
                 .style_when(move || !first(), Styled::invisible),
         )
@@ -3239,20 +3322,20 @@ where
                 .apply(text(age))
                 .tabular_nums()
                 .text_right()
-                .w(px(AGE_W))
-                .ml_2()
+                .w(zpx(AGE_W))
+                .ml(zpx(8.0))
                 .flex_shrink_0()
                 .style_when(move || !first(), Styled::invisible),
         )
         .child(ring);
     view()
-        .h(px(size::DIFF_LINE))
+        .h(zpx(size::DIFF_LINE))
         .flex_row()
         .items_center()
         .relative()
-        .child(view().w(px(WIDTH)).flex_shrink_0())
-        .child(Type::Mono.apply(text(number)).text_right().w(px(LINE_W)).flex_shrink_0().accessibility_elements_hidden(true))
-        .child(Type::Mono.apply(text(code)).text_color(move || theme().foreground).number_of_lines(1).ml_3().flex_shrink_0())
+        .child(view().w(zpx(WIDTH)).flex_shrink_0())
+        .child(Type::Mono.apply(text(number)).text_right().w(zpx(LINE_W)).flex_shrink_0().accessibility_elements_hidden(true))
+        .child(Type::Mono.apply(text(code)).text_color(move || theme().foreground).number_of_lines(1).ml(zpx(12.0)).flex_shrink_0())
         .child(gutter)
 }
 
@@ -3323,7 +3406,7 @@ pub fn pane_divider(label: &'static str, divider: Divider) -> View {
         .top(px(0.0))
         .bottom(px(0.0))
         .left(px(0.0))
-        .w(px(HIT))
+        .w(zpx(HIT))
         .cursor(Cursor::ColResize)
         .role(AccessibilityRole::Adjustable)
         .label(label)
@@ -3367,7 +3450,7 @@ pub fn pane_divider(label: &'static str, divider: Divider) -> View {
                 .top(px(0.0))
                 .bottom(px(0.0))
                 .left(px(0.0))
-                .w(px(LINE))
+                .w(zpx(LINE))
                 .test_id("divider-line")
                 .accessibility_elements_hidden(true)
                 .transition_colors()
@@ -3427,4 +3510,25 @@ mod tests {
         assert_eq!(fan_slots(5, 2, 2), [1, 2, -1, -2, -3]);
         assert_eq!(fan_slots(0, 0, 0), Vec::<i32>::new());
     }
+}
+
+/// The percentage that shows after a zoom step (docs/design/ui-zoom.md,
+/// 2.5): a pill on the dock's inverted surface and hairline, `label` in
+/// Title numerals. It takes no pointer and no focus, and screen readers
+/// are told the step instead (`Prefs::zoom_to`).
+pub fn zoom_pill(label: impl Fn() -> SharedString + 'static) -> View {
+    view()
+        .h(zpx(t::zoom::INDICATOR_H))
+        .px(zpx(t::zoom::INDICATOR_PX))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(t::dock_bg)
+        .border_1()
+        .border_color(t::dock_border)
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .test_id("zoom-pill")
+        .child(Type::Title.apply(text(label)).tabular_nums().text_color(t::dock_fg))
 }
