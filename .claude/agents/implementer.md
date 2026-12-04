@@ -40,6 +40,11 @@ cargo build
 cargo test
 cargo clippy --all-targets 2>&1 | grep -c '^warning'   # report the count; do not add new ones
 ```
+In a fix round (you were handed review findings), run `cargo test` only for what you
+touched (the changed modules' unit tests and the matching `tests/*.rs`), not the whole
+suite: the full suite runs once when the change is first built and once before the
+commit. Integration tests that open windows flake under parallel load; rerun a failure
+alone before calling it real.
 For a visible change, take a screenshot with `scripts/shot.sh <repo> <out.png> [scene] [light|dark]`
 (scenes in `src/shell/scene.rs`; add one if your change needs it) and look at it.
 

@@ -28,6 +28,10 @@ Run it from Claude Code by asking for the `feature` workflow, with arguments:
 - `visual: false` skips the designer and the design reviewer, for changes with
   nothing to see.
 - `ship: false` stops before committing.
+- Fix rounds run only the tests near the change; the full suite runs at the first
+  build and once more just before the commit. A re-review checks the findings that
+  were open and the code the fix changed, not the whole change. The perf reviewer
+  builds in its own target directory so it does not wait on the others' cargo lock.
 - `implModel` / `implEffort` (default `sonnet` / `medium`): the model and effort
   of every implementer call (build, fixes, commit). The designer and the
   reviewers run on the session's model.

@@ -102,6 +102,12 @@ phase('Implement')
 const briefNote = design
   ? `Build it from the design brief at ${design.brief_path}. Its acceptance criteria:\n- ${design.acceptance.join('\n- ')}\n`
   : 'There is no design brief: this is a change without a visible surface.\n'
+// Fix rounds run only the tests near the change; the full suite runs once,
+// at the first build and again just before the commit.
+const FIX_TESTS_RULE =
+  '\nIn this fix round run cargo build and only the tests that cover what you touched (the unit tests of the ' +
+  'changed modules and the integration tests under tests/ for those areas), not the whole suite. ' +
+  'Report tests_passed for those tests.'
 const TESTS_RULE =
   '\nReport tests_passed true when every test passes, or when the only failing tests also fail on HEAD without the change ' +
   '(check that by running them on HEAD, e.g. in a scratch worktree); name those pre-existing failures in test_summary.'
@@ -143,12 +149,21 @@ const REVIEWERS = [
     key: 'perf',
     agentType: 'perf-reviewer',
     prompt: () =>
-      `${context()}\nReview the change for performance on a large repository (${repo}); measure, against the parent commit where it matters.`,
+      `${context()}\nReview the change for performance on a large repository (${repo}); measure, against the parent commit where it matters. ` +
+      `Build with your own CARGO_TARGET_DIR (target/perf for the change, target/perf-parent for the parent) so you never wait on the others' cargo lock.`,
   },
 ]
 
-const review = (r, round) =>
-  agent(r.prompt(), { label: `${r.key} review${round ? ` (round ${round + 1})` : ''}`, phase: round ? 'Fix' : 'Review', agentType: r.agentType, schema: FINDINGS })
+// A re-review checks the findings that were open and what changed since,
+// not the whole change again.
+const review = (r, round, open = [], fix = null) =>
+  agent(round
+    ? `${context()}\nRe-review (round ${round + 1}), as the ${r.key} reviewer. Check only (1) whether each of these findings is fixed ` +
+      `and (2) the code the fix changed (git diff against your last look: files ${fix ? fix.files.join(', ') : impl.files.join(', ')}), ` +
+      `for new problems of your kind. Do not redo the whole review; findings you raised before and that still stand, keep.\n` +
+      `Fix round summary: ${fix ? fix.summary : ''}\nOpen findings:\n` +
+      open.filter((f) => f.reviewer === r.key).map((f, i) => `${i + 1}. [${f.severity}] ${f.where}: ${f.problem}`).join('\n')
+    : r.prompt(), { label: `${r.key} review${round ? ` (round ${round + 1})` : ''}`, phase: round ? 'Fix' : 'Review', agentType: r.agentType, schema: FINDINGS })
     .then((res) => ({ key: r.key, ...(res || { findings: [], checked: [], failed: true }) }))
 
 const blocking = (reports) =>
@@ -171,14 +186,14 @@ while (open.length && round < maxRounds) {
   const list = open.map((f, i) => `${i + 1}. [${f.reviewer} · ${f.severity}] ${f.where}: ${f.problem}\n   fix: ${f.fix}${f.evidence ? `\n   evidence: ${f.evidence}` : ''}`).join('\n')
   const fixed = await agent(
     `Fix these review findings on the uncommitted githago change (${request}). ` +
-      `Fix the cause, not the check; if you disagree with a finding, leave it and say why.${TESTS_RULE}\n\n${list}`,
+      `Fix the cause, not the check; if you disagree with a finding, leave it and say why.${FIX_TESTS_RULE}\n\n${list}`,
     { label: `implementer fix (round ${round})`, phase: 'Fix', ...IMPL_OPTS, schema: IMPL },
   )
   if (!fixed) break
   impl = { ...fixed, files: [...new Set([...impl.files, ...fixed.files])] }
   // Only the reviewers that had blocking findings look again; the rest stand.
   const again = REVIEWERS.filter((r) => open.some((f) => f.reviewer === r.key))
-  const redone = (await parallel(again.map((r) => () => review(r, round)))).filter(Boolean)
+  const redone = (await parallel(again.map((r) => () => review(r, round, open, fixed)))).filter(Boolean)
   reports = reports.map((r) => redone.find((n) => n.key === r.key) || r)
   open = blocking(reports)
   log(`round ${round}: ${open.length} blocker/major left`)
@@ -195,6 +210,8 @@ if (open.length) {
   phase('Ship')
   shipped = await agent(
     `The githago change "${request}" passed review. Commit it and push.\n` +
+      `- First run the full suite once: cargo test --no-fail-fast. If a test fails that does not also fail on HEAD ` +
+      `(check it alone, and on HEAD in a scratch worktree), do not commit: report committed false and the failure in note.\n` +
       `- Stage only the change's files and any specs/ or docs/design/ files the review produced (never .omc/ or target/).\n` +
       `- Commit message: a subject under 72 characters, then a body saying what changed and why, ` +
       `and what the reviews that ran (${REVIEWERS.map((r) => r.key).join(', ')}) checked: ` +

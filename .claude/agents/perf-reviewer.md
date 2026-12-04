@@ -21,6 +21,9 @@ Where githago spends time:
   per frame.
 
 Measure, don't guess:
+- Build in your own target directory (`CARGO_TARGET_DIR=target/perf`, and
+  `target/perf-parent` for the parent commit) so you never wait on the other agents'
+  cargo lock.
 - `cargo build --release`, then time the work on a big repository
   (`/Users/biscuit/git/cookieplace/crepe`, thousands of commits and tags), e.g. a small
   bench in the scratchpad that calls `githago::git::Snapshot::load` and
