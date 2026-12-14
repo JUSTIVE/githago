@@ -986,18 +986,12 @@ pub(super) fn path_group(
                 .overflow_hidden()
                 .pointer_events(nsh_core::PointerEvents::None)
                 .accessibility_elements_hidden(true)
-                .child(
-                    Type::Body
-                        .apply(text(dir))
-                        .number_of_lines(1u32)
-                        .flex_shrink_0()
-                        .on_layout(move |b: &Bounds<Points>| {
-                            let w = b.size.width.0;
-                            if (natural.get_untracked() - w).abs() > 0.5 {
-                                natural.set(w);
-                            }
-                        }),
-                ),
+                .child(Type::Body.apply(text(dir)).number_of_lines(1u32).flex_shrink_0().on_layout(move |b: &Bounds<Points>| {
+                    let w = b.size.width.0;
+                    if (natural.get_untracked() - w).abs() > 0.5 {
+                        natural.set(w);
+                    }
+                })),
         )
         .child(
             Type::Body

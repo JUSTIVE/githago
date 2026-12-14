@@ -234,7 +234,9 @@ fn a_long_folder_in_a_narrow_header_leaves_no_gap() -> Result<(), String> {
         // Not the zero-size box the header measures the folder's own width in.
         let measuring = |n: &nsh_testing::LayoutNode| nodes.iter().any(|p| p.id == n.parent && p.bounds.size.width.0 == 0.0);
         let folder = nodes.iter().find(|n| {
-            text(n).is_some_and(|t| (t.contains('…') || t.contains("yoshi")) && t.ends_with('/')) && n.bounds.origin.y.0 < 80.0 && !measuring(n)
+            text(n).is_some_and(|t| (t.contains('…') || t.contains("yoshi")) && t.ends_with('/'))
+                && n.bounds.origin.y.0 < 80.0
+                && !measuring(n)
         });
         let name_x = name.bounds.origin.x.0;
         let folder_w = folder.map_or(0.0, |f| f.bounds.size.width.0);
