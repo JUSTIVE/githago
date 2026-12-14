@@ -35,8 +35,8 @@ fn repo() -> PathBuf {
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// The blame by keyboard: its list is the Tab stop before FILE HISTORY's
-/// Close; the keyboard lands on the selected commit's run, ↓ moves to the
+/// The blame by keyboard: its list is the Tab stop after FILE HISTORY's
+/// column and the diff header's buttons, before the Commit pane; the keyboard lands on the selected commit's run, ↓ moves to the
 /// next run and ↩ selects its commit in the history.
 #[test]
 fn blame_runs_by_keyboard() -> Result<(), String> {
@@ -64,14 +64,13 @@ fn blame_runs_by_keyboard() -> Result<(), String> {
     app.wait_for_within(&format!("label:/^Line 3, commit {two}, Test, /"), WAIT)?;
     app.wait(Duration::from_millis(100))?;
 
-    // FILE HISTORY's list takes the keyboard (its selected row pressed),
-    // then Shift-Tab back past its Close and the pane's divider to the
-    // blame list: the first Shift-Tab after the press leaves the keyboard
-    // where the press put it. The dock's actions come last in the order
-    // (docs/design/dock.md): its five enabled buttons (Fetch, Pull, Push,
-    // Refresh, More) are passed first.
+    // FILE HISTORY's list (the column left of the blame) takes the
+    // keyboard (its selected row pressed), then Shift-Tab on round past
+    // the dock's five buttons (docs/design/dock.md) and the Commit pane's
+    // to the blame list: the first Shift-Tab after the press leaves the
+    // keyboard where the press put it.
     app.press("label:/^four, Test, /")?;
-    for _ in 0..4 + 5 {
+    for _ in 0..10 {
         app.press_key("shift+tab")?;
         app.wait(Duration::from_millis(50))?;
     }

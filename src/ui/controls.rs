@@ -609,18 +609,9 @@ pub fn banner(
 }
 
 /// One of a few choices (Path / Tree, Unified / Split): SM, the chosen one
-/// on a `secondary` fill that washes in.
-pub fn segment(
-    glyph: Icon,
-    label: &'static str,
-    selected: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    segment_compact(glyph, label, selected, on_press, || false)
-}
-
-/// [`segment`] that drops its words for its glyph alone while `compact`
-/// (a header too narrow for them); it is still said by its label.
+/// on a `secondary` fill that washes in. It drops its words for its glyph
+/// alone while `compact` (a header too narrow for them); it is still said
+/// by its label.
 pub fn segment_compact(
     glyph: Icon,
     label: &'static str,
@@ -658,7 +649,55 @@ pub fn segment_compact(
     )
 }
 
-/// [`segment`] in words alone (All time / 1 year / 90 days): SM, the
+/// A [`segment_compact`] that is an action, not a choice (docs/design/file-history-from-diff.md):
+/// the single-file diff's History and Blame, which open the file view on
+/// that lens, where the same pair stands chosen. It looks as an unchosen
+/// segment at rest (no fill, `muted_foreground`), names itself in
+/// `foreground` on hover, is said as a button by `said`, and drops its
+/// words for its glyph while `compact`. While `why_not` gives a reason it
+/// is disabled: 0.35 opacity, no hover, its hint saying the reason
+/// (`History · not committed yet`); otherwise its hint is `hint` (the
+/// label and its shortcut).
+pub fn segment_button(
+    (glyph, label): (Icon, &'static str),
+    at: ElementRef,
+    hint: &'static str,
+    said: impl Fn() -> SharedString + 'static,
+    why_not: impl Fn() -> Option<SharedString> + Copy + 'static,
+    compact: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view()
+        .tooltip(hint_bound(move || match why_not() {
+            Some(why) => SharedString::from(format!("{label} · {why}")),
+            None => SharedString::from(hint),
+        }))
+        .child(
+            base_button()
+                .element_ref(&at)
+                .on_press(on_press)
+                .disabled(move || why_not().is_some())
+                .accessibility_label(move || Some(said()))
+                .flex_row()
+                .items_center()
+                .gap(zpx(6.0))
+                .h(zpx(size::SM))
+                .px(zpx(8.0))
+                .rounded(radius::md)
+                .transition_colors()
+                .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+                .text_color(move || theme().muted_foreground)
+                .hover(|s| s.text_color(move || theme().foreground))
+                .active(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
+                .focus_visible(focus_ring)
+                .disabled_style(|s| s.opacity(0.35).text_color(move || theme().muted_foreground))
+                .child(icon(glyph, size::GLYPH_SM))
+                .child(text(label).text_size(zpx_text(14.0)).line_height(zpx_text(20.0)).style_when(compact, Styled::hidden))
+                .style_when(compact, |s| s.gap(px(0.0))),
+        )
+}
+
+/// [`segment_compact`] in words alone (All time / 1 year / 90 days): SM, the
 /// chosen one on a `secondary` fill that washes in.
 pub fn word_segment(label: &'static str, selected: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> impl IntoElement {
     base_button()

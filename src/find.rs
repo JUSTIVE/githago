@@ -322,13 +322,18 @@ pub struct FilePage {
 /// # Errors
 ///
 /// git's reason, or `Stopped.`.
-pub fn file_history(root: &Path, path: &str, n: usize, stop: &Stop) -> Result<FilePage, String> {
+pub fn file_history(root: &Path, path: &str, n: usize, with: Option<&str>, stop: &Stop) -> Result<FilePage, String> {
     let dir = root.join(path).is_dir() || path.ends_with('/');
     let count = format!("--max-count={n}");
     let format = "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D";
     let mut args = vec!["log", "--name-status", "-z", "-M", &count, format];
     if !dir {
         args.push("--follow");
+    }
+    // The commit the view was opened from is walked too, so it is listed
+    // even when HEAD's branch does not contain it.
+    if let Some(id) = with {
+        args.extend([id, "HEAD"]);
     }
     args.extend(["--", path]);
     #[cfg(debug_assertions)]
@@ -546,9 +551,42 @@ pub fn change_of(staged: &[FileChange], unstaged: &[FileChange], path: &str) -> 
     unstaged.iter().chain(staged).find(|f| f.path == path).map(|f| f.change)
 }
 
+/// How `path` is changed in the work tree, in a line for the Commit pane's
+/// work in progress: `Modified · not staged`, `Added · staged`,
+/// `Deleted · partly staged` (git's word for the change, then where it is).
+/// `None` for an unchanged file.
+pub fn wip_line(staged: &[FileChange], unstaged: &[FileChange], path: &str) -> Option<String> {
+    let change = change_of(staged, unstaged, path)?;
+    let word = match change {
+        git::Change::Added | git::Change::Untracked => "Added",
+        git::Change::Deleted => "Deleted",
+        git::Change::Renamed => "Renamed",
+        git::Change::Conflicted => "Conflicted",
+        git::Change::Modified => "Modified",
+    };
+    let (in_staged, in_unstaged) = (staged.iter().any(|f| f.path == path), unstaged.iter().any(|f| f.path == path));
+    let state = match (in_staged, in_unstaged) {
+        (true, true) => "partly staged",
+        (true, false) => "staged",
+        _ => "not staged",
+    };
+    Some(format!("{word} · {state}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_work_in_progress_line_says_how_the_file_is_changed() {
+        let f = |path: &str, change| FileChange { path: path.to_owned(), change };
+        let m = git::Change::Modified;
+        assert_eq!(wip_line(&[], &[f("a", m)], "a").as_deref(), Some("Modified · not staged"));
+        assert_eq!(wip_line(&[f("a", git::Change::Added)], &[], "a").as_deref(), Some("Added · staged"));
+        assert_eq!(wip_line(&[f("a", m)], &[f("a", m)], "a").as_deref(), Some("Modified · partly staged"));
+        assert_eq!(wip_line(&[], &[f("a", git::Change::Deleted)], "a").as_deref(), Some("Deleted · not staged"));
+        assert_eq!(wip_line(&[], &[f("b", m)], "a"), None);
+    }
 
     #[test]
     fn message_author_and_path_queries_never_become_options() {
@@ -654,12 +692,12 @@ mod tests {
         std::fs::write(dir.join("new.txt"), "a\nB\nC\n").unwrap();
         git(&["commit", "--quiet", "-am", "four"]);
         let stop = Stop::default();
-        let whole = file_history(&dir, "new.txt", 100, &stop).unwrap();
+        let whole = file_history(&dir, "new.txt", 100, None, &stop).unwrap();
         assert!(!whole.more);
         // Pages of one, each read from the top a page longer.
         let mut paged: Vec<FileCommit> = Vec::new();
         loop {
-            let page = file_history(&dir, "new.txt", paged.len() + 1, &stop).unwrap();
+            let page = file_history(&dir, "new.txt", paged.len() + 1, None, &stop).unwrap();
             assert_eq!(page.commits[..paged.len()], paged[..], "a page keeps the rows before it");
             paged = page.commits;
             if !page.more {
@@ -669,6 +707,36 @@ mod tests {
         assert_eq!(paged, whole.commits);
         let paths: Vec<&str> = paged.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["new.txt", "new.txt", "old.txt", "old.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_history_from_a_commit_off_head_lists_it() {
+        let dir = std::env::temp_dir().join(format!("githago-find-with-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "--quiet", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@e"]);
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "one"]);
+        git(&["checkout", "--quiet", "-b", "other"]);
+        std::fs::write(dir.join("f.txt"), "a\nb\n").unwrap();
+        git(&["commit", "--quiet", "-am", "on other"]);
+        let other = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "--quiet", "main"]);
+        let stop = Stop::default();
+        let from_head = file_history(&dir, "f.txt", 100, None, &stop).unwrap();
+        assert!(from_head.commits.iter().all(|f| f.commit.id != other), "HEAD's own log does not reach it");
+        let with = file_history(&dir, "f.txt", 100, Some(&other), &stop).unwrap();
+        assert_eq!(with.commits.first().map(|f| f.commit.id.as_str()), Some(other.as_str()));
+        assert_eq!(with.commits.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -5,7 +5,7 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::git::{Change, Commit, DiffSource, FileChange};
+use crate::git::{Change, Commit, CommitDetail, DiffSource, FileChange};
 use crate::shell::history::format_date;
 use crate::store::{FileView, Load, Store, store};
 use crate::ui::controls::{
@@ -364,9 +364,22 @@ pub(super) fn path_of(file: Memo<Option<FileChange>>) -> impl Fn() -> SharedStri
     move || file.with(|f| f.as_ref().map(|f| SharedString::from(f.path.clone())).unwrap_or_default())
 }
 
+/// How the commit's body stands in the file view's Commit pane
+/// (docs/design/file-history-from-diff.md): the file whose history is open
+/// has its row selected, another file moves the file view to it, View all
+/// changes is not offered and the body does not rise.
+#[derive(Clone, Copy)]
+pub(super) struct InFile {
+    /// The open file's path.
+    pub path: Memo<String>,
+    /// The body rises in (a commit other than the one on show).
+    pub rise: bool,
+}
+
 /// A commit's file: in the Path look (`depth` `None`), or in its tree.
 fn commit_file(
     store: Store,
+    in_file: Option<InFile>,
     commit: &Commit,
     file: Memo<Option<FileChange>>,
     depth: Option<Memo<usize>>,
@@ -384,10 +397,20 @@ fn commit_file(
         glyph,
         tone,
         path_of(file),
-        move || source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
-        move || {
-            if let Some(source) = source.get_untracked() {
-                store.open_diff(source);
+        move || match in_file {
+            Some(f) => file.with(|file| file.as_ref().is_some_and(|file| f.path.with(|p| *p == file.path))),
+            None => source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
+        },
+        move || match in_file {
+            Some(_) => {
+                if let Some(path) = file.with_untracked(|f| f.as_ref().map(|f| f.path.clone())) {
+                    store.switch_file(path);
+                }
+            }
+            None => {
+                if let Some(source) = source.get_untracked() {
+                    store.open_diff(source);
+                }
             }
         },
         Vec::new(),
@@ -422,19 +445,21 @@ pub(super) fn loading() -> impl IntoElement {
     )
 }
 
-fn body(store: Store, commit: Commit) -> impl IntoElement {
+/// A commit's body: message, author, parents, checks and changed files,
+/// from `detail` (the history's selected commit's, or the file view's).
+pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetail>>, in_file: Option<InFile>) -> impl IntoElement {
     let all = DiffSource::Commit { id: commit.id.clone(), parent: commit.parents.first().cloned(), path: None };
-    let message = move || match store.detail.get() {
+    let message = move || match detail.get() {
         Load::Ready(d) => d.message,
         _ => String::new(),
     };
-    let files = computed(move || match store.detail.get() {
+    let files = computed(move || match detail.get() {
         Load::Ready(d) => d.files,
         _ => Vec::new(),
     });
     let all_files = signal(false);
-    let ready = move || matches!(store.detail.get(), Load::Ready(_));
-    let failed = move || match store.detail.get() {
+    let ready = move || matches!(detail.get(), Load::Ready(_));
+    let failed = move || match detail.get() {
         Load::Failed(e) => Some(e),
         _ => None,
     };
@@ -449,7 +474,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
         let refs = refs.clone();
         effect(move || {
             let n = store.focus().details.get();
-            let ready = matches!(store.detail.get(), Load::Ready(_));
+            let ready = matches!(detail.get(), Load::Ready(_));
             if !ready || asked.with(|a| *a) == n {
                 return;
             }
@@ -464,13 +489,14 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
     }
     // The details of each commit come in rising.
     let arrive = motion().entering(motion::rise());
+    let rise = in_file.is_none_or(|f| f.rise);
     // One scroll for the message and the files: a long message must not
     // push the files out of reach.
-    scroll().flex_1().bind_motion(&arrive).child(
+    scroll().flex_1().when(rise, |v| v.bind_motion(&arrive)).child(
         view()
             // Room for the dock when it covers the pane.
             .pb(super::dock::pane_clearance(0.0))
-            .child(when(move || matches!(store.detail.get(), Load::Loading), loading))
+            .child(when(move || matches!(detail.get(), Load::Loading), loading))
             .child(when(
                 move || failed().is_some(),
                 move || {
@@ -479,7 +505,10 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                         .gap(zpx(8.0))
                         .items_start()
                         .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
-                        .child(button("Try again", Variant::Ghost, Size::Sm, move || store.refresh()))
+                        .child(button("Try again", Variant::Ghost, Size::Sm, move || match in_file {
+                            Some(_) => store.inspect().detail_retry.update(|n| *n += 1),
+                            None => store.refresh(),
+                        }))
                 },
             ))
             .child(
@@ -524,7 +553,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                                             .child(Type::Meta.apply(text(format!("authored {}", format_date(commit.time))))),
                                     ),
                             )
-                            .child(parents(store, &commit)),
+                            .child(parents(store, in_file.is_some(), &commit)),
                     )
                     .child(commit_checks(store, commit.id.clone()))
                     .child(
@@ -536,7 +565,8 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                             .child(view().flex_1())
                             .child(
                                 button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone()))
-                                    .element_ref(&view_all),
+                                    .element_ref(&view_all)
+                                    .style_when(move || in_file.is_some(), Styled::hidden),
                             ),
                     )
                     .child(
@@ -546,10 +576,10 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                                 let (row_commit, refs) = (row_commit.clone(), refs.clone());
                                 let shown = first_files(files, all_files);
                                 match store.file_view() {
-                                    FileView::Path => {
-                                        untracked(|| file_list(shown, move |f, at| commit_file(store, &row_commit, f, None, at, &refs)))
-                                            .into_element()
-                                    }
+                                    FileView::Path => untracked(|| {
+                                        file_list(shown, move |f, at| commit_file(store, in_file, &row_commit, f, None, at, &refs))
+                                    })
+                                    .into_element(),
                                     // A commit's folders open and close for
                                     // as long as its details show.
                                     FileView::Tree => untracked(|| {
@@ -567,7 +597,7 @@ fn body(store: Store, commit: Commit) -> impl IntoElement {
                                                 });
                                             },
                                             |_, _| Vec::new(),
-                                            move |f, depth, at| commit_file(store, &row_commit, f, Some(depth), at, &refs),
+                                            move |f, depth, at| commit_file(store, in_file, &row_commit, f, Some(depth), at, &refs),
                                             None,
                                         )
                                     })
@@ -612,7 +642,7 @@ pub(super) fn checks_list(c: &crate::github::CommitChecks) -> View {
 }
 
 /// `Parents`, then each parent's short id as a button that selects it.
-fn parents(store: Store, commit: &Commit) -> impl IntoElement {
+fn parents(store: Store, in_file: bool, commit: &Commit) -> impl IntoElement {
     let row = view().mt(zpx(12.0)).flex_row().items_center().gap(zpx(4.0)).child(Type::Meta.apply(text(if commit.parents.is_empty() {
         "Root commit"
     } else {
@@ -621,9 +651,16 @@ fn parents(store: Store, commit: &Commit) -> impl IntoElement {
     row.children(commit.parents.iter().map(|p| {
         let short = p[..p.len().min(7)].to_owned();
         let id = p.clone();
-        button(short.clone(), Variant::Ghost, Size::Sm, move || store.select_and_reveal(&id))
-            .accessibility_label(format!("Select parent {short}"))
-            .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
+        button(short.clone(), Variant::Ghost, Size::Sm, move || {
+            if in_file {
+                // Leaves the file view for the history, as a blame run does.
+                store.select_in_history(id.clone());
+            } else {
+                store.select_and_reveal(&id);
+            }
+        })
+        .accessibility_label(format!("Select parent {short}"))
+        .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
     }))
 }
 
@@ -662,9 +699,95 @@ pub fn details() -> impl IntoElement {
         )
         // The body is made again for each commit: its texts are the commit's.
         .child(dynamic(move || match commit.get() {
-            Some(c) => untracked(|| body(store, c)).into_element(),
+            Some(c) => untracked(|| body(store, c, store.detail, None)).into_element(),
             None => view().into_element(),
         }))
+}
+
+/// The right pane while the file view is open
+/// (docs/design/file-history-from-diff.md, "Commit pane"): the details of
+/// the commit selected in FILE HISTORY, for the file view's file: its
+/// header without a ×, its body with the open file's row selected and no
+/// View all changes. The work in progress shows how the file is changed
+/// and Open in Changes. The history's selection is never changed here.
+pub fn commit_pane() -> impl IntoElement {
+    let store = store();
+    let inspect = store.inspect();
+    let wip = computed(move || inspect.at.with(|a| a.as_deref() == Some(crate::find::WORK_TREE)));
+    let commit_id = computed(move || inspect.commit().map(|c| c.id));
+    let short = move || SharedString::from(commit_id.with(|id| id.as_ref().map(|id| id[..id.len().min(7)].to_owned()).unwrap_or_default()));
+    let open_path = computed(move || inspect.open.with(|o| o.as_ref().map(|o| o.path.clone()).unwrap_or_default()));
+    // The first body is the one the history's details show: no rise.
+    let first = stored(true);
+    let arrive = motion().entering(motion::fade());
+    view()
+        .flex_1()
+        .bind_motion(&arrive)
+        .bg(move || theme().background)
+        .border_l_1()
+        .border_color(move || theme().border)
+        .role(AccessibilityRole::Group)
+        .label(move || SharedString::from(if wip.get() { "Work in progress".to_owned() } else { format!("Commit {}", short()) }))
+        .child(
+            pane_header(false)
+                .child(Type::Heading.apply(text(move || if wip.get() { "Work in progress" } else { "Commit" })))
+                .child(view().flex_1())
+                .child(
+                    Type::Mono
+                        .apply(text(short))
+                        .selectable(true)
+                        .style_when(move || wip.get() || commit_id.with(Option::is_none), Styled::hidden),
+                )
+                .child(
+                    icon_button(Icon::Copy, "Copy commit sha", move || {
+                        if let Some(id) = commit_id.get_untracked() {
+                            set_clipboard(id);
+                        }
+                    })
+                    .style_when(move || wip.get() || commit_id.with(Option::is_none), Styled::hidden),
+                ),
+        )
+        // Made again for each commit: its texts are the commit's.
+        .child(dynamic(move || {
+            let (wip, id) = (wip.get(), commit_id.get());
+            untracked(|| {
+                if wip {
+                    first.replace(false);
+                    return wip_body(store, open_path).into_element();
+                }
+                match inspect.commit() {
+                    Some(c) => {
+                        let same = store.selected_commit.with_untracked(|s| s.as_ref().is_some_and(|s| Some(&s.id) == id.as_ref()));
+                        let quiet = first.replace(false) && same;
+                        let pane = body(store, c, inspect.detail, Some(InFile { path: open_path, rise: !quiet }));
+                        pane.into_element()
+                    }
+                    None => view().into_element(),
+                }
+            })
+        }))
+}
+
+/// The work in progress's body: that it is not committed, how the file
+/// is changed, and the way to Changes.
+fn wip_body(store: Store, path: Memo<String>) -> impl IntoElement {
+    let line = move || {
+        let p = path.get();
+        store.snapshot.with(|s| crate::find::wip_line(&s.staged, &s.unstaged, &p)).unwrap_or_default()
+    };
+    let name = move || path.with(|p| p.rsplit('/').next().unwrap_or_default().to_owned());
+    let arrive = motion().entering(motion::fade());
+    view()
+        .p(zpx(16.0))
+        .bind_motion(&arrive)
+        .child(Type::Title.apply(text("Not committed yet")))
+        .child(Type::Meta.apply(text(move || SharedString::from(line()))).mt(zpx(4.0)))
+        .child(
+            view().mt(zpx(12.0)).flex_row().child(
+                button("Open in Changes", Variant::Ghost, Size::Sm, move || store.open_in_changes())
+                    .accessibility_label(move || Some(SharedString::from(format!("Open {} in Changes", name())))),
+            ),
+        )
 }
 
 #[cfg(test)]

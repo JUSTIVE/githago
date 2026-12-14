@@ -1,7 +1,9 @@
 //! The file view (docs/design/finding-things.md, A16): in the middle, the
 //! selected commit's diff of a file (History) or the file with each line's
-//! commit in a gutter (Blame); on the right, FILE HISTORY, the commits
-//! that touched it, following renames.
+//! commit in a gutter (Blame); left of it, between the sidebar and the
+//! diff, FILE HISTORY, the commits that touched it, following renames (the
+//! right pane shows the chosen commit: `details::commit_pane`;
+//! docs/design/file-history-from-diff.md).
 
 use std::fmt::Write as _;
 
@@ -9,12 +11,12 @@ use nsh_base::{diff_view, theme};
 use nsh_core::prelude::*;
 
 use crate::find::{self, Blame, FileCommit};
+use crate::git::DiffSource;
 use crate::shell::details::pane_header;
 use crate::shell::diff::DiffMotion;
 use crate::store::{Lens, Load, Store, store};
 use crate::ui::controls::{
-    self, BlameLineParts, Size, Variant, after_delay, blame_gutter, blame_line, button, commit_line, icon_button, segment, skeleton,
-    skeleton_bar,
+    self, BlameLineParts, Size, Variant, after_delay, blame_gutter, blame_line, button, commit_line, icon_button, skeleton, skeleton_bar,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self as t, motion, size, typography::Type};
@@ -25,14 +27,29 @@ fn open_path(store: Store) -> String {
     store.inspect().open.with(|o| o.as_ref().map(|o| o.path.clone()).unwrap_or_default())
 }
 
+/// The name of the file whose diff the view was opened from (what Back
+/// returns to), else the shown file's.
+fn from_name(store: Store) -> String {
+    let from = store.inspect().open.with(|o| o.as_ref().and_then(|o| o.from.as_ref().and_then(|d| d.path()).map(str::to_owned)));
+    from.map_or_else(|| open_name(store), |p| p.rsplit('/').next().unwrap_or_default().to_owned())
+}
+
+/// The shown file's name, untracked.
+fn open_name(store: Store) -> String {
+    let p = open_path(store);
+    p.rsplit('/').next().unwrap_or_default().to_owned()
+}
+
 fn lens(store: Store) -> Lens {
     store.inspect().open.with(|o| o.as_ref().map_or(Lens::History, |o| o.lens))
 }
 
-/// Leaves the file view: the history fades back as after a diff.
+/// Leaves the file view: the diff it came from returns; else the history
+/// fades back as after a diff.
 fn back(store: Store, moves: DiffMotion) {
+    let to_diff = store.inspect().open.with_untracked(|o| o.as_ref().is_some_and(|o| o.from.is_some()));
     store.close_file();
-    if !reduce_motion() {
+    if !to_diff && !reduce_motion() {
         moves.history.play(motion::enter(
             motion::FAST,
             Easing::EaseOut,
@@ -44,8 +61,9 @@ fn back(store: Store, moves: DiffMotion) {
 /// The middle header: Back, the path (its folder muted, its name in
 /// Heading), where it comes from, Unified/Split (History), the
 /// History/Blame segments and the file's [⋯].
-fn header(store: Store, moves: DiffMotion) -> impl IntoElement {
+fn header(store: Store, moves: DiffMotion, back_ref: ElementRef) -> impl IntoElement {
     let inspect = store.inspect();
+    let squeeze = crate::shell::diff::Squeeze::new();
     let path = move || open_path(store);
     let shown_path = move || inspect.selected().map_or_else(path, |f| f.path);
     let dir = move || {
@@ -55,58 +73,105 @@ fn header(store: Store, moves: DiffMotion) -> impl IntoElement {
     let name = move || shown_path().rsplit('/').next().unwrap_or_default().to_owned();
     let origin = move || {
         let selected = inspect.selected();
+        // Before the list lands (or when the commit is not in it): the
+        // commit the view is on, as the diff said.
+        let at = inspect.at.get().filter(|a| a != find::WORK_TREE).map(|a| a[..a.len().min(7)].to_owned());
         SharedString::from(match (lens(store), selected) {
             (_, Some(f)) if f.is_work_tree() => "Work in progress".to_owned(),
             (Lens::History, Some(f)) => match &f.was {
                 Some(was) => format!("Commit {} · was {was}", f.commit.short_id()),
                 None => format!("Commit {}", f.commit.short_id()),
             },
-            (Lens::History, None) => String::new(),
+            (Lens::History, None) => at.map(|a| format!("Commit {a}")).unwrap_or_default(),
             (Lens::Blame, Some(f)) => format!("At {}", f.commit.short_id()),
-            (Lens::Blame, None) => "At HEAD".to_owned(),
+            (Lens::Blame, None) => format!("At {}", at.unwrap_or_else(|| "HEAD".to_owned())),
         })
     };
     let more = element_ref();
     let history = move || lens(store) == Lens::History;
+    let from_diff = computed(move || inspect.open.with(|o| o.as_ref().is_some_and(|o| o.from.is_some())));
     pane_header(true)
-        .gap(zpx(8.0))
-        .child(icon_button(Icon::Back, "Back to history", move || back(store, moves)))
+        .style_with(move |s| s.gap(zpx(if squeeze.fold.get() { 4.0 } else { 8.0 })))
+        .on_layout(squeeze.watch())
+        .child(dynamic(move || {
+            untracked(|| {
+                if from_diff.get() {
+                    icon_button(Icon::Back, "Back to diff", move || back(store, moves))
+                        .accessibility_label(move || Some(SharedString::from(format!("Back to diff of {}", from_name(store)))))
+                        .element_ref(&back_ref)
+                        .into_element()
+                } else {
+                    icon_button(Icon::Back, "Back to history", move || back(store, moves)).element_ref(&back_ref).into_element()
+                }
+            })
+        }))
+        .child(crate::shell::diff::path_group(squeeze, dir, name))
         .child(
-            view()
-                .flex_row()
-                .items_baseline()
+            Type::Meta
+                .apply(text(origin))
+                .truncate()
                 .min_w(px(0.0))
                 .flex_shrink(1.0)
-                .child(Type::Body.apply(text(dir)).truncate().min_w(px(0.0)).flex_shrink(1.0).text_color(move || theme().muted_foreground))
-                .child(Type::Heading.apply(text(name)).truncate().flex_shrink_0()),
+                .on_layout(squeeze.watch_origin())
+                // All or nothing: too narrow for it, it is hidden, no gap.
+                .style_when(move || squeeze.gone.get(), Styled::hidden),
         )
-        .child(Type::Meta.apply(text(origin)).truncate().min_w(px(0.0)).flex_shrink(1.0))
         .child(view().flex_1())
+        // Everything right of the spacer keeps its size: the folder, then
+        // the origin, give way first.
         .child(
             view()
                 .flex_row()
-                .gap(zpx(4.0))
-                .style_when(move || !history(), Styled::hidden)
-                .child(crate::shell::diff::layout_segments(store)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap(zpx(4.0))
-                .role(AccessibilityRole::Radiogroup)
-                .label("File view")
-                .child(segment(Icon::Clock, "History", history, move || store.set_lens(Lens::History)))
-                .child(segment(Icon::List, "Blame", move || !history(), move || store.set_lens(Lens::Blame))),
-        )
-        .child(
-            controls::icon_button_bound(
-                Icon::More,
-                move || SharedString::from(format!("More actions for {}", name())),
-                move || {
-                    super::file_menu::open_under(store, shown_path(), more);
-                },
-            )
-            .element_ref(&more),
+                .items_center()
+                .style_with(move |s| s.gap(zpx(if squeeze.fold.get() { 4.0 } else { 8.0 })))
+                .flex_shrink_0()
+                .on_layout(squeeze.watch_tail())
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(zpx(4.0))
+                        .style_when(move || !history() || squeeze.fold.get(), Styled::hidden)
+                        .child(crate::shell::diff::layout_segments(store, move || squeeze.compact.get())),
+                )
+                .child(
+                    view()
+                        .style_when(move || !history() || !squeeze.fold.get(), Styled::hidden)
+                        .child(crate::shell::diff::layout_toggle(store)),
+                )
+                .child(view().style_when(move || !history(), Styled::hidden).child(crate::shell::diff::options_menu(store)))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(zpx(4.0))
+                        .role(AccessibilityRole::Radiogroup)
+                        .label("File view")
+                        // Folded into [⋯], which lists File History and Blame.
+                        .style_when(move || squeeze.fold.get(), Styled::hidden)
+                        .child(controls::segment_compact(
+                            Icon::Clock,
+                            "History",
+                            history,
+                            move || store.set_lens(Lens::History),
+                            move || squeeze.compact.get(),
+                        ))
+                        .child(controls::segment_compact(
+                            Icon::List,
+                            "Blame",
+                            move || !history(),
+                            move || store.set_lens(Lens::Blame),
+                            move || squeeze.compact.get(),
+                        )),
+                )
+                .child(
+                    controls::icon_button_bound(
+                        Icon::More,
+                        move || SharedString::from(format!("More actions for {}", name())),
+                        move || {
+                            super::file_menu::open_under(store, shown_path(), more);
+                        },
+                    )
+                    .element_ref(&more),
+                ),
         )
 }
 
@@ -129,7 +194,7 @@ fn notice(message: impl Fn() -> Option<SharedString> + Copy + 'static, destructi
 }
 
 /// History: the selected commit's diff of the file, under its path there.
-fn history_body(store: Store) -> impl IntoElement {
+fn history_body(store: Store, quiet: bool, back: ElementRef) -> impl IntoElement {
     let patch = move || match store.patch.get() {
         Load::Ready(p) if !p.trim().is_empty() => Some(p),
         _ => None,
@@ -140,19 +205,35 @@ fn history_body(store: Store) -> impl IntoElement {
         _ => None,
     };
     let arrive = motion().entering(motion::fade());
+    let dv = component_ref::<nsh_base::DiffView>();
+    let inspect = store.inspect();
+    inspect.watch_scroll(move || dv.api::<nsh_base::DiffViewApi>().map(|api| api.scroll_offset().y.0));
+    // Opened from a diff, on that same diff: the middle stays where it was
+    // read. Another commit's diff starts at the top.
+    let from_here = inspect.open.with_untracked(|o| o.as_ref().and_then(|o| o.from.clone())) == store.diff.get_untracked();
+    // Set on the view's first layout with its rows, before a frame is
+    // drawn: never at the top first, and no timer or hiding.
+    let restore = crate::shell::diff::restore_scroll(store, dv, if from_here { inspect.scroll.with(|s| *s) } else { None });
+    // After a hunk button acts, the keyboard returns to the same hunk's
+    // button, else Back.
+    let separator = crate::shell::diff::hunk_separator(store, back);
     view()
         .relative()
         .flex_1()
         .min_h(px(0.0))
         // The diff ends above the floating dock.
         .pb(zpx(crate::ui::theme::dock::CLEARANCE))
-        .bind_motion(&arrive)
+        // The diff the user was already reading does not fade in again.
+        .when(!quiet, |v| v.bind_motion(&arrive))
         .child(
             diff_view()
                 .font_size(zpx_text(13.0))
                 .line_height(zpx(size::DIFF_LINE))
                 .patch(patch)
                 .layout(move || crate::shell::diff::layout(store))
+                .render_separator(move |sep: &nsh_base::DiffSeparator| separator(sep))
+                .on_scroll(restore)
+                .component_ref(&dv)
                 .flex_1()
                 .style_when(move || patch().is_none(), Styled::hidden),
         )
@@ -416,13 +497,31 @@ pub fn file_pane(moves: DiffMotion) -> impl IntoElement {
         Easing::EaseOut,
         &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, motion::travel())],
     ));
+    // Opened from a diff of a commit's file, the middle is the same diff:
+    // it neither travels nor fades. A work-tree file's diff may differ, so
+    // its body fades in place; a stash's file (and the history's) enters.
+    let from = store.inspect().open.with_untracked(|o| o.as_ref().and_then(|o| o.from.clone()));
+    let travels = matches!(from, None | Some(DiffSource::Stash { .. }));
+    let still = matches!(from, Some(DiffSource::Commit { .. }));
+    let first = stored(true);
+    let back_ref = element_ref();
     let lens = computed(move || lens(store));
-    view().flex_1().min_w(px(0.0)).bind_motion(&arrive).bg(move || theme().background).child(header(store, moves)).child(dynamic(
-        move || match lens.get() {
-            Lens::History => untracked(|| history_body(store)).into_element(),
-            Lens::Blame => untracked(|| blame_body(store)).into_element(),
-        },
-    ))
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .when(travels, |v| v.bind_motion(&arrive))
+        .bg(move || theme().background)
+        .child(header(store, moves, back_ref))
+        .child(dynamic(move || match lens.get() {
+            Lens::History => {
+                let quiet = first.replace(false) && still;
+                untracked(|| history_body(store, quiet, back_ref)).into_element()
+            }
+            Lens::Blame => {
+                first.replace(false);
+                untracked(|| blame_body(store)).into_element()
+            }
+        }))
 }
 
 /// One FILE HISTORY row.
@@ -473,9 +572,9 @@ fn history_row(store: Store, list: Memo<Vec<FileCommit>>, at: Position, focused:
     )
 }
 
-/// FILE HISTORY's skeleton: three two-line rows.
-fn history_skeleton() -> impl IntoElement {
-    skeleton(view().children((0..6).map(|i| {
+/// FILE HISTORY's skeleton: `rows` two-line rows.
+fn history_skeleton(rows: usize) -> impl IntoElement {
+    skeleton(view().children((0..rows).map(|i| {
         let w = [0.7, 0.5, 0.6][i % 3];
         view()
             .h(zpx(44.0))
@@ -488,10 +587,11 @@ fn history_skeleton() -> impl IntoElement {
     })))
 }
 
-/// The right pane while a file is shown: FILE HISTORY, its count, and its
-/// commits as two-line rows; ↑ ↓ move the selection while it has the
-/// keyboard.
-pub fn file_history_pane() -> impl IntoElement {
+/// The column left of the diff while a file is shown: FILE HISTORY, its
+/// count, and its commits as two-line rows; ↑ ↓ move the selection while it
+/// has the keyboard. It is as wide as `FILE_HISTORY_W` and has no ×: Back
+/// and Escape leave the file view.
+pub fn file_history_column() -> impl IntoElement {
     let store = store();
     let inspect = store.inspect();
     let list = computed(move || store.file_entries());
@@ -536,32 +636,102 @@ pub fn file_history_pane() -> impl IntoElement {
     // ones may follow.
     let count = move || list.with(|l| l.iter().filter(|f| !f.is_work_tree()).count());
     let count_text = move || if inspect.more.get() { format!("{}+", count()) } else { count().to_string() };
-    let arrive = motion().entering(motion::fade());
+    // Fades in from the leading edge as the layout glides.
+    let arrive = motion().entering(motion::enter(
+        motion::FAST,
+        Easing::EaseOut,
+        &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, -motion::slide())],
+    ));
+    // The commit the view was opened on, scrolled into view once listed
+    // (centred, not animated: a glide through hundreds of rows would make
+    // the user wait). It waits for the list's first layout, no timer.
+    let revealed = stored(false);
+    let laid = stored(false);
+    let pending = stored(None::<usize>);
+    let reveal = move |i: usize| list_ref.scroll_to_index(i as u32, percentage(0.5), px(0.0), false);
+    effect(move || {
+        let at = inspect.at.get();
+        let reading = inspect.log.with(|l| matches!(l, Load::Loading));
+        let found = list.with(|l| at.as_ref().and_then(|at| l.iter().position(|f| &f.commit.id == at)));
+        // Another file's list: its reveal is its own.
+        if reading {
+            revealed.replace(false);
+            return;
+        }
+        if revealed.with(|r| *r) {
+            return;
+        }
+        if let Some(i) = found {
+            revealed.replace(true);
+            if i > 0 {
+                // The rows are counted in this turn; the scroll follows it.
+                if laid.with(|l| *l) {
+                    set_timeout(std::time::Duration::ZERO, move || reveal(i));
+                } else {
+                    pending.replace(Some(i));
+                }
+            }
+        }
+    });
+    let on_layout = move |b: &Bounds<Points>| {
+        if b.size.height.0 > 0.0 {
+            laid.replace(true);
+            if let Some(i) = pending.replace(None) {
+                reveal(i);
+            }
+        }
+    };
+    // The commit being read is not in the file's log (a merge's first-parent
+    // diff, a rename `--follow` misses): no row is selected, and why.
+    let unlisted = move || {
+        let at = inspect.at.get().filter(|a| a != find::WORK_TREE)?;
+        // Not while older pages are still read for it.
+        let listed = inspect.log.with(|l| matches!(l, Load::Ready(_))) && inspect.selected().is_none() && !inspect.seeking();
+        listed.then(|| SharedString::from(format!("Commit {} is not in this file's log", &at[..at.len().min(7)])))
+    };
     let loading = move || matches!(inspect.log.get(), Load::Loading);
+    let searching = move || inspect.seeking();
     // The list's failure, or a read's that left the list shown.
     let error = move || match inspect.log.get() {
         Load::Failed(e) => Some(e),
         _ => inspect.note.get(),
     };
     view()
-        .flex_1()
+        .w(zpx(t::FILE_HISTORY_W))
+        .flex_shrink_0()
         .bind_motion(&arrive)
         .bg(move || theme().background)
-        .border_l_1()
+        // The one new line: a hairline between the column and the diff.
+        .border_r_1()
         .border_color(move || theme().border)
+        .role(AccessibilityRole::Group)
+        .label("File history")
         .child(
             pane_header(false)
                 .gap(zpx(6.0))
-                .child(icon_button(Icon::Close, "Close file history", move || store.close_file()))
-                .child(Type::Eyebrow.apply(text("FILE HISTORY")).ml(zpx(4.0)))
+                .child(Type::Eyebrow.apply(text("FILE HISTORY")))
                 .child(Type::Meta.apply(text(count_text)).tabular_nums()),
         )
-        .child(when(loading, || after_delay(history_skeleton())))
+        .child(when(
+            move || unlisted().is_some(),
+            move || {
+                let arrive = motion().entering(motion::fade());
+                Type::Meta
+                    .apply(text(move || unlisted().unwrap_or_default()))
+                    .role(AccessibilityRole::Text)
+                    .px(zpx(12.0))
+                    .py(zpx(8.0))
+                    .bind_motion(&arrive)
+            },
+        ))
+        .child(when(loading, || after_delay(history_skeleton(6))))
         .child(when(move || error().is_some(), move || failed(store, move || error().unwrap_or_default())))
         .child(
             view()
                 .flex_1()
                 .min_h(px(0.0))
+                .pb(super::dock::sidebar_clearance())
+                .on_layout(on_layout)
                 .focusable(true)
                 .element_ref(&me)
                 .role(AccessibilityRole::List)
@@ -582,4 +752,7 @@ pub fn file_history_pane() -> impl IntoElement {
                         .flex_1(),
                 ),
         )
+        // Older pages are read for the commit the view was opened on: the
+        // skeleton shows under the rows already listed.
+        .child(when(move || searching() && !loading(), || after_delay(history_skeleton(3))))
 }

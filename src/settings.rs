@@ -276,6 +276,19 @@ pub mod side_pane {
         MIN.min(max(room))
     }
 
+    /// The Commit pane's bounds while the file view is open, when it and
+    /// the diff share `room` points (the window less the rail, the sidebar
+    /// and the FILE HISTORY column; `None`: not measured yet): the pane may
+    /// narrow down to [`FLOOR`] to keep the diff at `diff_min`, and is not
+    /// shown (`None`) when even [`FLOOR`] would leave the diff under it.
+    pub fn file_range(room: Option<f32>, diff_min: f32) -> Option<(f32, f32)> {
+        match room.filter(|r| r.is_finite()) {
+            None => Some((FLOOR, MAX)),
+            Some(r) if r - diff_min >= FLOOR => Some((FLOOR, (r - diff_min).min(MAX))),
+            Some(_) => None,
+        }
+    }
+
     /// `width` held between [`min`] and [`max`]`(room)`; a width that is
     /// not a number is [`DEFAULT`].
     pub fn clamp(width: f32, room: Option<f32>) -> f32 {
@@ -510,6 +523,19 @@ mod tests {
         assert_eq!(clamp(450.0, Some(1020.0)), 450.0);
         assert_eq!(clamp(f32::NAN, None), DEFAULT);
         assert_eq!(clamp(f32::INFINITY, None), DEFAULT);
+    }
+
+    #[test]
+    fn the_commit_pane_narrows_then_hides_to_keep_the_file_views_diff() {
+        use side_pane::{FLOOR, MAX, file_range};
+        // 1920 x 1080: 1244 shared; the diff keeps 480, the pane may be 720.
+        assert_eq!(file_range(Some(1244.0), 480.0), Some((FLOOR, MAX)));
+        // 1440 x 900: 764 shared, so at most 284.
+        assert_eq!(file_range(Some(764.0), 480.0), Some((FLOOR, 284.0)));
+        // 1280 x 800: 604 shared, 124 would be left: not shown.
+        assert_eq!(file_range(Some(604.0), 480.0), None);
+        assert_eq!(file_range(Some(480.0 + FLOOR), 480.0), Some((FLOOR, FLOOR)));
+        assert_eq!(file_range(None, 480.0), Some((FLOOR, MAX)));
     }
 
     #[test]

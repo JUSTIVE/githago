@@ -607,8 +607,12 @@ fn repository() -> impl IntoElement {
     // the area right of the rail, clear of the pane's divider when it can
     // be (the panes it covers read it to leave room at their ends).
     let pane_w = signal(crate::settings::side_pane::DEFAULT);
-    let placement =
-        dock::Placement::new(move || room.get().map(|r| r + crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W)), move || pane_w.get());
+    let placement = dock::Placement::new(
+        move || room.get().map(|r| r + crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W)),
+        move || pane_w.get(),
+        // The file view's FILE HISTORY column stands left of the diff.
+        move || if file_open() { crate::ui::theme::zf(crate::ui::theme::FILE_HISTORY_W) } else { 0.0 },
+    );
     provide_context(placement);
     view()
         .relative()
@@ -640,11 +644,13 @@ fn repository() -> impl IntoElement {
                         .style_when(move || store.diff.with(Option::is_some) || file_open() || insights_open(), Styled::hidden)
                         .child(history::history()),
                 )
+                // FILE HISTORY, between the sidebar and the diff.
+                .child(when(file_open, file_view::file_history_column))
                 .child(when(move || store.diff.with(Option::is_some) && !file_open(), move || diff::diff_pane(diff_moves)))
                 .child(when(file_open, move || file_view::file_pane(diff_moves)))
                 .child(when(insights_open, insights::insights_pane))
-                .child(side_pane(room, pane_w, move || {
-                    // The file's history, a pull request, the stash
+                .child(side_pane(room, pane_w, file_open, move || {
+                    // The file view's commit, a pull request, the stash
                     // pane, a commit's details, or the changes.
                     let pane = if file_open() {
                         3
@@ -660,7 +666,7 @@ fn repository() -> impl IntoElement {
                     untracked(|| match pane {
                         0 => stash::stash_pane().into_element(),
                         1 => details::details().into_element(),
-                        3 => file_view::file_history_pane().into_element(),
+                        3 => details::commit_pane().into_element(),
                         4 => pull::pull_pane().into_element(),
                         _ => changes::changes().into_element(),
                     })
@@ -677,9 +683,18 @@ fn repository() -> impl IntoElement {
 /// and is saved once, as it ends; ← / → and a double-click save at once.
 /// The width shown is held so the history keeps its room (`room`: the
 /// width the history and the pane share, once laid out), whatever was
-/// saved. `shown` follows the width it is laid out at.
-fn side_pane(room: Signal<Option<f32>>, shown: Signal<f32>, pane: impl Fn() -> AnyElement + 'static) -> View {
-    use crate::settings::side_pane::{self as sp, clamp};
+/// saved. `shown` follows the width it is laid out at. While the file view
+/// is open (`file_open`) the diff keeps `FILE_DIFF_MIN` beside FILE
+/// HISTORY's column instead: the pane narrows down to its floor, then is
+/// not shown (`shown` is 0).
+fn side_pane(
+    room: Signal<Option<f32>>,
+    shown: Signal<f32>,
+    file_open: impl Fn() -> bool + Copy + 'static,
+    pane: impl Fn() -> AnyElement + 'static,
+) -> View {
+    use crate::settings::side_pane as sp;
+    use crate::ui::theme::{FILE_DIFF_MIN, FILE_HISTORY_W};
     use std::rc::Rc;
     let prefs = prefs();
     // The width while a drag goes on, and the width it began at.
@@ -689,10 +704,28 @@ fn side_pane(room: Signal<Option<f32>>, shown: Signal<f32>, pane: impl Fn() -> A
     // the window leaves is turned to 100 % to be held against them.
     let room100 = move || room.get().map(|r| r / crate::ui::theme::z());
     let room100_now = move || room.get_untracked().map(|r| r / untracked(crate::ui::theme::z));
-    let width = move || clamp(live.get().unwrap_or_else(|| prefs.get(|s| s.side_pane_width)), room100());
+    // The pane's (least, most) width now, `None` while it is not shown.
+    let bounds = move |room: Option<f32>| {
+        if file_open() { sp::file_range(room.map(|r| r - FILE_HISTORY_W), FILE_DIFF_MIN) } else { Some((sp::min(room), sp::max(room))) }
+    };
+    let held = move |w: f32, room: Option<f32>| {
+        let w = if w.is_finite() { w } else { sp::DEFAULT };
+        bounds(room).map_or(0.0, |(lo, hi)| w.clamp(lo, hi))
+    };
+    let width = move || held(live.get().unwrap_or_else(|| prefs.get(|s| s.side_pane_width)), room100());
     let save = move |w: f32| prefs.update(|s| s.side_pane_width = w);
+    // Not shown: the dock and the panes beside it see no pane.
+    let hidden = move || width() <= 0.0;
+    effect(move || {
+        if hidden() && shown.get_untracked() != 0.0 {
+            shown.set(0.0);
+        }
+    });
     let divider = Divider {
-        value: Rc::new(move || (width(), sp::min(room100()), sp::max(room100()))),
+        value: Rc::new(move || {
+            let (lo, hi) = bounds(room100()).unwrap_or((0.0, 0.0));
+            (width(), lo, hi)
+        }),
         step: sp::STEP,
         large_step: sp::STEP_LARGE,
         grab: Rc::new(move || {
@@ -700,7 +733,7 @@ fn side_pane(room: Signal<Option<f32>>, shown: Signal<f32>, pane: impl Fn() -> A
             from.replace(now);
             live.set(Some(now));
         }),
-        drag: Rc::new(move |dx| live.set(Some(clamp(from.get() - dx / untracked(crate::ui::theme::z), room100_now())))),
+        drag: Rc::new(move |dx| live.set(Some(held(from.get() - dx / untracked(crate::ui::theme::z), room100_now())))),
         // A press that never moved (a click of a double-click) saves
         // nothing, so it cannot undo the reset.
         drop: Rc::new(move || {
@@ -720,12 +753,13 @@ fn side_pane(room: Signal<Option<f32>>, shown: Signal<f32>, pane: impl Fn() -> A
                 save(sp::DEFAULT);
             });
         }),
-        nudge: Rc::new(move |by| save(clamp(untracked(width) + by, room100_now()))),
+        nudge: Rc::new(move |by| save(held(untracked(width) + by, room100_now()))),
     };
     view()
         .relative()
         .flex_shrink_0()
         .w(move || px(crate::ui::theme::zf(width())))
+        .style_when(hidden, Styled::hidden)
         .test_id("side-pane")
         .on_layout(move |b: &Bounds<Points>| {
             let w = b.size.width.0;

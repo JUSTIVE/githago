@@ -26,7 +26,7 @@ pub use hubbing::Hubbing;
 pub use insights::Insights;
 #[cfg(debug_assertions)]
 pub use insights::insights_hold;
-pub use inspect::{Inspect, Lens};
+pub use inspect::{Inspect, Lens, Return};
 #[cfg(debug_assertions)]
 pub use search::search_hold;
 pub use search::{Search, commits_text};
@@ -710,6 +710,7 @@ impl Store {
         this.follow_stash();
         this.follow_pages();
         this.follow_file();
+        this.follow_commit_pane();
         this.follow_insights();
         this
     }

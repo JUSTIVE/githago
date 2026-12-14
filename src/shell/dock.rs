@@ -72,6 +72,19 @@ fn place_with(area: f32, sidebar: f32, divider: f32, dock: f32, margin: f32) -> 
     }
 }
 
+/// [`place_with`] while the file view's column stands between the sidebar
+/// and the diff (its `column` points wide): the dock is centred over the
+/// diff, between the column and the side pane's divider, while it fits
+/// there with the margins; else as [`place_with`] with the column taken as
+/// part of the leading inset.
+fn place_over_diff(area: f32, sidebar: f32, column: f32, divider: f32, dock: f32, margin: f32) -> Place {
+    if column > 0.0 && dock + 2.0 * margin <= divider - sidebar - column {
+        Place::Between { left: sidebar + column + margin, right: area - divider + margin, over_sidebar: false }
+    } else {
+        place_with(area, sidebar + column, divider, dock, margin)
+    }
+}
+
 /// The dock's place, shared with the panes under it: `area` and `pane`
 /// are the repository area's width (once laid out) and the side pane's.
 #[derive(Clone, Copy)]
@@ -81,12 +94,14 @@ pub struct Placement {
 }
 
 impl Placement {
-    pub fn new(area: impl Fn() -> Option<f32> + 'static, pane: impl Fn() -> f32 + 'static) -> Self {
+    /// `column` is the width of what stands between the sidebar and the
+    /// middle (the file view's FILE HISTORY; 0 when nothing does).
+    pub fn new(area: impl Fn() -> Option<f32> + 'static, pane: impl Fn() -> f32 + 'static, column: impl Fn() -> f32 + 'static) -> Self {
         let width = signal(None::<f32>);
         let place = computed(move || match (area(), width.get()) {
             (Some(a), Some(w)) => {
                 let sidebar = crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W);
-                place_with(a, sidebar, a - pane(), w, crate::ui::theme::zf(d::MARGIN))
+                place_over_diff(a, sidebar, column(), a - pane(), w, crate::ui::theme::zf(d::MARGIN))
             }
             _ => Place::Centre { over_pane: false, over_sidebar: false },
         });
@@ -459,10 +474,22 @@ fn actions(refresh: ElementRef) -> View {
 
 #[cfg(test)]
 mod tests {
-    use super::{Place, place};
+    use super::{Place, place, place_over_diff};
     use crate::ui::theme::dock::MARGIN;
 
     const SIDEBAR: f32 = 236.0;
+
+    #[test]
+    fn the_dock_is_centred_over_the_diff_not_the_file_views_column() {
+        // 1440 less the rail: 1256; the column 256; the Commit pane 284.
+        let at = place_over_diff(1256.0, SIDEBAR, 256.0, 1256.0 - 284.0, 430.0, MARGIN);
+        assert_eq!(at, Place::Between { left: SIDEBAR + 256.0 + MARGIN, right: 284.0 + MARGIN, over_sidebar: false });
+        // Without a column it is the usual place.
+        assert_eq!(place_over_diff(1256.0, SIDEBAR, 0.0, 896.0, 430.0, MARGIN), place(1256.0, SIDEBAR, 896.0, 430.0));
+        // No Commit pane (the divider at the edge): between the column and the edge.
+        let at = place_over_diff(1096.0, SIDEBAR, 256.0, 1096.0, 430.0, MARGIN);
+        assert_eq!(at, Place::Between { left: SIDEBAR + 256.0 + MARGIN, right: MARGIN, over_sidebar: false });
+    }
 
     #[test]
     fn the_dock_is_centred_while_it_clears_the_divider_and_the_sidebar() {

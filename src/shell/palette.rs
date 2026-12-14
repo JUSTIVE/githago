@@ -294,7 +294,7 @@ fn run(ws: Workspace, prefs: Prefs, act: Act) {
         Act::Commit(id) => {
             let Some(store) = store else { return };
             prefs.leave();
-            store.close_file();
+            store.leave_file();
             // A search that does not list it lets go first.
             if store.row_of(&id).is_none() {
                 store.close_search();
@@ -305,7 +305,7 @@ fn run(ws: Workspace, prefs: Prefs, act: Act) {
         Act::Search(scope, text) => {
             let Some(store) = store else { return };
             prefs.leave();
-            store.close_file();
+            store.leave_file();
             store.search_for(scope, text);
         }
     }

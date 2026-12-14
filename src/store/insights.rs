@@ -116,7 +116,7 @@ impl Store {
         let insights = self.insights();
         if !insights.open.get_untracked() {
             glide(motion::BASE);
-            self.close_file();
+            self.leave_file();
             batch(|| {
                 self.diff.set(None);
                 insights.open.set(true);

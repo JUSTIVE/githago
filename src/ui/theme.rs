@@ -383,6 +383,12 @@ pub const RECENTS_FIELD_H: f32 = 40.0;
 pub const RECENTS_MAX_H: f32 = 420.0;
 /// The sidebar's width.
 pub const SIDEBAR_W: f32 = 236.0;
+/// The file view's FILE HISTORY column, between the sidebar and the diff
+/// (docs/design/file-history-from-diff.md, section 2): its fixed width.
+pub const FILE_HISTORY_W: f32 = 256.0;
+/// The narrowest the file view's diff is let be before its Commit pane
+/// gives way (narrows, then hides).
+pub const FILE_DIFF_MIN: f32 = 480.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
 /// The floating dock of the repository's actions (docs/design/dock.md).

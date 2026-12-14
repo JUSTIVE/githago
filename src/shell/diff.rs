@@ -8,7 +8,9 @@
 //! file's diff shows each conflict, ours against theirs, with a Take for
 //! each side (A11).
 
-use nsh_base::{DiffInline, DiffLayout, DiffLineRange, DiffSeparator, DiffSide, DiffView, DiffViewApi, alert_dialog, diff_view, theme};
+use nsh_base::{
+    DiffInline, DiffLayout, DiffLineRange, DiffSeparator, DiffSide, DiffView, DiffViewApi, DiffViewEvent, alert_dialog, diff_view, theme,
+};
 use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::prelude::*;
 
@@ -18,9 +20,10 @@ use crate::hunks::{self, Apply, FileDiff, Pick, Side, Take};
 use crate::operation::Operation;
 use crate::shell::KeyRefs;
 use crate::shell::details::pane_header;
-use crate::store::{Load, Store, store};
+use crate::store::{Lens, Load, Return, Store, store};
 use crate::ui::controls::{
-    Size, Variant, after_delay, button, conflict_diff_styles, hunk_header, icon_button, icon_button_bound, image_version, segment,
+    self, Size, Variant, after_delay, button, conflict_diff_styles, hunk_header, icon_button, icon_button_bound, image_version,
+    segment_compact,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::{motion, typography::Type};
@@ -45,31 +48,46 @@ fn set_options(f: impl FnOnce(&mut DiffOptions)) {
 }
 
 /// Unified / Split, remembered (D1): the diff's and a file history's.
-pub fn layout_segments(store: Store) -> impl IntoElement {
+pub fn layout_segments(store: Store, compact: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
     view()
         .flex_row()
         .gap(zpx(4.0))
-        .child(segment(
+        .child(segment_compact(
             Icon::Unified,
             "Unified",
             move || layout(store) == DiffLayout::Unified,
             move || {
                 set_options(|o| o.layout = Layout::Unified);
             },
+            compact,
         ))
-        .child(segment(
+        .child(segment_compact(
             Icon::Split,
             "Split",
             move || layout(store) == DiffLayout::Split,
             move || {
                 set_options(|o| o.layout = Layout::Split);
             },
+            compact,
         ))
+}
+
+/// Unified / Split as one button, for a header too narrow for both: it
+/// switches to the layout not shown.
+pub(super) fn layout_toggle(store: Store) -> impl IntoElement {
+    let unified = move || layout(store) == DiffLayout::Unified;
+    icon_button_bound(
+        Icon::Split,
+        move || SharedString::from(if unified() { "Switch to split layout" } else { "Switch to unified layout" }),
+        move || {
+            set_options(|o| o.layout = if unified() { Layout::Split } else { Layout::Unified });
+        },
+    )
 }
 
 /// The diff's whitespace and context options (D3), in a menu under the
 /// header's options button, the chosen ones checked.
-fn options_menu(store: Store) -> impl IntoElement {
+pub(super) fn options_menu(store: Store) -> impl IntoElement {
     let under = element_ref();
     let label = move || {
         let summary = store.diff_options().get().summary();
@@ -221,6 +239,25 @@ impl DiffMotion {
         }
     }
 
+    /// Plays the pane's return in place: it fades in, with no travel (Back
+    /// from the file view to another commit's diff).
+    fn fade_in(self) {
+        self.closing.replace(None);
+        self.pane.value(MotionChannel::TranslateX).set(0.0);
+        self.pane.value(MotionChannel::Opacity).set(0.0);
+        self.pane.play(motion::enter(motion::FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0)]));
+    }
+
+    /// Puts the pane at rest, in place and fully shown, whatever an exit
+    /// that was playing left of it (the diff comes back from the file view
+    /// the pane was closing under): the close in flight is dropped, and the
+    /// values' own set stops the exit's animation.
+    fn rest(self) {
+        self.closing.replace(None);
+        self.pane.value(MotionChannel::TranslateX).set(0.0);
+        self.pane.value(MotionChannel::Opacity).set(1.0);
+    }
+
     /// Plays the pane's entrance: in from the trailing edge.
     fn enter(self) {
         self.closing.replace(None);
@@ -249,6 +286,14 @@ struct Shown {
     /// action.
     buttons: Stored<KeyRefs<(usize, Act)>>,
     back: ElementRef,
+    /// The header's History button: where the keyboard lands as the file
+    /// view gives the diff back.
+    history: ElementRef,
+    /// The header's [⋯]: where the keyboard lands instead while the
+    /// header is folded and History is hidden.
+    more: ElementRef,
+    /// How tight the header is (shared so the refocus can tell a folded one).
+    squeeze: Squeeze,
     /// A hunk button whose action was committed (its confirm answered,
     /// the operation started): its hunk and action, the patch it acted on
     /// and the file's path. The focus goes back to that button once the
@@ -276,7 +321,17 @@ impl Shown {
             _ => Vec::new(),
         });
         let file = computed(move || files.with(|f| f.first().cloned()));
-        Self { handle: stored(store), files, file, buttons: stored(KeyRefs::default()), back: element_ref(), pressed: stored(None) }
+        Self {
+            handle: stored(store),
+            files,
+            file,
+            buttons: stored(KeyRefs::default()),
+            back: element_ref(),
+            history: element_ref(),
+            more: element_ref(),
+            squeeze: Squeeze::new(),
+            pressed: stored(None),
+        }
     }
 
     /// nsh's hunk header `gap` (counted across every file of the patch)
@@ -305,6 +360,36 @@ impl Shown {
             let path = store.diff.with_untracked(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
             self.pressed.replace(Some((n, act, p, path)));
         }
+    }
+
+    /// After a hunk button's action, once the patch is read again (a
+    /// different patch, or the diff of the file's other side): the same
+    /// button of the hunk now at that index, else `fallback` (the pane's
+    /// Back). A diff of another file (or none) lets the press go: the
+    /// focus is never pulled back into a diff the user has left. Called
+    /// under the owner of the view that shows the buttons (the diff pane's
+    /// and the file view's).
+    fn refocus_after_press(self, fallback: ElementRef) {
+        let shown = self;
+        let store = self.store();
+        effect(move || {
+            let file = store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
+            let now = store.patch.get();
+            let Some((n, act, then, at)) = shown.pressed.with(|p| p.clone()) else { return };
+            if at != file {
+                shown.pressed.replace(None);
+                return;
+            }
+            let Load::Ready(now) = now else { return };
+            if then == now {
+                return;
+            }
+            shown.pressed.replace(None);
+            set_timeout(std::time::Duration::ZERO, move || match shown.buttons.try_with(|b| b.get(&(n, act))).flatten() {
+                Some(button) => button.focus(),
+                None => fallback.focus(),
+            });
+        });
     }
 
     /// Why the open file's hunks can't be staged one by one: its diff's
@@ -530,6 +615,16 @@ fn separator(shown: Shown, gap: u32, header: Option<SharedString>) -> impl IntoE
     hunk_header(lines, context, label, focused, actions)
 }
 
+/// A hunk's header for a diff drawn outside the diff pane (the file view's
+/// History): the same label, function name and actions.
+/// After one of its buttons acts, the keyboard returns to the same hunk's
+/// button, else to `back`.
+pub(super) fn hunk_separator(store: Store, back: ElementRef) -> impl Fn(&DiffSeparator) -> AnyElement + 'static {
+    let shown = Shown::new(store);
+    shown.refocus_after_press(back);
+    move |sep: &DiffSeparator| separator(shown, sep.gap, sep.header.clone()).into_element()
+}
+
 /// Discard the open file's unstaged changes, or the selected lines (a
 /// confirm first), when it has some and is not in conflict.
 fn discard_action(shown: Shown) -> impl IntoElement {
@@ -677,8 +772,332 @@ fn conflict_actions(shown: Shown) -> impl IntoElement {
         )
 }
 
+/// The narrowest a header keeps its words at (Unified, Split, History and
+/// Blame), in points at 100 % (docs/design/file-history-from-diff.md,
+/// "Narrow middle").
+const PAIR_WORDS_MIN: f32 = 640.0;
+
+/// Under this a header folds History and Blame into [⋯], which lists both.
+const PAIR_FOLD_MIN: f32 = 440.0;
+
+/// What the origin text keeps room for before the words go, in points at
+/// 100 %: Unified, Split, History and Blame take only the width that leaves
+/// it this much.
+const ORIGIN_ROOM: f32 = 100.0;
+
+/// The header's own width taken by its padding, Back and the gaps between
+/// its five items, in points at 100 %.
+const HEADER_FIXED: f32 = 24.0 + 28.0 + 4.0 * 8.0;
+
+/// The folder's flex shrink against the origin's 1: it gives its whole
+/// width up before the origin loses a glyph.
+const FOLDER_SHRINK: f32 = 1000.0;
+
+/// How tight a file header is, from what it was laid out with (scaled by
+/// the zoom).
+#[derive(Clone, Copy)]
+pub(super) struct Squeeze {
+    /// The words of Unified, Split, History and Blame go, leaving glyphs:
+    /// the header is under [`PAIR_WORDS_MIN`], or its name and trailing
+    /// buttons leave the origin under [`ORIGIN_ROOM`].
+    pub compact: Signal<bool>,
+    /// Under [`PAIR_FOLD_MIN`]: History and Blame are only in [⋯], Unified
+    /// and Split are one button, the origin is left out and the gaps close.
+    pub fold: Signal<bool>,
+    /// The origin is left out whole (hidden, its gap closed): folded, or
+    /// less than [`ORIGIN_ROOM`] left for it once the name and buttons are
+    /// placed. It is never shown cut to a bare ellipsis.
+    pub gone: Signal<bool>,
+    head: Signal<f32>,
+    name: Signal<f32>,
+    /// The buttons right of the spacer, as wide as they were last laid out
+    /// with their words.
+    tail: Signal<f32>,
+    /// The buttons right of the spacer as they are laid out now (glyphs
+    /// only while compact): what the folder's room is worked out from.
+    tail_now: Signal<f32>,
+    /// The origin text as laid out (nothing while it is folded away).
+    origin: Signal<f32>,
+    /// What the folder may take: the header less its fixed parts, the name,
+    /// the buttons and the origin (negative when there is none to give).
+    room: Signal<f32>,
+}
+
+impl Squeeze {
+    pub(super) fn new() -> Self {
+        Self {
+            compact: signal(false),
+            fold: signal(false),
+            gone: signal(false),
+            head: signal(0.0),
+            name: signal(0.0),
+            tail: signal(0.0),
+            tail_now: signal(0.0),
+            origin: signal(0.0),
+            room: signal(f32::MAX),
+        }
+    }
+
+    fn update(self) {
+        let zf = crate::ui::theme::zf;
+        let (head, name, tail) = untracked(|| (self.head.get(), self.name.get(), self.tail.get()));
+        if head <= 0.0 {
+            return;
+        }
+        let crowded = tail > 0.0 && head - zf(HEADER_FIXED) - name - tail < zf(ORIGIN_ROOM);
+        let compact = untracked(|| head < zf(PAIR_WORDS_MIN) || crowded);
+        let fold = head < zf(PAIR_FOLD_MIN);
+        let tail_now = untracked(|| self.tail_now.get());
+        let gone = fold || (tail_now > 0.0 && head - zf(HEADER_FIXED) - name - tail_now < zf(ORIGIN_ROOM));
+        // The gaps close while folded, and the origin's with it when gone.
+        let gaps = (if gone { 3.0 } else { 4.0 }) * if fold { 4.0 } else { 8.0 };
+        let origin = if gone { 0.0 } else { untracked(|| self.origin.get()) };
+        let room = head - zf(HEADER_FIXED - 4.0 * 8.0 + gaps) - name - tail_now - origin;
+        if self.gone.get_untracked() != gone {
+            self.gone.set(gone);
+        }
+        if (self.room.get_untracked() - room).abs() > 0.5 {
+            self.room.set(room);
+        }
+        if self.compact.get_untracked() != compact {
+            self.compact.set(compact);
+        }
+        if self.fold.get_untracked() != fold {
+            self.fold.set(fold);
+        }
+    }
+
+    /// Set on the header's layout.
+    pub(super) fn watch(self) -> impl Fn(&Bounds<Points>) + 'static {
+        move |b: &Bounds<Points>| {
+            if (self.head.get_untracked() - b.size.width.0).abs() > 0.5 {
+                self.head.set(b.size.width.0);
+            }
+            self.update();
+        }
+    }
+
+    /// Set on the header's origin text: its width as laid out.
+    pub(super) fn watch_origin(self) -> impl Fn(&Bounds<Points>) + 'static {
+        move |b: &Bounds<Points>| {
+            if (self.origin.get_untracked() - b.size.width.0).abs() > 0.5 {
+                self.origin.set(b.size.width.0);
+                self.update();
+            }
+        }
+    }
+
+    /// Set on the buttons right of the spacer: their width with words is
+    /// kept while they show them.
+    pub(super) fn watch_tail(self) -> impl Fn(&Bounds<Points>) + 'static {
+        move |b: &Bounds<Points>| {
+            if (self.tail_now.get_untracked() - b.size.width.0).abs() > 0.5 {
+                self.tail_now.set(b.size.width.0);
+                self.update();
+            }
+            if !self.compact.get_untracked() && !self.fold.get_untracked() && (self.tail.get_untracked() - b.size.width.0).abs() > 0.5 {
+                self.tail.set(b.size.width.0);
+                self.update();
+            }
+        }
+    }
+}
+
+/// The narrowest room the folder is shown cut at its head in (`…/[lang]/`),
+/// in points at 100 %; under it, `…/` alone. The platform's head cut of a
+/// long path draws nothing at all in a box much narrower than this (a
+/// blank gap, found by shooting a deep path at 100 to 120 points), so a cut
+/// folder gets no less.
+const FOLDER_MIN: f32 = 120.0;
+
+/// The width of `…/` in Body, in points at 100 % (a little over).
+const DOTS_W: f32 = 22.0;
+
+/// How a header shows the path's folder for `room` points to spare
+/// (docs/design/file-history-from-diff.md, section 2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Folder {
+    /// Its whole width, or cut at its head to the room (`…/[lang]/`).
+    Text,
+    /// `…/`.
+    Dots,
+    /// Nothing, and no gap left for it.
+    Gone,
+}
+
+impl Folder {
+    /// `room`, `natural` (the folder's width uncut; 0 until measured), `min`
+    /// and `dots` in the same unit. A folder that fits whole is whole at any
+    /// room it fits; the head cut needs `min`.
+    fn of(room: f32, natural: f32, min: f32, dots: f32) -> Self {
+        if (natural > 0.0 && room >= natural) || room >= min {
+            Self::Text
+        } else if room >= dots {
+            Self::Dots
+        } else {
+            Self::Gone
+        }
+    }
+
+    /// Whether the folder is shown less than whole (so the path group's hint
+    /// is the whole path).
+    fn is_cut(self, room: f32, natural: f32) -> bool {
+        self != Self::Text || (natural > 0.0 && room < natural)
+    }
+}
+
+/// A file header's path: its folder muted and cut first, its name in
+/// Heading, never cut (the group keeps the name's own width, measured, so
+/// the folder gives way and the name never runs over what follows). The
+/// folder is shown whole, cut at its head, as `…/` or not at all, by the
+/// room the header measures for it, never as a lone letter.
+pub(super) fn path_group(
+    squeeze: Squeeze,
+    dir: impl Fn() -> String + Copy + 'static,
+    name: impl Fn() -> String + Copy + 'static,
+) -> impl IntoElement {
+    let name_w = squeeze.name;
+    // The folder's width uncut, from an invisible copy laid out unclamped.
+    let natural = signal(0.0_f32);
+    let mode = computed(move || {
+        let zf = crate::ui::theme::zf;
+        let has = !dir().is_empty();
+        if has { Folder::of(squeeze.room.get(), natural.get(), zf(FOLDER_MIN), zf(DOTS_W)) } else { Folder::Gone }
+    });
+    let cut = move || !dir().is_empty() && mode.get().is_cut(squeeze.room.get(), natural.get());
+    let whole = move || SharedString::from(format!("{}{}", dir(), name()));
+    view()
+        .flex_row()
+        .items_baseline()
+        .relative()
+        .min_w(move || px(name_w.get()))
+        .flex_shrink(FOLDER_SHRINK)
+        // The whole path, while the folder is cut.
+        .tooltip(controls::hint_if(whole, cut))
+        .child(
+            // A zero-size box clips nothing it measures: the text inside
+            // keeps its own width (it does not shrink in a row).
+            view()
+                .flex_row()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .size(px(0.0))
+                .overflow_hidden()
+                .pointer_events(nsh_core::PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .child(
+                    Type::Body
+                        .apply(text(dir))
+                        .number_of_lines(1u32)
+                        .flex_shrink_0()
+                        .on_layout(move |b: &Bounds<Points>| {
+                            let w = b.size.width.0;
+                            if (natural.get_untracked() - w).abs() > 0.5 {
+                                natural.set(w);
+                            }
+                        }),
+                ),
+        )
+        .child(
+            Type::Body
+                .apply(text(move || if mode.get() == Folder::Dots { "…/".to_owned() } else { dir() }))
+                .number_of_lines(1u32)
+                .text_overflow(nsh_core::EllipsizeMode::Head)
+                .min_w(px(0.0))
+                .flex_shrink(FOLDER_SHRINK)
+                .style_with(move |s| match mode.get() {
+                    // `…/` is drawn whole: no clamp to cut it again.
+                    Folder::Dots => s.max_w(zpx(DOTS_W + 4.0)),
+                    // No box and no room: nothing is left of it.
+                    Folder::Gone => s.max_w(px(0.0)),
+                    Folder::Text => s.max_w(px(squeeze.room.get().max(0.0))),
+                })
+                .style_when(move || mode.get() == Folder::Gone, Styled::hidden)
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(Type::Heading.apply(text(name)).truncate().flex_shrink_0().on_layout(move |b: &Bounds<Points>| {
+            let w = b.size.width.0;
+            if (name_w.get_untracked() - w).abs() > 0.5 {
+                name_w.set(w);
+                squeeze.update();
+            }
+        }))
+}
+
+/// Puts a diff view at the offset `y` it was read at, once, as the view
+/// reports its rows: the first `Scroll` event comes with the first layout
+/// that knows their height, so the offset is set before the first frame is
+/// drawn (no timer, no hiding). Give it to the diff view's `on_scroll`.
+/// It waits while the rows cannot yet reach `y` and the patch is still
+/// being read; a diff shorter than `y` is shown as far as it goes.
+pub(super) fn restore_scroll(store: Store, dv: ComponentRef<DiffView>, y: Option<f32>) -> impl Fn(&DiffViewEvent) + 'static {
+    let pending = stored(y.filter(|y| *y > 0.0));
+    move |e: &DiffViewEvent| {
+        let DiffViewEvent::Scroll(_, content, size) = e else { return };
+        let Some(y) = pending.with(|p| *p) else { return };
+        let reaches = content.height.0 - size.height.0 >= y - 0.5;
+        let read = untracked(|| matches!(store.patch.get(), Load::Ready(_)));
+        if !reaches && !read {
+            return;
+        }
+        pending.replace(None);
+        if let Some(api) = dv.api::<DiffViewApi>() {
+            api.set_scroll_offset(Point::new(px(0.0), px(y)));
+        }
+    }
+}
+
+/// [History] [Blame] in a single-file diff's header: they open the file
+/// view on that lens, the diff staying where it is. Disabled for a file
+/// never committed; hidden for a conflict and for All changes.
+fn history_pair(shown: Shown, squeeze: Squeeze) -> impl IntoElement {
+    let store = shown.store();
+    let path = move || store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
+    let name = move || path().map(|p| p.rsplit('/').next().unwrap_or_default().to_owned()).unwrap_or_default();
+    let hidden = move || store.diff.with(|d| d.as_ref().is_none_or(|d| d.path().is_none() || matches!(d, DiffSource::Conflict(_))));
+    let why = move || super::menu_bar::file_subject(store).filter(|f| !f.committed).map(|_| SharedString::from("not committed yet"));
+    let open = move |lens: Lens| {
+        if let Some(p) = untracked(path) {
+            store.open_file(p, lens);
+        }
+    };
+    let said = move |verb: &'static str, noun: &'static str| {
+        move || {
+            SharedString::from(if why().is_some() {
+                format!("{noun} of {}, not committed yet", name())
+            } else {
+                format!("{verb} of {}", name())
+            })
+        }
+    };
+    view()
+        .flex_row()
+        .gap(zpx(4.0))
+        .style_when(move || hidden() || squeeze.fold.get(), Styled::hidden)
+        .child(controls::segment_button(
+            (Icon::Clock, "History"),
+            shown.history,
+            "File history ⇧⌘H",
+            said("Show history", "History"),
+            why,
+            move || squeeze.compact.get(),
+            move || open(Lens::History),
+        ))
+        .child(controls::segment_button(
+            (Icon::List, "Blame"),
+            element_ref(),
+            "Blame ⇧⌘B",
+            said("Show blame", "Blame"),
+            why,
+            move || squeeze.compact.get(),
+            move || open(Lens::Blame),
+        ))
+}
+
 fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
     let store = shown.store();
+    let squeeze = shown.squeeze;
     let path = move || store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
     let dir = move || path().and_then(|p| p.rfind('/').map(|i| p[..=i].to_owned())).unwrap_or_default();
     let name = move || path().map_or_else(|| "All changes".to_owned(), |p| p.rsplit('/').next().unwrap_or_default().to_owned());
@@ -696,25 +1115,43 @@ fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
         })
     };
     pane_header(true)
-        .gap(zpx(8.0))
+        .style_with(move |s| s.gap(zpx(if squeeze.fold.get() { 4.0 } else { 8.0 })))
+        .on_layout(squeeze.watch())
         .child(icon_button(Icon::Back, "Back to history", close).element_ref(&shown.back))
+        .child(path_group(squeeze, dir, name))
+        .child(
+            Type::Meta
+                .apply(text(origin_text))
+                .truncate()
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .on_layout(squeeze.watch_origin())
+                // All or nothing: too narrow for it, it is hidden, no gap.
+                .style_when(move || squeeze.gone.get(), Styled::hidden),
+        )
+        .child(view().flex_1())
+        // Everything right of the spacer keeps its size: the folder, then
+        // the origin, give way first.
         .child(
             view()
                 .flex_row()
-                .items_baseline()
-                .min_w(px(0.0))
-                .flex_shrink(1.0)
-                .child(Type::Body.apply(text(dir)).truncate().min_w(px(0.0)).flex_shrink(1.0).text_color(move || theme().muted_foreground))
-                .child(Type::Heading.apply(text(name)).truncate().flex_shrink_0()),
+                .items_center()
+                .style_with(move |s| s.gap(zpx(if squeeze.fold.get() { 4.0 } else { 8.0 })))
+                .flex_shrink_0()
+                .on_layout(squeeze.watch_tail())
+                .child(
+                    view()
+                        .style_when(move || squeeze.fold.get(), Styled::hidden)
+                        .child(layout_segments(store, move || squeeze.compact.get())),
+                )
+                .child(view().style_when(move || !squeeze.fold.get(), Styled::hidden).child(layout_toggle(store)))
+                .child(options_menu(store))
+                .child(history_pair(shown, squeeze))
+                .child(file_more(shown))
+                .child(discard_action(shown))
+                .child(file_action(shown))
+                .child(conflict_actions(shown)),
         )
-        .child(Type::Meta.apply(text(origin_text)).truncate().min_w(px(0.0)).flex_shrink(1.0))
-        .child(view().flex_1())
-        .child(layout_segments(store))
-        .child(options_menu(store))
-        .child(file_more(shown))
-        .child(discard_action(shown))
-        .child(file_action(shown))
-        .child(conflict_actions(shown))
 }
 
 /// The file's menu ([⋯]: File History, Blame, Open in Editor, Copy Path),
@@ -723,7 +1160,7 @@ fn file_more(shown: Shown) -> impl IntoElement {
     let store = shown.store();
     let path = move || store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
     let name = move || path().map(|p| p.rsplit('/').next().unwrap_or_default().to_owned()).unwrap_or_default();
-    let more = element_ref();
+    let more = shown.more;
     icon_button_bound(
         Icon::More,
         move || SharedString::from(format!("More actions for {}", name())),
@@ -890,14 +1327,42 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
     let inline = || DiffInline::WordAlt;
     // In from the trailing edge; and again when a diff is asked for while
     // the exit plays, so the pane never rests faded out.
-    let first = stored(true);
+    // Back from the file view: the same diff stays still; another fades.
+    let returned = store.inspect().back.replace(Return::Enter);
+    let first = stored(Some(returned));
     effect(move || {
         store.diff_opens.get();
-        if first.replace(false) || moves.closing.with(|c| c.is_some()) {
-            untracked(|| moves.enter());
+        let back = first.replace(None);
+        if back.is_some() || moves.closing.with(|c| c.is_some()) {
+            untracked(|| match back {
+                // The same diff: at rest where it was, even when an exit
+                // was playing as the file view took its place.
+                Some(Return::Still) => moves.rest(),
+                Some(Return::Fade) => moves.fade_in(),
+                _ => moves.enter(),
+            });
         }
     });
     let dv = component_ref::<DiffView>();
+    // The file view can ask where this diff is scrolled to, and gives it
+    // back there.
+    store.inspect().watch_scroll(move || dv.api::<DiffViewApi>().map(|api| api.scroll_offset().y.0));
+    // Back to the same diff: the offset is set on the view's first layout
+    // with its rows, before a frame is drawn: no hold, no timer.
+    let restore = restore_scroll(store, dv, if returned == Return::Still { store.inspect().scroll.with(|s| *s) } else { None });
+    // Back from the file view: the keyboard lands on the History button
+    // (the pane was rebuilt: what had it before is gone).
+    if store.inspect().refocus.replace(false) {
+        let (history, more, fold) = (shown.history, shown.more, shown.squeeze.fold);
+        set_timeout(std::time::Duration::from_millis(50), move || {
+            // Folded, the History button is hidden: [⋯] lists it.
+            if fold.get_untracked() {
+                more.focus();
+            } else {
+                history.focus();
+            }
+        });
+    }
     // The selection the store let go of (Escape, a staged range) leaves
     // nsh's view too.
     let lines = store.progress().lines;
@@ -938,29 +1403,7 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
         set_timeout(std::time::Duration::from_millis(50), move || back.focus());
     }
     super::palette::remember_focus(shown.back);
-    // After a hunk button's action, once the patch is read again (a
-    // different patch, or the diff of the file's other side): the same
-    // button of the hunk now at that index, else Back.
-    // A diff of another file (or none) lets the press go: the focus is
-    // never pulled back into a diff the user has left.
-    effect(move || {
-        let file = store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
-        let now = store.patch.get();
-        let Some((n, act, then, at)) = shown.pressed.with(|p| p.clone()) else { return };
-        if at != file {
-            shown.pressed.replace(None);
-            return;
-        }
-        let Load::Ready(now) = now else { return };
-        if then == now {
-            return;
-        }
-        shown.pressed.replace(None);
-        set_timeout(std::time::Duration::ZERO, move || match shown.buttons.try_with(|b| b.get(&(n, act))).flatten() {
-            Some(button) => button.focus(),
-            None => shown.back.focus(),
-        });
-    });
+    shown.refocus_after_press(shown.back);
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -985,6 +1428,7 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                         .styles(move || if conflict() { conflict_diff_styles() } else { nsh_base::DiffViewStyles::default() })
                         .render_separator(move |sep: &DiffSeparator| separator(shown, sep.gap, sep.header.clone()))
                         .on_line_selection_change(move |r: &Option<DiffLineRange>| lines.set(r.map(pick_of)))
+                        .on_scroll(restore)
                         .component_ref(&dv)
                         .flex_1()
                         .style_when(move || patch().is_none(), Styled::hidden),
@@ -1018,4 +1462,43 @@ fn image_versions(store: Store) -> View {
         image_version(name, src, caption, missing)
     };
     view().flex_row().flex_1().gap(zpx(16.0)).p(zpx(16.0)).h_full().child(version(true, "Before")).child(version(false, "After"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DOTS_W, FOLDER_MIN, Folder};
+
+    #[test]
+    fn a_folder_that_fits_is_whole_and_the_hint_follows_the_cut() {
+        // 85 pt of folder in 100 pt of room: whole, not `…/`, though under FOLDER_MIN.
+        assert_eq!(Folder::of(100.0, 85.0, FOLDER_MIN, DOTS_W), Folder::Text);
+        assert!(!Folder::Text.is_cut(100.0, 85.0));
+        // Wider than the room and under FOLDER_MIN: `…/`.
+        assert_eq!(Folder::of(100.0, 150.0, FOLDER_MIN, DOTS_W), Folder::Dots);
+        // Head-cut text is a cut folder.
+        assert_eq!(Folder::of(130.0, 150.0, FOLDER_MIN, DOTS_W), Folder::Text);
+        assert!(Folder::Text.is_cut(130.0, 150.0));
+        assert!(Folder::Dots.is_cut(100.0, 150.0));
+        // Unmeasured: no claim of a cut.
+        assert!(!Folder::Text.is_cut(130.0, 0.0));
+    }
+
+    #[test]
+    fn the_folder_is_whole_cut_at_its_head_dots_or_gone_never_a_letter() {
+        // Room for the folder to be cut at its head (or whole).
+        assert_eq!(Folder::of(FOLDER_MIN, 0.0, FOLDER_MIN, DOTS_W), Folder::Text);
+        assert_eq!(Folder::of(300.0, 0.0, FOLDER_MIN, DOTS_W), Folder::Text);
+        // Under that, `…/`; under that, nothing: no width in between shows a lone glyph.
+        assert_eq!(Folder::of(FOLDER_MIN - 0.1, 0.0, FOLDER_MIN, DOTS_W), Folder::Dots);
+        assert_eq!(Folder::of(DOTS_W, 0.0, FOLDER_MIN, DOTS_W), Folder::Dots);
+        assert_eq!(Folder::of(DOTS_W - 0.1, 0.0, FOLDER_MIN, DOTS_W), Folder::Gone);
+        assert_eq!(Folder::of(-50.0, 0.0, FOLDER_MIN, DOTS_W), Folder::Gone);
+        for room in 0..400 {
+            let at = Folder::of(room as f32 / 2.0, 0.0, FOLDER_MIN, DOTS_W);
+            assert!(matches!(at, Folder::Gone | Folder::Dots | Folder::Text));
+            if room as f32 / 2.0 < DOTS_W {
+                assert_eq!(at, Folder::Gone);
+            }
+        }
+    }
 }

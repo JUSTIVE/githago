@@ -7,6 +7,10 @@
 //! | `commit` | the newest commit selected, its details on the right |
 //! | `diff` | the first changed file's diff, or else the newest commit's |
 //! | `split` | the same diff, side by side |
+//! | `file-diff` | the newest commit selected and its first changed file's diff open (one file) |
+//! | `file-diff-history` | `file-diff`, then History pressed: the file view on the same diff, FILE HISTORY loaded |
+//! | `file-diff-deep` | `file-diff` on the newest commit's file with the most folders (shoot at 900x700 and 1100x800: the header's folder is cut at its head, `…/`, or gone) |
+//! | `file-diff-history-wip` | the first tracked changed file's unstaged diff, then History pressed: the work in progress selected (shoot a repository with changes) |
 //! | `prompt` | the new-branch dialog |
 //! | `prompt-error` | the new-branch dialog with a name git would refuse: its inline error |
 //! | `error` | the error bar |
@@ -175,6 +179,34 @@ pub fn apply(store: Store) {
                     }
                 }
             }
+        }
+        "file-diff-history-wip" => {
+            // The first tracked file changed in the work tree: its unstaged
+            // diff, then History pressed.
+            let file = store.snapshot.with_untracked(|s| s.unstaged.iter().find(|f| f.change != crate::git::Change::Untracked).cloned());
+            let Some(f) = file else { return };
+            store.open_diff(DiffSource::Unstaged(f.path.clone()));
+            set_timeout(Duration::from_millis(1500), move || store.open_file(f.path, crate::store::Lens::History));
+        }
+        "file-diff" | "file-diff-history" | "file-diff-deep" => {
+            let Some(c) = store.commit_at(0) else { return };
+            store.select(Some(c.id.clone()));
+            // Once the commit's files are read.
+            set_timeout(Duration::from_millis(1500), move || {
+                // `file-diff-deep`: the file with the most folders above it.
+                let file = store.detail.with_untracked(|d| match d {
+                    crate::store::Load::Ready(d) if scene == "file-diff-deep" => {
+                        d.files.iter().max_by_key(|f| f.path.matches('/').count()).map(|f| f.path.clone())
+                    }
+                    crate::store::Load::Ready(d) => d.files.first().map(|f| f.path.clone()),
+                    _ => None,
+                });
+                let Some(path) = file else { return };
+                store.open_diff(DiffSource::Commit { id: c.id.clone(), parent: c.parents.first().cloned(), path: Some(path.clone()) });
+                if scene == "file-diff-history" {
+                    set_timeout(Duration::from_millis(1500), move || store.open_file(path, crate::store::Lens::History));
+                }
+            });
         }
         "prompt" | "prompt-error" => store.ask(Prompt {
             title: "New branch at HEAD".to_owned(),

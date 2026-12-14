@@ -16,7 +16,7 @@ use crate::workspace::{Workspace, workspace};
 
 /// The file File History and Blame would act on (tracked): the file view's,
 /// else a single file's diff.
-fn file_subject(store: crate::store::Store) -> Option<FileSubject> {
+pub(super) fn file_subject(store: crate::store::Store) -> Option<FileSubject> {
     if let Some(open) = store.inspect().open.get() {
         return Some(FileSubject { path: open.path, committed: true });
     }
