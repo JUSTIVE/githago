@@ -81,10 +81,10 @@ fn the_zoom_steps_without_reading_the_repository() -> Result<(), String> {
     at(&mut app, "mod+=", 1.5)?;
     at(&mut app, "mod+-", 1.25)?;
     at(&mut app, "mod+0", 1.0)?;
-    for _ in 0..4 {
+    for _ in 0..6 {
         app.press_key("mod+-")?;
     }
-    assert!((settled(&mut app, &file, 0.8)? - 0.8).abs() < 1e-6, "⌘- stops at 80 %");
+    assert!((settled(&mut app, &file, 0.67)? - 0.67).abs() < 1e-6, "⌘- stops at 67 %");
     assert_eq!(loads_of(&work), loads, "no step read the repository again");
     Ok(())
 }

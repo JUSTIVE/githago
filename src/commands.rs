@@ -700,7 +700,8 @@ mod tests {
         };
         assert_eq!(state(1.0), [false, true, true], "at 100 %");
         assert_eq!(state(1.5), [true, false, true], "at the largest");
-        assert_eq!(state(0.8), [true, true, false], "at the smallest");
+        assert_eq!(state(0.8), [true, true, true], "at 80 %");
+        assert_eq!(state(0.67), [true, true, false], "at the smallest");
         let keys: Vec<_> = shortcuts(&menu_bar(&MenuState::default()))
             .into_iter()
             .filter(|(_, c, ..)| matches!(c, Command::ActualSize | Command::ZoomIn | Command::ZoomOut))

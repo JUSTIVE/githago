@@ -37,8 +37,8 @@ What the user does:
 
 | Principle | In this design |
 |---|---|
-| **Clean, light, open, fast** | No new chrome. The zoom has three menu items, one Settings row and a pill that leaves by itself. A step lands in the next frame: there is no relayout animation, no reload and no "Loading". At every step the space keeps its proportions, so 150 % is as open as 100 %, and 80 % is denser without getting cramped (the paddings shrink with the text). |
-| **Celebrate typography** | The type ramp (12 / 14 / 18 / 24) is scaled, not swapped. Every role keeps its size relative to the others and keeps its weight, so the hierarchy reads the same at 80 % and at 150 %. Text is laid out again at its real size, never stretched as a bitmap, so it is as sharp at 110 % as at 100 %. The pill's percentage is a Title numeral (18 light, tabular): type is the whole indicator. |
+| **Clean, light, open, fast** | No new chrome. The zoom has three menu items, one Settings row and a pill that leaves by itself. A step lands in the next frame: there is no relayout animation, no reload and no "Loading". At every step the space keeps its proportions, so 150 % is as open as 100 %, and 67 % is denser without getting cramped (the paddings shrink with the text). |
+| **Celebrate typography** | The type ramp (12 / 14 / 18 / 24) is scaled, not swapped. Every role keeps its size relative to the others and keeps its weight, so the hierarchy reads the same at 67 % and at 150 %. Text is laid out again at its real size, never stretched as a bitmap, so it is as sharp at 110 % as at 100 %. The pill's percentage is a Title numeral (18 light, tabular): type is the whole indicator. |
 | **Alive in motion** | The pill enters (fade and a small scale) and leaves (fade). Repeated presses update its number in place. The zoom itself does not tween, deliberately: a tween would relayout the whole window on every frame (section 7). Under reduced motion the pill appears and goes without motion. |
 | **Content, not chrome** | The history, the diff and the changes are what grow, so the content stays in charge. The pill floats over the content, is not interactive, and goes after 1.2 s. The only permanent new control is in Settings, not in the toolbar. |
 | **Authentically digital** | Flat. The pill uses the dock's flat inverted surface and its 1 pt hairline, with no shadow and no blur. Hairline dividers stay 1 pt at every zoom. Strokes and edges snap to the half point, so they stay on the pixel grid of a 2× display and never smear across two pixels. |
@@ -84,7 +84,7 @@ Everything githago draws from its own tokens and literals:
 
 ### 2.3 The toolbar band and the title bar
 
-The toolbar band is `round(52 × z)` tall: 42 at 80 %, 52 at 100 %, 65 at 125 %,
+The toolbar band is `round(52 × z)` tall: 35 at 67 %, 42 at 80 %, 52 at 100 %, 65 at 125 %,
 78 at 150 %. `toolbar::hide_title_bar` runs once at launch, at the zoom read
 then, with `TitleBarOptions::height` set to the same value; on a step it runs
 again on the next frame (after the layout, never mid-launch) and only when the
@@ -132,11 +132,11 @@ history's.
 
 - Label: **Zoom** (Heading). Description (Meta): "Makes everything in the
   window larger or smaller. ⌘+ and ⌘− step through these; ⌘0 is 100%."
-- Control: `controls::choice("Zoom", …)` with six text segments and no glyphs:
-  `80%`, `90%`, `100%`, `110%`, `125%`, `150%`. Selected:
+- Control: `controls::choice("Zoom", …)` with eight text segments and no glyphs:
+  `67%`, `75%`, `80%`, `90%`, `100%`, `110%`, `125%`, `150%`. Selected:
   `zoom::index(settings.zoom)`.
 - The row sits at the same left edge and spacing as the other settings
-  (`settings_page` gap). At 150 % the six segments are about 400 pt wide, which
+  (`settings_page` gap). At 150 % the eight segments are about 530 pt wide, which
   fits inside the 560 × 1.5 column.
 
 ---
@@ -182,7 +182,7 @@ around it), in the macOS order:
 |---|---|---|
 | Actual Size | ⌘0 (`mod+0`) | zoom ≠ 100 % |
 | Zoom In | ⌘= (`mod+=`) | zoom < 150 % |
-| Zoom Out | ⌘- (`mod+-`) | zoom > 80 % |
+| Zoom Out | ⌘- (`mod+-`) | zoom > 67 % |
 
 The items do not depend on `browsing`. They work with no repository open, over
 Settings, and with a dialog up: the zoom is the window's, not the repository's.
@@ -221,7 +221,7 @@ the dock read as one family of floating, transient surfaces. Settings' row uses
 
 | Token | Value | Use |
 |---|---|---|
-| `zoom::STEPS` | `[0.8, 0.9, 1.0, 1.1, 1.25, 1.5]` | the steps, the Settings segments |
+| `zoom::STEPS` | `[0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5]` | the steps, the Settings segments |
 | `zoom::DEFAULT` | `1.0` | ⌘0, a missing or broken value |
 | `zoom::INDICATOR_HOLD` | 1200 ms | the pill's stay after the last step |
 | `zoom::INDICATOR_H` / `INDICATOR_PX` / `INDICATOR_TOP` | 32 / 14 / 16 pt (×z) | the pill |
@@ -262,7 +262,7 @@ through `radius::*`.
 | **Settings shown** | The page scales, including its 200 pt page list (×z) and 560 pt column (×z). The pill shows over Settings too. |
 | **Dialog / palette / clone dialog open** | They scale in place and stay open, with the text typed kept. Their cards keep `max(…)` against the window (palette: window − 48). |
 | **Long text** | Every truncation (`number_of_lines`, ellipsis in rows, ref chips' `CHIP_NAME_MIN`) works on the scaled sizes, so a long branch name ellipsizes earlier at 150 %. It never overlaps its neighbour. |
-| **Many items** (crepe: 303 local, 824 remote, 1743 tags, thousands of commits) | The virtual lists keep virtualising. `virtual_list(…).estimated_item_size(…)` takes `IntoReactive<Points>` (nsh-core `element/virtual_list.rs`), so it is given `t::row_h()`. Only rows in view are rebuilt or restyled. Rows per screen go down at 150 % (about 2/3) and up at 80 %. |
+| **Many items** (crepe: 303 local, 824 remote, 1743 tags, thousands of commits) | The virtual lists keep virtualising. `virtual_list(…).estimated_item_size(…)` takes `IntoReactive<Points>` (nsh-core `element/virtual_list.rs`), so it is given `t::row_h()`. Only rows in view are rebuilt or restyled. Rows per screen go down at 150 % (about 2/3) and up at 67 %. |
 | **Narrow window at 150 %** | `row_fit` gives way (section 2.4). The side pane clamps at `side_pane::MIN × z`. The rail can still fold (⌃⌘S) to win back space. Nothing overlaps. |
 | **Scroll position** | Each scroller keeps its content: on a step, the offset (read at the step) is multiplied by `z_new / z_old` and applied on the next frame (the history scrolls to its top visible row; the diff, the sidebar's sections and Changes via `keep_place_on_zoom` / the diff view's offset), so the commit at the top stays at the top. This applies to the history, the diff, the sidebar and changes. Selection and focus are kept: no view is remade. |
 | **Keyboard focus** | Stays on the element that had it. Focus rings scale (`zoom::scaled(2, z)`). |
@@ -394,11 +394,11 @@ at 1440 × 900, with `GITHAGO_ZOOM` set. Compare each against the same scene at
 - [ ] `diff` (and `split`) at 125 %: the diff's text and line height are ×1.25.
       The gutter, hunk headers and file headers line up with the lines.
 - [ ] `settings` at 150 %: the page list, title, segments, swatches and switch
-      all scale. The Zoom row shows six segments with 150% selected.
+      all scale. The Zoom row shows eight segments with 150% selected.
 - [ ] `prompt` and the ⌘K palette at 125 %: the card, field and rows scale, and
       the card stays inside the window.
 - [ ] At 125 % and 150 % the traffic lights are vertically centred in the
-      taller toolbar band. At 80 % they still fit in it.
+      taller toolbar band. At 67 % they still fit in it.
 - [ ] `rail-collapsed` at 150 %: the folded rail is 84 pt and its marks are
       centred.
 - [ ] A narrow window (`GITHAGO_SIZE=1100x800`) at 150 %: the history drops
@@ -410,7 +410,7 @@ at 1440 × 900, with `GITHAGO_ZOOM` set. Compare each against the same scene at
       after Collapse Repositories. Each is dimmed at its limit, and Actual Size
       is dimmed at 100 %.
 - [ ] Settings ▸ Appearance has **Zoom** between Accent and Author column,
-      with its description and the six segments `80% 90% 100% 110% 125% 150%`.
+      with its description and the eight segments `67% 75% 80% 90% 100% 110% 125% 150%`.
 - [ ] `zoom-pill` (light and dark): a pill with "125%" in 18 light numerals,
       centred over the content area 16 × z below the toolbar, on the dock's
       inverted fill with its hairline. No shadow and no gradient.
@@ -429,7 +429,7 @@ at 1440 × 900, with `GITHAGO_ZOOM` set. Compare each against the same scene at
       fades 1.2 s after the last press. Under Reduce Motion it appears and goes
       without fading.
 - [ ] VoiceOver announces "Zoom 125%" once per step.
-- [ ] Scrolling crepe's history at 150 % and at 80 % is as smooth as at 100 %
+- [ ] Scrolling crepe's history at 150 % and at 67 % is as smooth as at 100 %
       (`NSH_FPS`).
 - [ ] `cargo build` and `cargo test` pass, including
       `zoom_steps_between_80_and_150_and_snaps_strays` and the updated menu

@@ -460,7 +460,7 @@ mod tests {
         assert!((settings.zoom - 1.0).abs() < f32::EPSILON, "an old file without a zoom opens at 100 %");
         // A zoom off the steps is the nearest step; one that is no number
         // is 100 %, and never breaks the file.
-        for (written, read) in [("1.25", 1.25), ("1.17", 1.1), ("7", 1.5), ("0.1", 0.8), (r#""big""#, 1.0), ("null", 1.0)] {
+        for (written, read) in [("1.25", 1.25), ("1.17", 1.1), ("7", 1.5), ("0.1", 0.67), (r#""big""#, 1.0), ("null", 1.0)] {
             std::fs::write(&file, format!(r#"{{"zoom":{written}}}"#)).unwrap();
             assert_eq!(Settings::load(&file), (Settings { zoom: read, ..Settings::default() }, None), "{written}");
         }

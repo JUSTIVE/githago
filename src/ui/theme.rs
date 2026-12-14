@@ -600,12 +600,14 @@ pub mod size {
 /// zoom where it is used.
 pub mod zoom {
     /// The steps, smallest first: Settings ▸ Appearance ▸ Zoom shows each.
-    pub const STEPS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
+    pub const STEPS: [f32; 8] = [0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
     /// What each step reads as ([`label`]), as Settings' segments are named.
-    pub const LABELS: [&str; 6] = ["80%", "90%", "100%", "110%", "125%", "150%"];
+    pub const LABELS: [&str; 8] = ["67%", "75%", "80%", "90%", "100%", "110%", "125%", "150%"];
     /// ⌘0, and a settings file without a zoom or with one off the steps
     /// that is not finite.
     pub const DEFAULT: f32 = 1.0;
+    /// Where [`DEFAULT`] is among [`STEPS`].
+    const DEFAULT_INDEX: usize = 4;
     /// How long the percentage stays after the last step, in ms, before it
     /// fades (`motion::FAST`).
     pub const INDICATOR_HOLD: f32 = 1200.0;
@@ -639,7 +641,7 @@ pub mod zoom {
     /// Where `zoom` is among [`STEPS`] (Settings' segment).
     pub fn index(zoom: f32) -> usize {
         let at = snap(zoom);
-        STEPS.iter().position(|s| (s - at).abs() < f32::EPSILON).unwrap_or(2)
+        STEPS.iter().position(|s| (s - at).abs() < f32::EPSILON).unwrap_or(DEFAULT_INDEX)
     }
 
     /// What it reads as: "110%".
@@ -825,18 +827,23 @@ mod tests {
 
     #[test]
     #[allow(clippy::float_cmp)] // steps are exact constants
-    fn zoom_steps_between_80_and_150_and_snaps_strays() {
+    fn zoom_steps_between_67_and_150_and_snaps_strays() {
         use super::zoom::{STEPS, bigger, index, label, scaled, smaller, snap};
         assert_eq!(bigger(1.0), Some(1.1));
         assert_eq!(bigger(1.5), None);
         assert_eq!(smaller(1.0), Some(0.9));
-        assert_eq!(smaller(0.8), None);
+        assert_eq!(smaller(0.8), Some(0.75));
+        assert_eq!(smaller(0.67), None);
+        assert_eq!(snap(0.1), 0.67);
+        assert_eq!(STEPS[4], super::zoom::DEFAULT);
+        assert_eq!(index(1.0), 4);
         assert_eq!(snap(1.17), 1.1);
         assert_eq!(snap(9.0), 1.5);
         assert_eq!(snap(f32::NAN), 1.0);
-        assert_eq!(index(1.25), 4);
+        assert_eq!(index(1.25), 6);
         assert_eq!(label(1.25), "125%");
         assert_eq!(label(0.9), "90%");
+        assert_eq!(label(0.67), "67%");
         assert_eq!(scaled(1.0, 1.25), 1.5);
         assert_eq!(scaled(34.0, 1.1), 37.5);
         for (step, name) in STEPS.into_iter().zip(super::zoom::LABELS) {
