@@ -524,14 +524,18 @@ In `theme.json`:
 
 | Token | Light | Dark | For |
 |---|---|---|---|
-| `lane-0` | `#3d6fe0` | `#6f9af7` | blue (retuned) |
-| `lane-1` | `#d2691e` | `#f0924a` | orange |
-| `lane-2` | `#0f9488` | `#3cc4b5` | teal |
-| `lane-3` | `#c03f9a` | `#e273c3` | magenta |
-| `lane-4` | `#528f1a` | `#8cc94f` | green |
-| `lane-5` | `#7a55dd` | `#a58bf5` | violet |
-| `lane-6` | `#a07800` | `#e0b437` | gold |
-| `lane-7` | `#d6455f` | `#f27a8e` | rose |
+| `lane-0` | `#2c68f9` | `#6b99ff` | blue (retuned) |
+| `lane-1` | `#e15b00` | `#ff8815` | orange |
+| `lane-2` | `#00988a` | `#00c9b7` | teal |
+| `lane-3` | `#ce1aa1` | `#f062cb` | magenta |
+| `lane-4` | `#449300` | `#81cd15` | green |
+| `lane-5` | `#7e43f6` | `#a687ff` | violet |
+| `lane-6` | `#a87500` | `#e9b100` | gold |
+| `lane-7` | `#e72156` | `#ff6e89` | rose |
+
+The lanes were saturated on 2026-12-14: OKLCH chroma × 1.25 (less where
+the sRGB gamut ends), lightness kept, so each still holds 3:1 against
+`background`, `muted` and `selection`.
 | `skeleton` | `#ececef` | `#26262a` | skeleton bars |
 | `radius-sm` (theme) | `4px` | | chips, checkbox, skeleton |
 | `radius-lg` (theme) | `10px` | | the dialog |
