@@ -235,7 +235,7 @@ as its name needs, at most `fit.refs + fit.graph` less the plate's padding
 stays on the row's middle; the others take slots 2 pt apart, the first
 slot on either side moved out (`controls::fan_clear`) so the cards past
 the row sit on their own plate starting 1 pt outside the row's edge: the
-selected row's inset focus ring (2 pt inside its edges) stays whole, never
+selected row's wash stays whole, never
 crossed by a plate or a card (`controls::fan_plates`: one plate above
 the row, one round the top card, one below). The slots go
 (`controls::fan_slots`) alternately below and above it (the first
@@ -277,7 +277,8 @@ with two or more refs and gives the list the keyboard, so `shot.sh` can
 show a fanned stack.
 
 Interaction states of the row (rest, hover `muted`, pressed `secondary`,
-selected `selection` wash, focused inset ring) do not change. Column fitting
+selected `selection` wash; no focus ring, the wash marks the row with or
+without the keyboard) do not change. Column fitting
 is not a state of the row.
 
 ## 4. Tokens
@@ -318,7 +319,7 @@ Existing tokens it uses: `ROW_H`, `REFS_W`, `graph::{width, INSET, PITCH_MIN}`,
 | Many lanes (≥ 12) | Pitch 16 → 8 as now. Below the cap threshold, the lanes past `fit.graph` clip at the canvas edge. |
 | Long summary | Truncates with one ellipsis at the summary's end. It is the only truncation a reader sees in a ≥ 1440 window apart from chip names. |
 | Narrowest (W ≤ 400) | Refs 72, graph 96, summary takes the rest. There is no author, date or id. |
-| Keyboard focus | The selected row's inset ring spans the row from the graph column's trailing edge to its end, whatever columns show. |
+| Keyboard focus | No ring on the selected row: its wash and deepened band mark it, with or without the keyboard. |
 | Light / dark | Same geometry. Colours as before. |
 
 ## 6. Keyboard and accessibility

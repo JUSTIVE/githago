@@ -956,9 +956,9 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         .hover(|s| s.bg(move || theme().muted))
         .active(|s| s.bg(move || theme().secondary))
         .relative()
-        .child(
-            controls::selection_fill(selected, move || list_focused.get()).left(move || px(fit.get().refs + fit.get().graph)),
-        )
+        // No inset ring on the selected row: the wash and the deepened band
+        // mark it, with or without the keyboard.
+        .child(controls::selection_fill(selected, || false).left(move || px(fit.get().refs + fit.get().graph)))
         // The refs column, its chips against the graph; the graph, the
         // column's full width, its line running from the chips to the
         // node; then the summary.
