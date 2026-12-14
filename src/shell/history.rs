@@ -714,7 +714,9 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         .hover(|s| s.bg(move || theme().muted))
         .active(|s| s.bg(move || theme().secondary))
         .relative()
-        .child(controls::selection_fill(selected, || false))
+        // The selection washes the row from the graph's edge on, so the
+        // chips and the graph keep their own ground (the band deepens).
+        .child(controls::selection_fill(selected, || false).left(move || px(fit.get().refs + fit.get().graph)))
         .child(refs_column(fit))
         .child(
             canvas(move || paint_wip(head.get(), enter.as_ref().filter(|_| untracked(|| store.wave()))))
@@ -954,7 +956,9 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         .hover(|s| s.bg(move || theme().muted))
         .active(|s| s.bg(move || theme().secondary))
         .relative()
-        .child(controls::selection_fill(selected, move || list_focused.get()))
+        .child(
+            controls::selection_fill(selected, move || list_focused.get()).left(move || px(fit.get().refs + fit.get().graph)),
+        )
         // The refs column, its chips against the graph; the graph, the
         // column's full width, its line running from the chips to the
         // node; then the summary.

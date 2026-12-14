@@ -167,9 +167,11 @@ Inside the graph column, behind the canvas:
   bars start at the same x as a summary.
 
 The summary starts `GAP` 12 after the bar, at `graph_w + 12`. The message
-column's fill stays `background`. Hover (`muted`) and selection
-(`selection_fill`) still span the whole row as today, so they show in the
-gap between bands, under the translucent band, and behind the message.
+column's fill stays `background`. Hover (`muted`) spans the whole row,
+so it shows in the gap between bands, under the translucent band, and behind
+the message. Selection (`selection_fill`) starts at the graph column's
+trailing edge: the chips and the graph keep their ground, and the deepened
+band marks the row there.
 
 ### 2.5 Not built from the reference
 
@@ -281,7 +283,7 @@ are plain `view()`s and not canvas paint, so their colour can transition
 | Row hover | Unchanged. The `muted` wash shows through it and around it | Unchanged |
 | Row pressed | Unchanged. The `secondary` press shows through | Unchanged |
 | Selected | `lane_band(lane, true)` (26 % / 32 %) | Unchanged |
-| Focused (list has the keyboard) | As selected. The row's inset `ring` is drawn by `selection_fill` over the whole row | Unchanged |
+| Focused (list has the keyboard) | As selected. The row's inset `ring` is drawn by `selection_fill` from the graph column's trailing edge to the row's end | Unchanged |
 | Stash row | `stash_band(selected)` | `muted_foreground` |
 | Disabled | n/a | n/a |
 
@@ -352,7 +354,7 @@ The added ones carry `#[allow(dead_code)]` until the graph uses them.
 | **Many lanes** (crepe, about 60) | Pitch stays 30 and nodes 26 pt, with their letters. The column keeps its width (natural: ten lanes; capped to leave the summary 240 pt where the pane is narrow; or as dragged). Lanes past it are clipped under the message column's shadow, and their rows keep the bar and a band in the lane's tint (§2.4). |
 | **Many stashes** (crepe, 29) | A stash takes a lane (dashed, to its base) only when its base is loaded. The rest stand alone with a neutral band. The header reads `GRAPH`. |
 | **Search results** | Unlimited results: laid out and banded as the history. Limited results (`mark_only`): each mark on lane 0 with lane 0's band. Matched text lighting is unchanged. |
-| **Selected** | The full-row `selection` wash, with the band deepened to 26 % / 32 %. |
+| **Selected** | The `selection` wash from the graph column's trailing edge on (the refs and graph columns keep their ground), with the band deepened to 26 % / 32 %. |
 | **Keyboard focus** | The selected row's inset `ring` while the list has the keyboard (unchanged). |
 | **HEAD** | The node with its `foreground` ring. Lines stop outside the ring. |
 | **Work in progress** | Hollow ring at 26 pt, dashed to HEAD, with no band or bar. |
@@ -407,7 +409,7 @@ row and the `stash` scene for a selected stash.
 - [ ] The message column's leading edge casts a soft 20 pt shadow over the graph's trailing end, left of the bar, in light and dark, continuous across rows including the work in progress row, and never over text. There is no other shadow, and no new border.
 - [ ] Branch-offs and merges run horizontally from the node, then turn into the lane with a visibly round corner (about 15 pt at full pitch). There are no slanted segments.
 - [ ] Lanes are 30 pt apart and nodes 26 pt at every lane count (crepe, about 60 lanes, included). The graph column keeps its width and never pushes the summary under 240 pt while the pane allows; lanes past its edge are clipped under the shadow, and their rows keep the lane-coloured bar and a band running in from the column's left edge.
-- [ ] The selected row reads clearly: full-row selection wash, a band visibly deeper than its neighbours, and the inset focus ring while the list has the keyboard. Hovering a row shows the `muted` wash in the gaps and behind the message.
+- [ ] The selected row reads clearly: the selection wash from the graph's edge on (none behind the chips or the graph), a band visibly deeper than its neighbours, and the inset focus ring while the list has the keyboard. Hovering a row shows the `muted` wash in the gaps and behind the message.
 - [ ] HEAD's node keeps its outer `foreground` ring, and it fits inside the row.
 - [ ] Stash rows have a dashed hollow circle (20 pt), a grey band and a grey bar, with no photo. Their chips and summaries are unchanged.
 - [ ] The work in progress row has a 26 pt hollow grey ring, a dashed line to HEAD, and no band or bar. Its text lines up with the summaries below it.

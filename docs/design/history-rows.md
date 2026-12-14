@@ -318,7 +318,7 @@ Existing tokens it uses: `ROW_H`, `REFS_W`, `graph::{width, INSET, PITCH_MIN}`,
 | Many lanes (≥ 12) | Pitch 16 → 8 as now. Below the cap threshold, the lanes past `fit.graph` clip at the canvas edge. |
 | Long summary | Truncates with one ellipsis at the summary's end. It is the only truncation a reader sees in a ≥ 1440 window apart from chip names. |
 | Narrowest (W ≤ 400) | Refs 72, graph 96, summary takes the rest. There is no author, date or id. |
-| Keyboard focus | The selected row's inset ring spans the full row whatever columns show. |
+| Keyboard focus | The selected row's inset ring spans the row from the graph column's trailing edge to its end, whatever columns show. |
 | Light / dark | Same geometry. Colours as before. |
 
 ## 6. Keyboard and accessibility
