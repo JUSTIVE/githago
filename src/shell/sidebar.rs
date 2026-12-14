@@ -191,7 +191,10 @@ fn with_menu(row: nsh_base::ButtonElement, open: impl Fn(Point<Points>) + Clone 
 fn local_list(store: Store, header: ElementRef) -> impl IntoElement {
     let items = computed(move || {
         let filter = store.filter.get();
-        store.snapshot.with(|s| s.local.iter().filter(|r| matches(&filter, &r.name)).cloned().collect::<Vec<_>>())
+        // The checked-out branch first, the rest in git's order.
+        let mut shown = store.snapshot.with(|s| s.local.iter().filter(|r| matches(&filter, &r.name)).cloned().collect::<Vec<_>>());
+        shown.sort_by_key(|r| !r.is_head);
+        shown
     });
     let refs = RowRefs::default();
     // After a Rename, the row under its new name; after a Delete, the row
@@ -347,7 +350,15 @@ pub fn sidebar() -> impl IntoElement {
 
     let count = move |pick: fn(&crate::git::Snapshot) -> usize| move || store.snapshot.with(pick);
 
-    let worktrees = computed(move || store.snapshot.with(|s| s.worktrees.clone()));
+    // This window's worktree first, the rest in git's order.
+    let worktrees = computed(move || {
+        store.snapshot.with(|s| {
+            let root = s.root.to_string_lossy();
+            let mut list = s.worktrees.clone();
+            list.sort_by_key(|w| w.path != root);
+            list
+        })
+    });
 
     view()
         .w(zpx(t::SIDEBAR_W))
