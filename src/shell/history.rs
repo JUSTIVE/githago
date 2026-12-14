@@ -840,8 +840,18 @@ fn chips_view(
 
 /// Author cell in the history row, honoring the 3-level `AuthorDisplay`
 /// preference (Avatar / First letter / Avatar + letter) with full-name tooltip.
-fn author_cell(info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit) -> View {
+fn author_cell(store: Store, info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit) -> View {
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
+    // Their GitHub portrait over the initials, once GitHub has answered
+    // for any commit of theirs (as the graph's node shows it).
+    let url = computed(move || {
+        let email = info.with(|i| i.as_ref().map(|i| i.email.clone()))?;
+        if email.is_empty() {
+            return None;
+        }
+        store.hubbing().avatars.with(|a| a.get(email.as_str()).map(|u| SharedString::from(u.clone())))
+    });
+    let fade = || if reduce_motion() { 0.0 } else { motion::FAST };
     let hue = move || info.with(|i| i.as_ref().map_or(0, |i| i.hue));
     let mode = move || prefs.get(|s| s.author_display);
     // A stash is the user's own work: its cell stays, empty.
@@ -859,6 +869,20 @@ fn author_cell(info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit) -> View {
         .style_when(move || !fit.get().author, Styled::hidden)
         .child(
             avatar_bound(field(|i| i.initials.clone()), hue, AVATAR, Tone::Tint)
+                .relative()
+                .overflow_hidden()
+                .child(
+                    image(move || nsh_core::element::ImageSrc::from(url.get().unwrap_or_default()))
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .w(percentage(1.0))
+                        .h(percentage(1.0))
+                        .object_fit(ResizeMode::Cover)
+                        .fade_duration(fade)
+                        .on_error(|_: &str| {})
+                        .style_when(move || url.with(Option::is_none), Styled::hidden),
+                )
                 .style_when(move || stash() || mode() == AuthorDisplay::Initial, Styled::hidden),
         )
         .child(
@@ -1030,7 +1054,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
                 untracked(|| summary_view(store, info)).into_element()
             }
         })))
-        .child(text_part(author_cell(info, prefs, fit), enter))
+        .child(text_part(author_cell(store, info, prefs, fit), enter))
         .child(text_part(
             Type::Meta
                 .apply(text(field(|i| i.date.clone())))
