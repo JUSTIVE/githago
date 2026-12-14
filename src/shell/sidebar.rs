@@ -186,6 +186,13 @@ fn with_menu(row: nsh_base::ButtonElement, open: impl Fn(Point<Points>) + Clone 
         .child(row.on_context_menu(move |e: &ContextMenuEvent| open(e.page_position)))
 }
 
+/// The checked-out branch's or this window's worktree's row (first in its
+/// list) stays at the top of its section as the section scrolls, on the
+/// sidebar's own fill so the rows beneath pass under it.
+fn pinned(current: bool, row: View) -> View {
+    if current { row.sticky().top(px(0.0)).z_index(1).bg(move || theme().sidebar) } else { row }
+}
+
 /// LOCAL: each branch with how far it is from its upstream (`↑2 ↓5`) in
 /// its lane, and its menu (docs/design/everyday-git-1.md, A7).
 fn local_list(store: Store, header: ElementRef) -> impl IntoElement {
@@ -256,10 +263,13 @@ fn local_list(store: Store, header: ElementRef) -> impl IntoElement {
                     let row = sidebar_row_meta(Icon::Branch, name.clone(), first.is_head, meta, selected, on_press)
                         .element_ref(&refs.row(name.clone()));
                     let (open_name, remove_name) = (name.clone(), name);
-                    with_menu(
-                        row,
-                        move |at| super::branch_menu::open(store, &open_name, at),
-                        move || super::branch_menu::confirm_delete(store, remove_name.clone()),
+                    pinned(
+                        first.is_head,
+                        with_menu(
+                            row,
+                            move |at| super::branch_menu::open(store, &open_name, at),
+                            move || super::branch_menu::confirm_delete(store, remove_name.clone()),
+                        ),
                     )
                 },
             ))
@@ -482,25 +492,28 @@ pub fn sidebar() -> impl IntoElement {
                                     },
                                 )
                                 .child(Type::Meta.apply(text(folder)).truncate().max_w(zpx(80.0)));
-                                with_menu(
-                                    row,
-                                    move |at| {
-                                        use nsh_core::element::desktop::{MenuItem, popup_menu_at};
-                                        let ws = workspace();
-                                        let open_path = std::path::PathBuf::from(path.clone());
-                                        let finder_path = std::path::PathBuf::from(path.clone());
-                                        let items = vec![
-                                            MenuItem::new("Open in new tab").on_select(move || ws.open(open_path.clone())),
-                                            MenuItem::new("Reveal in Finder").on_select(move || {
-                                                drop(reveal_path(finder_path.clone()));
-                                            }),
-                                        ];
-                                        let menu = popup_menu_at(items, at);
-                                        spawn(async move {
-                                            menu.await;
-                                        });
-                                    },
-                                    || {},
+                                pinned(
+                                    current,
+                                    with_menu(
+                                        row,
+                                        move |at| {
+                                            use nsh_core::element::desktop::{MenuItem, popup_menu_at};
+                                            let ws = workspace();
+                                            let open_path = std::path::PathBuf::from(path.clone());
+                                            let finder_path = std::path::PathBuf::from(path.clone());
+                                            let items = vec![
+                                                MenuItem::new("Open in new tab").on_select(move || ws.open(open_path.clone())),
+                                                MenuItem::new("Reveal in Finder").on_select(move || {
+                                                    drop(reveal_path(finder_path.clone()));
+                                                }),
+                                            ];
+                                            let menu = popup_menu_at(items, at);
+                                            spawn(async move {
+                                                menu.await;
+                                            });
+                                        },
+                                        || {},
+                                    ),
                                 )
                             },
                         )),
