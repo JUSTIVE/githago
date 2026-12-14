@@ -948,7 +948,8 @@ fn row_of_sidebar(
         .active(|s| s.bg(move || theme().sidebar_accent))
         .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
         .focus_visible(focus_ring)
-        .child(icon(glyph, size::GLYPH_SM).text_color(move || theme().muted_foreground))
+        // The checked-out branch's or worktree's glyph takes the accent.
+        .child(icon(glyph, size::GLYPH_SM).text_color(move || if current { theme().primary } else { theme().muted_foreground }))
         .child(Type::Body.apply(text(label)).flex_1().min_w(px(0.0)).truncate().when(current, |t| t.font_weight(FontWeight::MEDIUM)));
     let row = match meta {
         // Screen readers hear the name, then the lane's spoken part.
