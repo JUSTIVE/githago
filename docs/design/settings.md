@@ -413,7 +413,7 @@ The accents avoid the status hues: there is no green (`added`), amber
 (`modified`) or red (`destructive`).
 
 **`Icon::Sun` and `Icon::Moon`**: line glyphs on the 24 grid, at the set's
-1.7 stroke.
+2 stroke.
 
 No other token is needed. The `command_line` fill is `secondary`. The hover
 rings use `input`. The swatches read `Accent::swatch()`. No raw colour appears

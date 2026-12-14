@@ -1,4 +1,4 @@
-//! Line glyphs on a 24-point grid, stroked in `currentColor` so the
+//! Line glyphs on a 24-point grid, stroked 2 wide in `currentColor` so the
 //! element's text color tints them.
 
 use nsh_core::{element::ImageSrc, prelude::*};
@@ -144,7 +144,7 @@ impl Icon {
 
     fn markup(self) -> String {
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
             self.paths()
         )
     }
