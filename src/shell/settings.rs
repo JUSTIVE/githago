@@ -80,7 +80,18 @@ pub fn settings_page() -> impl IntoElement {
             move || prefs.page.get().index(),
             move |i| prefs.show_page(Page::ALL[i]),
             Some(prefs.opens),
-        ));
+        ))
+        // The build's version (semver, Cargo.toml), under the pages.
+        .child(view().flex_1())
+        .child(
+            Type::Meta
+                .apply(text(concat!("githago ", env!("CARGO_PKG_VERSION"))))
+                .text_color(move || theme().muted_foreground)
+                .tabular_nums()
+                .px(zpx(8.0))
+                .pb(zpx(16.0))
+                .label(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+        );
     // The chosen page, made again (cross-fading in, at once under reduced
     // motion) when another is chosen, scrolled to its top.
     let shown = dynamic(move || {

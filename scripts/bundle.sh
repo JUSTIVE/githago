@@ -23,7 +23,9 @@ target=${CARGO_TARGET_DIR:-$here/target}
 # The minimum nsh-platform-macos supports (its README: macOS 14+).
 min_macos=14.0
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/Cargo.toml" | head -n 1)
-build=$(git -C "$here" rev-list --count HEAD 2>/dev/null || echo 0)
+# The version is semver (Cargo.toml) and is the build number too: every
+# fix bumps the patch, so no two installed builds share one.
+build=$version
 year=$(date +%Y)
 
 cargo build --release --manifest-path "$here/Cargo.toml"
@@ -96,4 +98,4 @@ else
 fi
 codesign -v "$app"
 
-echo "$app ($version, build $build, $bundle_id)"
+echo "$app ($version, $bundle_id)"
