@@ -2293,10 +2293,20 @@ fn search_band(store: Store) -> impl IntoElement {
     field.on_focus_out(move || {
         search.field_focused.replace(false);
     });
-    // The field takes the keyboard as the band opens, and when asked.
+    // The field takes the keyboard as the band opens (`auto_focus`, since
+    // it is not on screen yet when the band is made), and when asked again
+    // while it shows (⌘F with the list's keyboard): once it is laid out.
+    let asked = stored(untracked(|| search.focus.get()));
     effect(move || {
-        search.focus.get();
-        set_timeout(Duration::ZERO, move || field.focus());
+        let n = search.focus.get();
+        if asked.replace(n) == n {
+            return;
+        }
+        spawn(async move {
+            if field.measure().await.is_some() {
+                field.focus();
+            }
+        });
     });
     // ↓ or ↩ in the field: into the results, the first selected when none is.
     let into_results = move || {

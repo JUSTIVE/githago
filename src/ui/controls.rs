@@ -3073,6 +3073,8 @@ pub fn search_field(
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().primary))
         .submit_behavior(SubmitBehavior::Submit)
+        // It appears because the user asked to search (⌘F, the palette).
+        .auto_focus(true)
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .h(zpx(size::MD))
