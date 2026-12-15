@@ -20,6 +20,10 @@ pub struct Commit {
     /// [`weave_stashes`]): the stash this entry stands for. Its `id` is the
     /// stash's commit, its only parent the stash's base.
     pub stash: Option<Stash>,
+    /// Set on a worktree's work-in-progress row (docs/design/worktree-wip.md,
+    /// [`weave_worktrees`]): the uncommitted work it stands for. Its `id` is
+    /// `worktree:<path>`, its only parent the worktree's HEAD.
+    pub worktree: Option<WorktreeWip>,
 }
 
 impl Commit {
@@ -40,6 +44,9 @@ impl Commit {
     pub fn decorations(&self, remotes: &[Ref]) -> Vec<Decoration> {
         if let Some(stash) = &self.stash {
             return vec![Decoration { kind: RefKind::Stash, name: stash.name.clone(), head: false, remote_too: false }];
+        }
+        if let Some(wip) = &self.worktree {
+            return vec![Decoration { kind: RefKind::Worktree, name: wip.name.clone(), head: false, remote_too: false }];
         }
         let mut out: Vec<Decoration> = Vec::new();
         for r in &self.refs {
@@ -73,6 +80,7 @@ impl Commit {
             (_, RefKind::Tag) => 2,
             (_, RefKind::Remote) => 3,
             (_, RefKind::Stash) => 4,
+            (_, RefKind::Worktree) => 5,
         };
         out.sort_by_key(rank);
         out
@@ -87,6 +95,8 @@ pub enum RefKind {
     Tag,
     /// An entry of the stash list on its row in the history.
     Stash,
+    /// A worktree's work in progress on its row in the history.
+    Worktree,
 }
 
 /// A name at a commit, as the history shows it.
@@ -287,6 +297,23 @@ impl Stash {
 pub struct Worktree {
     pub path: String,
     pub branch: Option<String>,
+    /// The commit it is on (the `HEAD` line).
+    pub head: Option<String>,
+    pub bare: bool,
+    pub prunable: bool,
+}
+
+/// Another worktree's uncommitted work, as the history shows it
+/// (docs/design/worktree-wip.md): where it is, which commit it grew from
+/// and how many entries `git status` printed.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WorktreeWip {
+    pub path: String,
+    /// The worktree's folder name.
+    pub name: String,
+    pub branch: Option<String>,
+    pub head: String,
+    pub changed: usize,
 }
 
 /// Everything the window shows about one repository at one moment.
@@ -1890,6 +1917,7 @@ pub fn parse_log(out: &str) -> Vec<Commit> {
                 summary: f[5].to_owned(),
                 refs: f[6].split(", ").filter(|s| !s.is_empty()).map(|s| s.trim().to_owned()).collect(),
                 stash: None,
+                worktree: None,
             })
         })
         .collect()
@@ -2013,20 +2041,230 @@ pub fn weave_stashes(commits: &[Commit], stashes: &[Stash], more: bool) -> Optio
     Some(out)
 }
 
+/// Each worktree's work in progress as an entry of its own, directly above
+/// the row of the commit the worktree is on, below any stash woven there
+/// (docs/design/worktree-wip.md, section 2.2). Several on one commit go in
+/// folder-name order. One whose HEAD is not among `listed` is left out
+/// until its page lands.
+pub fn weave_worktrees(listed: Vec<Commit>, wips: &[WorktreeWip]) -> Vec<Commit> {
+    if wips.is_empty() {
+        return listed;
+    }
+    let mut ordered: Vec<&WorktreeWip> = wips.iter().collect();
+    ordered.sort_by_key(|w| (w.name.to_lowercase(), w.path.clone()));
+    let mut out = Vec::with_capacity(listed.len() + wips.len());
+    for c in listed {
+        if c.stash.is_none() && c.worktree.is_none() {
+            for w in ordered.iter().filter(|w| w.head == c.id) {
+                out.push(Commit {
+                    id: format!("worktree:{}", w.path),
+                    parents: vec![c.id.clone()],
+                    time: c.time,
+                    summary: String::from("// WIP"),
+                    worktree: Some((*w).clone()),
+                    ..Commit::default()
+                });
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The worktrees whose changes the history may show: not bare, not
+/// prunable, with a HEAD and a folder, and not `root` itself (its changes
+/// are the top Work in progress row).
+pub fn worktree_candidates(worktrees: &[Worktree], root: &Path) -> Vec<Worktree> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    worktrees
+        .iter()
+        .filter(|w| !w.bare && !w.prunable && w.head.is_some())
+        .filter(|w| {
+            let p = Path::new(&w.path);
+            p.is_dir() && std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) != root
+        })
+        .cloned()
+        .collect()
+}
+
+/// The `candidates` whose HEAD is among the `listed` commits: a row for
+/// another is never drawn (until its page lands), so its status is not read.
+pub fn listed_worktrees(candidates: Vec<Worktree>, listed: &[Commit]) -> Vec<Worktree> {
+    let ids: std::collections::HashSet<&str> = listed.iter().map(|c| c.id.as_str()).collect();
+    candidates.into_iter().filter(|w| w.head.as_deref().is_some_and(|h| ids.contains(h))).collect()
+}
+
+/// How long one worktree's status may run before it is given up.
+const WORKTREE_STATUS_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How many worktrees' statuses run at once.
+const WORKTREE_STATUS_POOL: usize = 4;
+
+/// The entries `git status` prints for the worktree at `dir`, `Err(true)`
+/// when it ran out of time (and was killed), `Err(false)` when it failed.
+fn worktree_changes(dir: &Path, limit: std::time::Duration) -> Result<usize, bool> {
+    use std::io::Read;
+    use std::process::Stdio;
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
+    // Clamped to the utility tier where macOS offers it: a pass over many
+    // worktrees stays behind the window's own reads. The background tier
+    // (`-b`) throttles disk I/O so hard that a status takes minutes.
+    let taskpolicy = Path::new("/usr/sbin/taskpolicy");
+    let mut command = if taskpolicy.is_file() {
+        let mut c = Command::new(taskpolicy);
+        c.args(["-c", "utility", "git"]);
+        c
+    } else {
+        Command::new("git")
+    };
+    let mut child = command
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all", "--no-renames"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| false)?;
+    let mut pipe = child.stdout.take().ok_or(false)?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = pipe.read_to_end(&mut out);
+        out
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(true);
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => return Err(false),
+        }
+    };
+    let out = reader.join().map_err(|_| false)?;
+    if !status.success() {
+        return Err(false);
+    }
+    Ok(out.split(|b| *b == 0).filter(|e| !e.is_empty()).count())
+}
+
+/// What one status pass over the worktrees found.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct WipRead {
+    /// The worktrees with changes.
+    pub wips: Vec<WorktreeWip>,
+    /// Whether any status ran out of time (such a pass says nothing about
+    /// how long a normal one takes).
+    pub timed_out: bool,
+    /// The candidates' paths read to the end, in this pass or an earlier
+    /// one (clean ones too): the next pass gives them the plain limit.
+    pub read: Vec<String>,
+}
+
+/// Reads the changes of every candidate, four at a time, each limited to
+/// five seconds (docs/design/worktree-wip.md, section 2.6). One that timed
+/// out keeps its count from `previous`; one that failed, or has no changes,
+/// has no entry. The paths of `previous` count as read before. Blocking:
+/// run it off the engine thread.
+pub fn read_worktree_wips(candidates: &[Worktree], previous: &[WorktreeWip]) -> Vec<WorktreeWip> {
+    let read: Vec<String> = previous.iter().map(|p| p.path.clone()).collect();
+    read_worktree_wips_with(candidates, previous, &read, WORKTREE_STATUS_LIMIT).wips
+}
+
+/// As `read_worktree_wips`, with `read`, the paths an earlier pass read to
+/// the end (clean worktrees too, which `previous` does not list), and what
+/// the pass learned (`WipRead`). A worktree not in `read` gets four times
+/// the limit, 20 s, so a cold first pass does not drop its row; one in
+/// `read` gets the plain 5 s. A path that timed out is not read: it keeps
+/// 20 s on the next pass.
+pub fn read_worktree_wips_timed(candidates: &[Worktree], previous: &[WorktreeWip], read: &[String]) -> WipRead {
+    read_worktree_wips_with(candidates, previous, read, WORKTREE_STATUS_LIMIT)
+}
+
+/// How long the status of a worktree may run: `limit`, and four times that
+/// for one not read to the end before.
+fn status_limit(limit: std::time::Duration, read_before: bool) -> std::time::Duration {
+    if read_before { limit } else { limit * 4 }
+}
+
+/// The pass itself, with `limit` as the plain limit: a path in `read` gets
+/// it, any other four times it (`status_limit`). One that times out keeps
+/// its count from `previous` and is left out of `WipRead::read` (a path
+/// read before stays in it).
+fn read_worktree_wips_with(candidates: &[Worktree], previous: &[WorktreeWip], read: &[String], limit: std::time::Duration) -> WipRead {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(vec![None::<WorktreeWip>; candidates.len()]);
+    let done = std::sync::Mutex::new(Vec::<String>::new());
+    let timed_out = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..WORKTREE_STATUS_POOL.min(candidates.len()) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(w) = candidates.get(i) else { break };
+                    let Some(head) = w.head.clone() else { continue };
+                    let seen = previous.iter().find(|p| p.path == w.path).map(|p| p.changed);
+                    let limit = status_limit(limit, read.contains(&w.path));
+                    let outcome = worktree_changes(Path::new(&w.path), limit);
+                    // Read to the end, or failed (asking longer will not help).
+                    if outcome != Err(true)
+                        && let Ok(mut d) = done.lock()
+                    {
+                        d.push(w.path.clone());
+                    }
+                    let changed = match outcome {
+                        Ok(n) => n,
+                        Err(true) => {
+                            timed_out.store(true, Ordering::Relaxed);
+                            seen.unwrap_or(0)
+                        }
+                        Err(false) => 0,
+                    };
+                    if changed == 0 {
+                        continue;
+                    }
+                    let name = Path::new(&w.path).file_name().map_or_else(|| w.path.clone(), |n| n.to_string_lossy().into_owned());
+                    if let Ok(mut r) = results.lock() {
+                        r[i] = Some(WorktreeWip { path: w.path.clone(), name, branch: w.branch.clone(), head, changed });
+                    }
+                }
+            });
+        }
+    });
+    let done = done.into_inner().unwrap_or_default();
+    let read = candidates.iter().filter(|w| read.contains(&w.path) || done.contains(&w.path)).map(|w| w.path.clone()).collect();
+    WipRead { wips: results.into_inner().unwrap_or_default().into_iter().flatten().collect(), timed_out: timed_out.into_inner(), read }
+}
+
 pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
     let mut list = Vec::new();
     for block in out.split("\n\n") {
         let mut path = None;
         let mut branch = None;
+        let (mut head, mut bare, mut prunable) = (None, false, false);
         for line in block.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
                 path = Some(p.to_owned());
             } else if let Some(b) = line.strip_prefix("branch ") {
                 branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_owned());
+            } else if let Some(h) = line.strip_prefix("HEAD ") {
+                head = Some(h.trim().to_owned());
+            } else if line == "bare" {
+                bare = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                prunable = true;
             }
         }
         if let Some(path) = path {
-            list.push(Worktree { path, branch });
+            list.push(Worktree { path, branch, head, bare, prunable });
         }
     }
     list
@@ -2109,6 +2347,15 @@ pub mod probe {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_worktrees_on_a_listed_commit_are_read() {
+        let wt =
+            |path: &str, head: &str| Worktree { path: path.into(), branch: None, head: Some(head.into()), bare: false, prunable: false };
+        let listed = [Commit { id: "a".into(), ..Commit::default() }, Commit { id: "b".into(), ..Commit::default() }];
+        let kept = listed_worktrees(vec![wt("/x", "a"), wt("/y", "zz"), wt("/z", "b")], &listed);
+        assert_eq!(kept.iter().map(|w| w.path.as_str()).collect::<Vec<_>>(), ["/x", "/z"]);
+    }
+
     use super::*;
 
     /// A bare remote and two clones of it, `mine` and `theirs`, each with
@@ -2772,6 +3019,93 @@ mod tests {
         assert_eq!(woven.len(), snap.commits.len() + 1);
         assert_eq!(rows[0].parents, [head]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wip(name: &str, head: &str, changed: usize) -> WorktreeWip {
+        WorktreeWip { path: format!("/w/{name}"), name: name.into(), branch: None, head: head.into(), changed }
+    }
+
+    #[test]
+    fn worktree_rows_sit_above_their_head_below_its_stashes_in_name_order() {
+        let c = |id: &str, stash: bool| Commit {
+            id: id.into(),
+            stash: stash.then(|| Stash {
+                name: "stash@{0}".into(),
+                id: id.into(),
+                time: 0,
+                message: "On main: x".into(),
+                base: "b".into(),
+            }),
+            ..Commit::default()
+        };
+        let listed = vec![c("c", false), c("s0", true), c("b", false), c("a", false)];
+        let woven = weave_worktrees(listed.clone(), &[wip("Zed", "b", 1), wip("alpha", "b", 2), wip("gone", "nowhere", 3)]);
+        let ids: Vec<_> = woven.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["c", "s0", "worktree:/w/alpha", "worktree:/w/Zed", "b", "a"]);
+        assert_eq!(woven[2].parents, ["b"]);
+        assert_eq!(woven[2].decorations(&[]).first().map(|d| (d.kind, d.name.as_str())), Some((RefKind::Worktree, "alpha")));
+        assert_eq!(weave_worktrees(listed.clone(), &[]), listed);
+    }
+
+    #[test]
+    fn worktree_blocks_parse_head_bare_and_prunable() {
+        let out = "worktree /r\nHEAD aaa\nbranch refs/heads/main\n\nworktree /r/bare\nbare\n\nworktree /r/old\nHEAD bbb\ndetached\nprunable gitdir file points to non-existent location\n";
+        let w = parse_worktrees(out);
+        assert_eq!(w.len(), 3);
+        assert_eq!((w[0].head.as_deref(), w[0].branch.as_deref(), w[0].bare, w[0].prunable), (Some("aaa"), Some("main"), false, false));
+        assert!(w[1].bare && w[1].head.is_none());
+        assert!(w[2].prunable && w[2].branch.is_none());
+    }
+
+    #[test]
+    fn only_other_worktrees_with_changes_get_a_row() {
+        let dir = scratch("wt-wip");
+        let other = std::env::temp_dir().join(format!("githago-wt-wip-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&other);
+        git(&dir, &["worktree", "add", "--quiet", "-b", "side", other.to_str().unwrap()]).unwrap();
+        std::fs::write(dir.join("mine.txt"), "x\n").unwrap();
+        let snap = Snapshot::load(&dir).unwrap();
+        let candidates = worktree_candidates(&snap.worktrees, &snap.root);
+        assert_eq!(candidates.len(), 1, "the current worktree is left out");
+        assert!(read_worktree_wips(&candidates, &[]).is_empty(), "a clean worktree has no row");
+        std::fs::write(other.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(other.join("new.txt"), "new\n").unwrap();
+        let wips = read_worktree_wips(&candidates, &[]);
+        assert_eq!(wips.len(), 1);
+        assert_eq!((wips[0].changed, wips[0].branch.as_deref()), (2, Some("side")));
+        assert_eq!(wips[0].head, snap.commits[0].id);
+        // From the other worktree, the main one is a candidate like any.
+        let from_other = Snapshot::load(&other).unwrap();
+        assert_eq!(worktree_candidates(&from_other.worktrees, &from_other.root).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_clean_worktree_read_once_gets_the_plain_limit() {
+        let five = WORKTREE_STATUS_LIMIT;
+        assert_eq!(status_limit(five, false), five * 4, "never read to the end: 20 s");
+        assert_eq!(status_limit(five, true), five, "read before: 5 s");
+        let dir = scratch("wt-read-once");
+        let other = std::env::temp_dir().join(format!("githago-wt-read-once-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&other);
+        git(&dir, &["worktree", "add", "--quiet", "-b", "side", other.to_str().unwrap()]).unwrap();
+        let snap = Snapshot::load(&dir).unwrap();
+        let candidates = worktree_candidates(&snap.worktrees, &snap.root);
+        let path = candidates[0].path.clone();
+        // A clean worktree is not in `previous`, but the pass reports it read.
+        let first = read_worktree_wips_timed(&candidates, &[], &[]);
+        assert!(first.wips.is_empty() && !first.timed_out);
+        assert_eq!(first.read, std::slice::from_ref(&path));
+        // A pass that is given no time reads nothing to the end: a path that
+        // timed out is not read, one read before stays so.
+        let none = std::time::Duration::ZERO;
+        let hung = read_worktree_wips_with(&candidates, &[], &[], none);
+        assert_eq!(hung.timed_out, hung.read.is_empty());
+        let kept = read_worktree_wips_with(&candidates, &[], &first.read, none);
+        assert_eq!(kept.read, std::slice::from_ref(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     fn scratch(name: &str) -> PathBuf {

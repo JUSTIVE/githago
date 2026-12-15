@@ -11,6 +11,7 @@
 //! | `file-diff-history` | `file-diff`, then History pressed: the file view on the same diff, FILE HISTORY loaded |
 //! | `file-diff-deep` | `file-diff` on the newest commit's file with the most folders (shoot at 900x700 and 1100x800: the header's folder is cut at its head, `…/`, or gone) |
 //! | `file-diff-history-wip` | the first tracked changed file's unstaged diff, then History pressed: the work in progress selected (shoot a repository with changes) |
+//! | `worktree-wip` | the first other worktree's work in progress row of the history, centred, once the first status pass has found it (docs/design/worktree-wip.md) |
 //! | `prompt` | the new-branch dialog |
 //! | `prompt-error` | the new-branch dialog with a name git would refuse: its inline error |
 //! | `error` | the error bar |
@@ -155,6 +156,17 @@ fn rail_scene(scene: &str) {
     });
 }
 
+/// Scrolls to the first worktree row once a status pass has found one,
+/// asking again each second for up to `tries` more.
+fn reveal_worktree_wip(store: Store, tries: u32) {
+    let id = store.with_listed_untracked(|c| c.iter().find(|c| c.worktree.is_some()).map(|c| c.id.clone()));
+    match id {
+        Some(id) => store.focus().reveal.set(Some(id)),
+        None if tries > 0 => drop(set_timeout(Duration::from_secs(1), move || reveal_worktree_wip(store, tries - 1))),
+        None => {}
+    }
+}
+
 pub fn apply(store: Store) {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
     let prefs = use_context::<crate::prefs::Prefs>();
@@ -253,6 +265,7 @@ pub fn apply(store: Store) {
             store.open_insights();
         }
         "wip" => store.select(None),
+        "worktree-wip" => reveal_worktree_wip(store, 30),
         "changes-tree" => {
             if let Some(prefs) = prefs {
                 prefs.update(|s| s.file_view = crate::settings::FileView::Tree);

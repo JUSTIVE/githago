@@ -173,6 +173,8 @@ pub const AUTO_FETCH_MINUTES: [Option<u32>; 4] = [None, Some(5), Some(15), Some(
 /// fields are ignored, so newer and older builds share one file.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
+// A flat file of independent toggles, one per Settings switch.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     pub appearance: Appearance,
     pub accent: Accent,
@@ -200,6 +202,9 @@ pub struct Settings {
     /// Each stash on the stash list is a row of the history, off the
     /// commit it was made on (docs/design/stash-graph.md).
     pub history_stashes: bool,
+    /// Other worktrees' uncommitted changes are rows of the history, off
+    /// the commit each worktree is on (docs/design/worktree-wip.md).
+    pub history_worktrees: bool,
     /// The window's zoom (View ▸ Zoom In, ⌘=; docs/design/ui-zoom.md): one
     /// of [`crate::ui::theme::zoom::STEPS`], 1.0 for 100 %. A value that
     /// is not a number reads as 100 %, any other as the nearest step.
@@ -230,6 +235,7 @@ impl Default for Settings {
             author_display: AuthorDisplay::default(),
             history_columns: HistoryColumns::default(),
             history_stashes: true,
+            history_worktrees: true,
             zoom: crate::ui::theme::zoom::DEFAULT,
         }
     }
@@ -441,6 +447,7 @@ mod tests {
             author_display: AuthorDisplay::AvatarAndInitial,
             history_columns: HistoryColumns::default(),
             history_stashes: false,
+            history_worktrees: false,
             zoom: 1.25,
         };
         settings.save(&file).unwrap();
@@ -470,6 +477,7 @@ mod tests {
         assert_eq!(settings.side_pane_width, side_pane::DEFAULT, "a missing width is the default");
         assert_eq!(settings.file_view, FileView::Path, "a missing file view is Path");
         assert!(settings.history_stashes, "stashes show in the history unless turned off");
+        assert!(settings.history_worktrees, "worktree changes show in the history unless turned off");
         assert!((settings.zoom - 1.0).abs() < f32::EPSILON, "an old file without a zoom opens at 100 %");
         // A zoom off the steps is the nearest step; one that is no number
         // is 100 %, and never breaks the file.

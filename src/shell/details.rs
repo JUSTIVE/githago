@@ -507,7 +507,7 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
                         .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
                         .child(button("Try again", Variant::Ghost, Size::Sm, move || match in_file {
                             Some(_) => store.inspect().detail_retry.update(|n| *n += 1),
-                            None => store.refresh(),
+                            None => store.reread(),
                         }))
                 },
             ))

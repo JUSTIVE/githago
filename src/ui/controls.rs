@@ -501,6 +501,44 @@ pub fn glyph_button(
         )
 }
 
+/// An XS [`button`] for inside a list's row: the same look, but not a Tab
+/// stop of its own (the list is one; a row's menu and the sidebar reach the
+/// same action by keyboard). Screen readers still find it by `label` and
+/// press it.
+pub fn row_button(
+    text_label: impl IntoReactive<SharedString>,
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view()
+        .h(zpx(Size::Xs.height()))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .px(zpx(6.0))
+        .rounded(radius::sm)
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .focusable(false)
+        .on_press(on_press)
+        .bg(move || theme().secondary)
+        .text_color(move || theme().foreground)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(move || theme().input))
+        .active(|s| s.bg(move || theme().input).scale(motion::PRESS))
+        .child(
+            text(text_label)
+                .text_size(zpx_text(12.0))
+                .line_height(zpx_text(16.0))
+                .number_of_lines(1)
+                .truncate()
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
+}
+
 /// A hunk's header in the diff: the row nsh's `DiffView` draws for a
 /// patch's `@@` line (`render_separator`), one diff line (20 pt) tall
 /// (docs/design/everyday-git-2.md, A4). On the `muted` band: where the
@@ -1568,6 +1606,10 @@ pub enum RefKind {
     /// (docs/design/stash-graph.md): neutral, not the lane's hue, as a
     /// stash is not on any branch. It is never checked out.
     Stash,
+    /// Another worktree's work in progress (docs/design/worktree-wip.md):
+    /// the worktree's folder name, on its HEAD commit's lane. Never checked
+    /// out.
+    Worktree,
 }
 
 /// A ref chip's geometry: its padding, glyphs, the gap between them and
@@ -1629,6 +1671,7 @@ fn chip_body(
         RefKind::Remote => Icon::Cloud,
         RefKind::Tag => Icon::Tag,
         RefKind::Stash => Icon::Archive,
+        RefKind::Worktree => Icon::Worktree,
     };
     let tint = if head { t::LANE_TINT * 2.0 } else { t::LANE_TINT };
     let stash = kind == RefKind::Stash;

@@ -184,6 +184,12 @@ fn appearance(prefs: Prefs) -> View {
         move || prefs.get(|s| s.history_stashes),
         move |on| prefs.update(|s| s.history_stashes = on),
     );
+    let worktrees = switch(
+        "Worktree changes in history",
+        Some("Show uncommitted changes in your other worktrees as rows off the commit each is on."),
+        move || prefs.get(|s| s.history_worktrees),
+        move |on| prefs.update(|s| s.history_worktrees = on),
+    );
     page(
         "Appearance",
         note(prefs),
@@ -193,6 +199,7 @@ fn appearance(prefs: Prefs) -> View {
             setting("Zoom", Some("Makes everything in the window larger or smaller. ⌘+ and ⌘− step through these; ⌘0 is 100%."), zoom_mode),
             setting("Author column", Some("How authors appear in the commit history."), author_mode),
             view().child(stashes),
+            view().child(worktrees),
         ],
     )
 }

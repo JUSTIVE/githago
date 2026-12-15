@@ -31,6 +31,11 @@ pub struct Row {
     /// The row is a stash (docs/design/stash-graph.md), whose own lane
     /// below its mark is a dashed connector.
     pub stash: bool,
+    /// The row is another worktree's work in progress
+    /// (docs/design/worktree-wip.md): fitted in by [`layout_wips`] on a
+    /// lane beside its HEAD commit's, drawn as a hollow ring (`stash` is
+    /// not set).
+    pub wip: bool,
     /// Lanes whose strokes here belong to a stash's connector: lanes from
     /// above that began at a stash and have not yet reached its base, and
     /// a stash row's own lane. They are drawn dashed.
@@ -130,10 +135,82 @@ pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String]
             links: (merges_in | forks_out) & !own,
             parents: count,
             stash,
+            wip: false,
             dashed: (from_above & top) | if stash && bottom & own != 0 { own } else { 0 },
         });
     }
     rows
+}
+
+/// [`layout_kinds`] with worktree work in progress rows:
+/// `(id, parents, stash, wip)`. Every entry but the WIP rows is laid out
+/// exactly as without them, then each run of WIP rows (which sit just above
+/// their HEAD commit's row) is fitted onto the lanes the history already
+/// uses (docs/design/worktree-wip.md, section 2.3): the empty lane right of
+/// the commit's lane, else the empty one left of it, else the commit's own
+/// lane. A WIP never opens a lane, so no lane and no width moves.
+pub fn layout_wips<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool, bool)>) -> Vec<Row> {
+    let entries: Vec<_> = commits.into_iter().collect();
+    let mut rows = layout_kinds(entries.iter().filter(|e| !e.3).map(|e| (e.0, e.1, e.2)));
+    if entries.iter().all(|e| !e.3) {
+        return rows;
+    }
+    let n = width(&rows);
+    let mut out = Vec::with_capacity(entries.len());
+    let mut at = 0; // the next laid-out row
+    let mut i = 0;
+    while i < entries.len() {
+        if !entries[i].3 {
+            out.push(rows[at]);
+            at += 1;
+            i += 1;
+            continue;
+        }
+        let run = entries[i..].iter().take_while(|e| e.3).count();
+        i += run;
+        let Some(&head) = rows.get(at) else {
+            // No row to hang off (a WIP is only woven above a listed commit).
+            out.extend(std::iter::repeat_n(Row { wip: true, parents: 1, ..Row::default() }, run));
+            continue;
+        };
+        let base = head.lane as usize;
+        let passing = head.top;
+        // Nearest the commit first: the last of the run.
+        let mut lane_of = vec![base; run];
+        let mut taken = 0u64;
+        for k in (0..run).rev() {
+            let free = |c: usize| c < n && passing & bit(c) == 0 && taken & bit(c) == 0;
+            if let Some(c) = [Some(base + 1), base.checked_sub(1)].into_iter().flatten().find(|&c| free(c)) {
+                lane_of[k] = c;
+                taken |= bit(c);
+            }
+        }
+        let (mut above, mut added) = (0u64, 0u64);
+        for &lane in &lane_of {
+            let own = bit(lane);
+            let top = passing | above;
+            out.push(Row {
+                lane: lane as u8,
+                top,
+                bottom: top | own,
+                parents: 1,
+                wip: true,
+                dashed: (head.dashed & passing) | (above & !passing) | if passing & own == 0 { own } else { 0 },
+                ..Row::default()
+            });
+            above |= own;
+            added |= own;
+        }
+        // The HEAD row turns each WIP's connector into its node; it is
+        // pushed on the next pass, from the edited `rows`.
+        let h = &mut rows[at];
+        h.top |= added;
+        let away = added & !bit(base);
+        h.merges_in |= away;
+        h.links |= away;
+        h.dashed |= added & !passing;
+    }
+    out
 }
 
 /// Where each stash goes among `commits` (newest first, topo order, as
@@ -306,7 +383,7 @@ pub fn strokes(row: &Row, g: Geometry) -> Vec<Stroke> {
         out.push(line(lane, (xl, 0.0), (xl, m - g.edge), dashed(lane) && !row.stash));
     }
     if row.bottom & bit(lane) != 0 {
-        out.push(line(lane, (xl, m + g.edge), (xl, h), row.stash));
+        out.push(line(lane, (xl, m + g.edge), (xl, h), row.stash || (row.wip && dashed(lane))));
     }
     for j in lanes_of(row.merges_in) {
         out.push(Stroke { dashed: dashed(j), ..join(g, lane, j, true) });
@@ -646,5 +723,107 @@ mod tests {
             assert!(want.len() >= 19, "the lanes of the tips run through it: {want:?}");
             assert_eq!(drawn, want, "row {at}: every lane that runs top to bottom is stroked in full, top to bottom");
         }
+    }
+
+    /// `(id, parents)` entries; the ones named `wip*` are WIP rows.
+    fn wip_rows(list: &[(&str, &[&str])]) -> Vec<Row> {
+        let own: Vec<(String, Vec<String>)> =
+            list.iter().map(|(id, p)| ((*id).to_owned(), p.iter().map(|p| (*p).to_owned()).collect())).collect();
+        layout_wips(own.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false, id.starts_with("wip"))))
+    }
+
+    #[test]
+    fn a_wip_takes_the_empty_lane_right_of_its_head() {
+        let rows = wip_rows(&[("t0", &["h"]), ("t1", &["z"]), ("t2", &["y"]), ("z", &[]), ("wip", &["h"]), ("h", &[]), ("y", &[])]);
+        let (w, h) = (rows[4], rows[5]);
+        assert!(w.wip && !w.stash);
+        assert_eq!((rows[5].lane, w.lane), (0, 1));
+        assert_eq!(w.top, 0b101, "the lines passing into the head's row");
+        assert_eq!(w.bottom, 0b111);
+        assert_eq!(w.dashed, 0b010, "its connector is dashed, the commit line is not");
+        assert_eq!(h.merges_in & 0b010, 0b010, "the head's node takes the connector's turn");
+        assert_eq!(h.dashed & 0b010, 0b010);
+        assert_eq!(width(&rows), 3);
+    }
+
+    #[test]
+    fn a_wip_takes_the_left_lane_when_the_right_one_is_taken() {
+        let rows = wip_rows(&[("t0", &["z"]), ("t1", &["h"]), ("t2", &["y"]), ("z", &[]), ("wip", &["h"]), ("h", &[]), ("y", &[])]);
+        assert_eq!((rows[5].lane, rows[4].lane), (1, 0));
+    }
+
+    #[test]
+    fn a_wip_on_the_rightmost_lane_stays_on_the_heads_lane() {
+        let rows = wip_rows(&[("t0", &["a"]), ("t1", &["y"]), ("t2", &["h"]), ("a", &[]), ("wip", &["h"]), ("h", &[]), ("y", &[])]);
+        let (w, h) = (rows[4], rows[5]);
+        assert_eq!((h.lane, w.lane), (2, 2), "3 is past the lanes in use, 1 carries a line");
+        assert_eq!(width(&rows), 3, "no lane is added");
+        // A commit line runs there: it is solid through the ring.
+        assert_eq!(w.dashed & 0b100, 0);
+        assert_eq!(h.dashed & 0b100, 0);
+        let g = Geometry { pitch: 24.0, row_h: 34.0, inset: 12.0, edge: 13.0 };
+        assert!(strokes(&w, g).iter().all(|s| s.lane != 2 || !s.dashed));
+    }
+
+    #[test]
+    fn a_lone_tip_gets_a_dashed_connector_on_its_own_lane() {
+        let rows = wip_rows(&[("wip", &["h"]), ("h", &[])]);
+        let (w, h) = (rows[0], rows[1]);
+        assert_eq!((w.lane, h.lane), (0, 0));
+        assert_eq!((w.top, w.bottom, w.dashed), (0, 0b1, 0b1));
+        assert_eq!((h.top, h.dashed, h.merges_in), (0b1, 0b1, 0));
+        let g = Geometry { pitch: 24.0, row_h: 34.0, inset: 12.0, edge: 13.0 };
+        assert!(strokes(&w, g).iter().all(|s| s.dashed), "below the ring: dashed");
+        assert!(strokes(&h, g).iter().any(|s| s.dashed), "into the node: dashed");
+        assert_eq!(width(&rows), 1);
+    }
+
+    #[test]
+    fn three_wips_on_one_commit_fill_both_neighbours_then_its_lane() {
+        let rows = wip_rows(&[
+            ("t0", &["a"]),
+            ("t1", &["h"]),
+            ("t2", &["c"]),
+            ("a", &[]),
+            ("c", &[]),
+            ("wip1", &["h"]),
+            ("wip2", &["h"]),
+            ("wip3", &["h"]),
+            ("h", &[]),
+        ]);
+        assert_eq!(rows[8].lane, 1);
+        assert_eq!((rows[5].lane, rows[6].lane, rows[7].lane), (1, 0, 2), "top to bottom: the head's lane, left, right");
+        assert_eq!(width(&rows), 3, "no lane is added");
+        // The connectors above pass the rows below.
+        assert_eq!(rows[6].dashed & 0b010, 0, "base is a commit line here");
+        assert_eq!(rows[7].top & 0b001, 0b001);
+        assert_eq!(rows[7].dashed & 0b001, 0b001);
+    }
+
+    #[test]
+    fn two_wips_on_a_lone_tip_stack_on_its_lane() {
+        let rows = wip_rows(&[("wip1", &["h"]), ("wip2", &["h"]), ("h", &[])]);
+        assert_eq!((rows[0].lane, rows[1].lane), (0, 0));
+        assert_eq!(rows[1].top, 0b1, "the upper connector runs into the lower ring");
+        assert_eq!(width(&rows), 1);
+    }
+
+    #[test]
+    fn wip_entries_do_not_move_the_other_rows() {
+        let list: &[(&str, &[&str])] = &[("t0", &["a"]), ("t1", &["h"]), ("t2", &["c"]), ("a", &[]), ("c", &[]), ("h", &["m"]), ("m", &[])];
+        let without = wip_rows(list);
+        let mut with_list = list.to_vec();
+        with_list.insert(5, ("wip1", &["h"]));
+        with_list.insert(5, ("wip0", &["h"]));
+        let with = wip_rows(&with_list);
+        let rest: Vec<Row> = with.iter().filter(|r| !r.wip).copied().collect();
+        assert_eq!(rest.len(), without.len());
+        for (i, (a, b)) in rest.iter().zip(&without).enumerate() {
+            assert_eq!(a.lane, b.lane, "row {i}");
+            if i != 5 {
+                assert_eq!(a, b, "row {i}");
+            }
+        }
+        assert_eq!(width(&with), width(&without));
     }
 }

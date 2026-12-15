@@ -191,6 +191,21 @@ everystate -config CommitPaneFollowAsWritten.cfg CommitPaneFollow.tla    # the c
 everystate -config CommitPaneFollowAsWrittenReread.cfg CommitPaneFollow.tla  # the code before round 4: must exit 12 (NoReread)
 everystate -config CommitPaneFollowAsWrittenDetail.cfg CommitPaneFollow.tla  # the code before round 4, DetailIsPane only (detail_read guard): passes
 everystate -config CommitPaneFollowNoGuard.cfg CommitPaneFollow.tla      # mutation (a detail read lands whatever its number): must exit 12 (DetailIsPane)
+everystate -config WorktreePass.cfg WorktreePass.tla                      # the code after round 2 (force from Refresh only; a changed key during a pass reruns): passes
+everystate -config WorktreePassAsWritten.cfg WorktreePass.tla              # the code before round 2 (every Origin::User read forced a pass): must exit 12 (Throttled)
+everystate -config WorktreePassAsWrittenStale.cfg WorktreePass.tla         # the code before round 2 (a watcher read during a pass was dropped): must exit 12 (OnHead)
+everystate -config WorktreePassNoKeyAgain.cfg WorktreePass.tla             # mutation of the fix (no rerun on a changed key): must exit 12 (OnHead)
+everystate -config WorktreePassGone.cfg WorktreePassGone.tla               # the code after round 3 (the empty-candidates branch sets `again` while a pass runs): passes
+everystate -config WorktreePassGoneAsWritten.cfg WorktreePassGone.tla      # the code before round 3 (the empty branch leaves `again` alone): must exit 12 (OnList)
+everystate -config WorktreePassReturn.cfg WorktreePassReturn.tla           # the code after round 4 (the empty branch always forgets `WipPass.key` and `started`): passes
+everystate -config WorktreePassReturnAsWritten.cfg WorktreePassReturn.tla  # the code before round 4 (forgot the key only while a pass runs): must exit 12 (OnList)
+everystate -config WorktreePassLand.cfg WorktreePassLand.tla              # the code after round 5 (R3 stale landing, R4 forget; two worktrees): passes
+everystate -config WorktreePassLandBefore.cfg WorktreePassLand.tla        # the code before R3 (a stale pass sets `wips`): must exit 12 (NoStaleRows)
+everystate -config WorktreePassLandKeyWhileRunning.cfg WorktreePassLand.tla # mutation (`p.key` replaced while a pass runs): must exit 12 (OnList)
+everystate -config WorktreeReadLimit.cfg WorktreeReadLimit.tla            # a suggested fix (the read set is not pruned to the listed candidates): passes
+everystate -config WorktreeReadLimitAsWritten.cfg WorktreeReadLimit.tla   # the code (R2, pruned to the pass's candidates): must exit 12 (FirstOnly, open finding)
+everystate -config WorktreeKeyStep.cfg WorktreeKeyStep.tla                 # a suggested fix (wait for a commit past the anchor): passes
+everystate -config WorktreeKeyStepAsWritten.cfg WorktreeKeyStep.tla        # the code (wait for the listed length): must exit 12 (StepMoves, open finding)
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -203,6 +218,12 @@ mean something.
 
 | Model | Code | Promise | Last checked |
 |---|---|---|---|
+| `WorktreePass` | `Store::worktree_pass` (`Marks.wip_pass`: `again`, `asked`, `took`), its call in `refresh_focusing` on an applied read with `origin == Origin::Refresh`, `Store::refresh` / `Store::reread`, `follow_worktrees`; `git::worktree_candidates`, `listed_worktrees`, `read_worktree_wips` (`src/store.rs`, `src/git.rs`); docs/design/worktree-wip.md 2.6 | a status pass over the other worktrees starts within 30 s of the last, for the same worktrees and HEADs, only when the user pressed Refresh (the cost bound); once nothing is loading, a worktree's row hangs on the commit the worktree is on | 2026-12-14, worktree WIP rows (uncommitted on `6eaca9a`), one dirty worktree, MaxHead = 3, MaxT = 4, Window = 2: `WorktreePass.cfg` (a fix) passes (4,905 distinct states; also at MaxHead = 4, MaxT = 6: 21,854); `WorktreePassAsWritten.cfg` (the code) exits 12 on `Throttled`, `WorktreePassAsWrittenStale.cfg` (the code) on `OnHead`, `WorktreePassNoKeyAgain.cfg` (the fix without the rerun on a changed key) on `OnHead`; re-review round 2: the code now matches `WorktreePass.cfg` (ForceOps = FALSE, AgainOnKey = TRUE, RerunForced = FALSE; `Window` stands for max(30 s, 10 x the last pass)), which passes (exit 0); the three others still exit 12. Reads are one at a time (their order is `StoreRefresh`'s); the setting, closed tabs, timeouts, the changed count and W leaving the candidates (see `WorktreePassGone`) are left out |
+| `WorktreePassGone` | `Store::worktree_pass`, its `candidates.is_empty()` branch, the pass's landing (`wips.set(found)`) (`src/store.rs`); `git::listed_worktrees` | once nothing is loading, a worktree has a row only while it is a listed candidate (and then on its HEAD) | 2026-12-14, re-review round 2 of worktree WIP rows, MaxHead = 2: `WorktreePassGone.cfg` (a fix: the empty branch sets `again` while a pass runs) passes (72 distinct states); `WorktreePassGoneAsWritten.cfg` (the code) exits 12 on `OnList`. Re-review round 3: the code now matches `WorktreePassGone.cfg` (exit 0); `WorktreePassGoneAsWritten.cfg` still exits 12. No throttle (that is `WorktreePass`'s); one other worktree; W never comes back (see `WorktreePassReturn`) |
+| `WorktreePassReturn` | as `WorktreePassGone`, plus the round-3 `p.key = Vec::new()` while running, and `git::read`'s `worktrees.unwrap_or_default()` | as `WorktreePassGone`, with W listed again at the same HEAD after a read that listed no candidate | 2026-12-14, re-review round 3, MaxHead = 2: `WorktreePassReturn.cfg` (a fix: the empty branch always forgets the key) passes (245 distinct states); `WorktreePassReturnAsWritten.cfg` (the code) exits 12 on `OnList`. Round 4: the code now matches `WorktreePassReturn.cfg` (EmptyKeyAlways = TRUE; the empty branch clears `key` and `started` whether or not a pass runs), which passes; `WorktreePassReturnAsWritten.cfg` still exits 12. Round 5: rerun, same results (exit 0 / 12); its `FinishPass` sets `wipHead` even for a pass whose key was forgotten, which the code no longer does (R3): that landing is modelled in `WorktreePassLand`. The 30 s throttle is abstracted as "an unchanged key starts no pass" (true for 30 s, and later only if some read applies) |
+| `WorktreePassLand` | `Store::worktree_pass`, `WipPass::forget`, `WipPass::land` and the pass's task (`if !stale && ...`, the follow-up `worktree_pass(asked)`) (`src/store.rs`); `git::listed_worktrees` | as `WorktreePassReturn` (`OnList`), for two worktrees, with Refresh forcing; and R3 (`NoStaleRows`): a pass whose candidates the empty branch forgot while it ran never sets `wips` | 2026-12-14, review round 5 of worktree WIP rows (uncommitted on `15b2e11`), W = {w1, w2}, MaxHead = 2: `WorktreePassLand.cfg` (the code) passes (189,988 distinct states); `WorktreePassLandBefore.cfg` (no stale skip) exits 12 on `NoStaleRows`; `WorktreePassLandKeyWhileRunning.cfg` (mutation: `p.key = key` while running, which hides the staleness and drops the rerun) exits 12 on `OnList`. A worktree is unlisted with its folder kept (status reads), or removed for good (status may fail); the 30 s throttle is abstracted as in `WorktreePassReturn`; the setting, timeouts and the count are left out. A first run that let a removed worktree come back at the same path and HEAD failed `OnList` (a status that failed while it was gone leaves no row, and the unchanged key starts no pass): left out as unrealistic, the same holds for any status that fails once (up to 30 s and the next applied read) |
+| `WorktreeReadLimit` | `git::read_worktree_wips_timed`, `read_worktree_wips_with` (`WipRead::read`), `status_limit`; `WipPass.read`, `WipPass::land` (`src/git.rs`, `src/store.rs`) | R2: a worktree some pass read to the end (clean or not) never gets the 20 s first-read limit again; one never read to the end always does | 2026-12-14, review round 5, P = {a, b}: `WorktreeReadLimitAsWritten.cfg` (the code: `WipRead::read` keeps only this pass's candidates) exits 12 on `FirstOnly`; `WorktreeReadLimit.cfg` (a fix: keep earlier paths, prune to the worktree list) passes (34 distinct states). One pass at a time (`WipPass.running`), so the clone at start and the store at landing never race |
+| `WorktreeKeyStep` | `Store::step_selection` -> `wait_for_page` (`Marks.pending`), `follow_pages` (`len > at`), `skip_worktree_rows`, a status pass landing (`worktree_pass`) (`src/store.rs`) | Down on the last loaded commit with more to come ends on the commit after it once the step is applied: a press is never used up without a move | 2026-12-14, worktree WIP rows (uncommitted on `6eaca9a`), MaxC = 3: `WorktreeKeyStep.cfg` (a fix: applied once a commit follows the anchor) passes (14 distinct states; 26 at MaxC = 5); `WorktreeKeyStepAsWritten.cfg` (the code) exits 12 on `StepMoves`. One worktree row, one commit a page; searches are `HistoryKeyStep`'s |
 | `StoreRefresh` | `Store::refresh`, `Store::run`, `Loads` (`src/store.rs`) | with no load in flight, the window shows the repository as it is on disk; `loading` is true exactly while a load is in flight (the toolbar's Refresh glyph shows it: see `BusyGlyph`) | 2026-12-01, on `db03a20` plus the generation fix: `StoreRefresh.cfg` passes (1666 states), `StoreRefreshUnguarded.cfg` fails (exit 12), rerun after the owner fix; rerun in the redesign review: same results (the apply branch now also sets `loaded` and `wave`, which the model leaves out) |
 | `StoreRefreshCancel` | `Store::refresh`, `Loads`, the toolbar's Refresh (`src/shell/toolbar.rs`), tab switch (`src/shell/mod.rs`) | `loading` is true exactly while a load task is alive, and goes off when the last one finishes | 2026-12-01, on `db03a20` plus the generation and owner fixes: `StoreRefreshCancel.cfg` (the code) passes (9253 states); the mutations `StoreRefreshCancelAsWritten.cfg` exit 12, `StoreRefreshCancelStuck.cfg` exit 13; rerun in the redesign review: same results |
 | `StoreRefreshError` | `Store::refresh`, `Loads`, `load_error`, `Store::dismiss_error` (`src/store.rs`), the error bar's Dismiss (`src/shell/mod.rs`) | with no load in flight, the error line shows exactly when the newest-started load failed, and otherwise the window shows disk | 2026-12-01, on `db03a20` plus the generation and owner fixes: `StoreRefreshError.cfg` passes at `MaxChanges = 2` (5043 states; 61735 at 3); `StoreRefreshErrorUnguarded.cfg` (the code before the generation fix) exits 12: an older load's failure finishing last overwrote a newer success.; rechecked after Dismiss was made to refresh (`Gens` bumped by one): `StoreRefreshError.cfg` (`DismissRefreshes = TRUE`, the code) passes at `MaxChanges = 2` (41311 states), `StoreRefreshErrorUnguarded.cfg` still exits 12, and `StoreRefreshErrorDismissStale.cfg` (`DismissRefreshes = FALSE`, the code before) exits 12; in the rigor review of the Dismiss change, `NoSilentStale` (nothing in flight and no error line => the window shows disk, Dismiss's promise said directly) was added to all three configs: `StoreRefreshError.cfg` passes (41311 states; 571944 at `MaxChanges = 3`), `StoreRefreshErrorDismissStale.cfg` exits 12 (trace: a refresh after a change fails, Dismiss, the window shows the old repository with no error and nothing in flight), `StoreRefreshErrorUnguarded.cfg` exits 12; rerun in the redesign review: same results (Dismiss unchanged; the history's "Try again" also calls `dismiss_error`) |
@@ -281,6 +302,97 @@ header). `Store::refresh` reads `Loads.limit` as it starts (`HistoryPage`);
 its generations are unchanged (`StoreRefresh`).
 
 ## Open findings
+
+- **WorktreePass: every operation, tab switch and page forces a status pass**
+  (major; worktree WIP rows, uncommitted on `6eaca9a`; fixed in review round 2: `Origin::Refresh`, `Store::reread`, `WorktreePass.cfg` exit 0). `refresh_focusing`
+  calls `worktree_pass(origin == Origin::User)`, and `Origin::User` is not
+  only the toolbar's Refresh: `Store::shown` (every tab switch),
+  `load_more` (every page while scrolling), each operation's own read
+  (`start`, e.g. staging a file), a background fetch's read, Dismiss and
+  Try again. Each starts a pass over every candidate, or queues one more
+  if one runs, ignoring the 30 s bound (on crepe, 83 `git status` runs,
+  about 15 s of git). `WorktreePassAsWritten.cfg`, exit 12 on `Throttled`:
+  Refresh starts a pass; the user stages a file while it runs; its read
+  sets `again`; the pass ends and a second one starts at once for the same
+  HEADs. Fix: force only from `Store::refresh` called by the toolbar /
+  Cmd-R (and the setting turned on), e.g. an `Origin::Refresh`.
+
+- **WorktreePass: a worktree's row stays on the commit it left** (major;
+  same change; fixed in review round 2: `p.again |= force || key != p.key`, follow-up `worktree_pass(asked)`). While a pass runs, `worktree_pass` keeps a request only if
+  forced (`p.again |= force`). `WorktreePassAsWrittenStale.cfg`, exit 12
+  on `OnHead`: a pass starts with W on h1; W commits (its branch's ref
+  moves, so the watcher's signature changes); the watcher's read applies
+  with W on h2 and calls `worktree_pass(false)`, which is dropped; the pass
+  ends and W's row hangs on h1 with `on h1`, and no read follows until
+  something else changes. Fix: in the running branch, also set `again`
+  when the key differs from `p.key`, and rerun with `worktree_pass` of
+  whether a Refresh asked (`WorktreePass.cfg` passes;
+  `WorktreePassNoKeyAgain.cfg` shows the key rerun is needed).
+
+- **WorktreePassGone: a removed worktree's row comes back and stays**
+  (major; worktree WIP rows, review round 2). When an applied read finds no
+  listed candidate, `worktree_pass` clears `wips` and returns without
+  touching `WipPass`; a pass already running then lands and sets `wips` to
+  its result, with W's row. `WorktreePassGoneAsWritten.cfg`, exit 12 on
+  `OnList`: a read sees W on h1 and starts a pass; W is removed (`git
+  worktree remove`); the watcher's read applies with no candidates and
+  clears `wips`; the pass (which read W's status before it went) lands and
+  W's row is back, with nothing to clear it until another read applies.
+  Only when W was the last listed candidate (otherwise the key changes and
+  `again` reruns). Fix: in the empty branch, when `p.running`, set `again`
+  (and `p.key = key`), so the follow-up takes the empty branch
+  (`WorktreePassGone.cfg` passes). Fixed in round 3 (`again = true`,
+  `key = []` while running; `WorktreePassGone.cfg` exit 0).
+
+- **WorktreePassReturn: a worktree that comes back keeps no row** (minor;
+  review round 3). The empty-candidates branch forgets `WipPass.key` only
+  while a pass runs. With none running, the key stays the last pass's.
+  `WorktreePassReturnAsWritten.cfg`, exit 12 on `OnList`: a pass lands with
+  W's row on h1; a read applies whose `git worktree list` failed
+  (`worktrees.unwrap_or_default()`) or whose listed commits miss h1, and
+  the empty branch clears `wips`; the next read lists W on h1 again, the
+  key equals `p.key` and the last pass began under 30 s ago, so no pass
+  starts. W, still dirty, has no row until a read applies after 30 s (the
+  watcher reads only on a change) or the user presses Refresh. Fix: in the
+  empty branch always set `p.key = Vec::new()` (or `p.started = None`)
+  (`WorktreePassReturn.cfg` passes). Fixed in round 4: the branch clears
+  `key` and `started` whether or not a pass runs
+  (`WorktreePassReturn.cfg` exit 0).
+
+- **`taskpolicy -b` makes `git status` miss its 5 s limit** (major; review
+  round 2, not a model: timed on crepe's 83 worktrees, 4 at a time as the
+  pool). Plain: 7-8 s wall, none over 5 s. `taskpolicy -b`: 268 s wall with
+  11 over 5 s (some about 200 s), then 29 s wall with 3 over 5 s.
+  `taskpolicy -c utility`: 7 s wall, none over 5 s. A status killed at the
+  limit keeps the last count, or no row if it never had one, so a dirty
+  worktree can never get a row. Fix: `-c utility` (or no policy) instead of
+  `-b`. Fixed in round 3 (`-c utility`; a worktree with no previous count
+  gets 4 x the limit). Re-timed on crepe's 82 worktrees, utility, 4 at a
+  time: 9 s wall, slowest status 3.8 s.
+
+- **WorktreeReadLimit: a worktree read before gets 20 s again after it
+  leaves the candidates** (minor; review round 5). `read_worktree_wips_with`
+  returns `read` filtered to this pass's candidates, and `WipPass::land`
+  replaces `WipPass.read` with it. `WorktreeReadLimitAsWritten.cfg`, exit 12
+  on `FirstOnly`: a pass reads worktree a to the end; a's HEAD falls off the
+  listed commits (or `git worktree list` misses it) and a pass over b
+  stores `read = [b]`; a is listed again and its status gets 20 s, though it
+  was read before. Fix: keep the earlier paths (prune to
+  `snapshot.worktrees`' paths, not the listed candidates), e.g. in `land`
+  union the returned paths with the kept ones; the brief's "pruned to the
+  current candidates" sentence changes with it (`WorktreeReadLimit.cfg`
+  passes).
+
+- **WorktreeKeyStep: Down at the end is used up by a worktree row**
+  (minor; same change; still open in review round 5: `follow_pages` still tests `len > at`, `WorktreeKeyStepAsWritten.cfg` exit 12). `follow_pages` applies a waiting step once
+  `with_listed` is longer than `at`, and a status pass that weaves in a
+  worktree row makes it longer with no new page. The step then goes from
+  the anchor one down, clamped to the anchor itself, and is cleared: the
+  page lands and nothing moves (`WorktreeKeyStepAsWritten.cfg`, exit 12
+  on `StepMoves`). A row going away while waiting makes the landed page
+  look short (on the last page the step is let go). Fix: wait until a
+  commit follows the anchor (`row_of(anchor)` + 1 < len, past worktree
+  rows), not on the length (`WorktreeKeyStep.cfg` passes).
 
 - **FileHistoryReturn: Back from the file view to an invisible diff**
   (major; fixed in review round 2). `DiffMotion::rest` on `Return::Still`

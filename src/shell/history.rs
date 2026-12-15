@@ -18,13 +18,14 @@ use crate::prefs::Prefs;
 use crate::settings::{AuthorDisplay, HistoryColumns, history_cols};
 use crate::store::{Store, commits_text, store};
 use crate::ui::controls::{
-    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, hint_bound, icon_button,
-    matched_text, ref_chip_interactive, ref_stack, search_field, skeleton, skeleton_bar,
+    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, hint, hint_bound,
+    icon_button, matched_text, ref_chip_interactive, ref_stack, row_button, search_field, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::row_fit::{GAP, MARK_GAP};
 use crate::ui::theme::{self as t, graph as g, motion, row_fit, size, typography::Type};
 use crate::ui::theme::{zpx, zpx_text};
+use crate::workspace::workspace;
 
 const AVATAR: f32 = 20.0;
 /// Before the chips in the refs column; they run up to the graph.
@@ -328,6 +329,17 @@ struct RowInfo {
     stash: bool,
     branch: SharedString,
     tip: SharedString,
+    /// The row is another worktree's work in progress
+    /// (docs/design/worktree-wip.md); `stash` is set too, for the graph.
+    /// `band_lane` is its HEAD commit's lane, which colours its band, bar
+    /// and chip; `name` is the folder, `path` the worktree, `on` the short
+    /// sha it is on and `changed` the count `git status` printed.
+    wip: bool,
+    band_lane: Option<usize>,
+    name: SharedString,
+    path: SharedString,
+    on: SharedString,
+    changed: usize,
 }
 
 fn row_info(store: Store, index: usize) -> Option<RowInfo> {
@@ -337,6 +349,11 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
         let c = commits.get(index)?;
         if let Some(s) = &c.stash {
             return Some(stash_info(commits, c, s, row, more));
+        }
+        if let Some(w) = &c.worktree {
+            let below = commits.iter().skip(index + 1).position(|x| x.id == w.head).map(|j| index + 1 + j);
+            let band_lane = below.and_then(|j| store.rows.with(|r| r.get(j).map(|r| r.lane as usize))).unwrap_or(row.lane as usize);
+            return Some(worktree_info(c, w, row, band_lane));
         }
         let chips = c.decorations(&remote);
         let head = c.is_head();
@@ -377,6 +394,7 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
             stash: false,
             branch: SharedString::default(),
             tip: SharedString::default(),
+            ..RowInfo::default()
         })
     })
 }
@@ -410,6 +428,45 @@ fn stash_info(commits: &[crate::git::Commit], c: &crate::git::Commit, s: &crate:
         branch: branch.into(),
         tip: format!("{} · {}", s.name, s.message).into(),
         ..RowInfo::default()
+    }
+}
+
+/// What another worktree's work in progress row shows, and for the screen
+/// reader (`Work in progress in worktree app, 3 changed files, on 1a2b3c4,
+/// branch main`).
+fn worktree_info(c: &crate::git::Commit, w: &crate::git::WorktreeWip, row: Row, band_lane: usize) -> RowInfo {
+    let on: String = w.head.chars().take(7).collect();
+    let branch = w.branch.clone().unwrap_or_default();
+    let files = if w.changed == 1 { "1 changed file".to_owned() } else { format!("{} changed files", w.changed) };
+    let at = if branch.is_empty() { "detached".to_owned() } else { format!("branch {branch}") };
+    let label = format!("Work in progress in worktree {}, {files}, on {on}, {at}", w.name);
+    let tip = format!("{} · {} · {}", w.name, tilde(&w.path), if branch.is_empty() { "detached" } else { &branch });
+    RowInfo {
+        id: c.id.clone().into(),
+        row,
+        summary: "// WIP".into(),
+        chips: c.decorations(&[]),
+        label: label.into(),
+        stash: true,
+        wip: true,
+        band_lane: Some(band_lane),
+        branch: branch.into(),
+        tip: tip.into(),
+        name: w.name.clone().into(),
+        path: w.path.clone().into(),
+        on: on.into(),
+        changed: w.changed,
+        ..RowInfo::default()
+    }
+}
+
+/// `path` with the home folder as `~`.
+fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.strip_prefix(home.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/')) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_owned(),
     }
 }
 
@@ -474,9 +531,10 @@ fn stroke_path(mut p: Painter, start: graph::P, segs: &[Seg]) -> Painter {
 fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, enter: Option<&Parts>) -> Painter {
     let merge = info.row.is_merge();
     let mut geo = g::geometry(info.head, merge);
-    let stash = info.row.stash;
+    let wip = info.wip;
+    let stash = info.row.stash || wip;
     if stash {
-        geo.edge = g::STASH_MARK / 2.0;
+        geo.edge = if wip { g::NODE / 2.0 } else { g::STASH_MARK / 2.0 };
     }
     let lane = info.row.lane as usize;
     let (x, m) = (geo.x(lane), geo.mid());
@@ -527,7 +585,21 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, e
             .line_dash(&[]);
     }
     p = pop_at(end_part(p, enter), enter, x, m);
-    if stash {
+    if wip {
+        // The work in progress's own node: a hollow ring, the page
+        // showing through it.
+        let r = g::NODE / 2.0 - g::LINE / 2.0;
+        p = p
+            .begin_path()
+            .arc(x, m, r, 0.0, TAU)
+            .fill_color(color(theme().background))
+            .fill()
+            .line_width(g::LINE)
+            .stroke_color(quiet)
+            .begin_path()
+            .arc(x, m, r, 0.0, TAU)
+            .stroke();
+    } else if stash {
         // A dashed hollow circle, the page showing through its lines.
         let r = (g::STASH_MARK - g::STASH_LINE) / 2.0;
         p = p
@@ -786,7 +858,7 @@ fn checkout_chip(store: Store, commit_id: String, kind: ChipKind, name: String) 
         ChipKind::Remote => {
             super::sidebar::checkout_remote(store, commit_id, name);
         }
-        ChipKind::Tag | ChipKind::Stash => {}
+        ChipKind::Tag | ChipKind::Stash | ChipKind::Worktree => {}
     }
 }
 
@@ -810,6 +882,7 @@ fn chips_view(
         RefKind::Remote => ChipKind::Remote,
         RefKind::Tag => ChipKind::Tag,
         RefKind::Stash => ChipKind::Stash,
+        RefKind::Worktree => ChipKind::Worktree,
     };
     let cid = commit_id.to_owned();
     match chips {
@@ -818,13 +891,35 @@ fn chips_view(
             let k = kind(d.kind);
             let name = d.name.clone();
             let head = d.head;
-            view().flex_row().items_center().justify_end().flex_shrink(1.0).min_w(px(0.0)).max_w(percentage(1.0)).overflow_hidden().child(
-                ref_chip_interactive(k, &d.name, lane, head, d.remote_too, selected, move || {
-                    if !head && matches!(k, ChipKind::Local | ChipKind::Remote) {
-                        checkout_chip(store, cid.clone(), k, name.clone());
-                    }
-                }),
-            )
+            let chip = ref_chip_interactive(k, &d.name, lane, head, d.remote_too, selected, move || {
+                if !head && matches!(k, ChipKind::Local | ChipKind::Remote) {
+                    checkout_chip(store, cid.clone(), k, name.clone());
+                }
+            });
+            // A worktree's chip tells where it is and what it is on.
+            let chip = if k == ChipKind::Worktree {
+                let tip = store.with_listed_untracked(|c| {
+                    c.iter()
+                        .find(|c| c.id == commit_id)
+                        .and_then(|c| c.worktree.as_ref())
+                        .map(|w| format!("{} · {} · {}", w.name, tilde(&w.path), w.branch.as_deref().unwrap_or("detached")))
+                });
+                match tip {
+                    Some(tip) => chip.tooltip(hint(tip)),
+                    None => chip,
+                }
+            } else {
+                chip
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .max_w(percentage(1.0))
+                .overflow_hidden()
+                .child(chip)
         }
         _ => {
             let labels = chips
@@ -900,14 +995,18 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
     let prefs = crate::prefs::prefs();
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
-    let chips =
-        computed(move || info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.row.lane as usize)).unwrap_or_default()));
+    let chips = computed(move || {
+        info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.band_lane.unwrap_or(i.row.lane as usize))).unwrap_or_default())
+    });
     let wip_above = computed(move || wip_line(store, at.index()));
     // One memo per row: a new selection reruns the bindings of the row it
     // leaves and the row it lands on, not every binding of every row.
     let is_selected = computed(move || store.selected_row.get() == Some(at.index()));
     let selected = move || is_selected.get();
-    let is_stash = computed(move || info.with(|i| i.as_ref().is_some_and(|i| i.stash)));
+    let is_stash = computed(move || info.with(|i| i.as_ref().is_some_and(|i| i.stash && !i.wip)));
+    // Another worktree's work in progress: no selection, no wash, no press.
+    let is_wip = computed(move || info.with(|i| i.as_ref().is_some_and(|i| i.wip)));
+    let wip_row = untracked(|| is_wip.get());
 
     // The first read's rows in view come in with the entrance (a row
     // made later, or below the fold, has no part in it); a commit the
@@ -917,12 +1016,16 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
     let arrive = motion();
     effect(move || {
         let Some(id) = info.with(|i| i.as_ref().map(|i| i.id.clone())) else { return };
-        let landed = if untracked(|| info.with(|i| i.as_ref().is_some_and(|i| i.stash))) {
+        let landed = if untracked(|| is_wip.get()) {
+            untracked(|| store.wip_landed(&id))
+        } else if untracked(|| info.with(|i| i.as_ref().is_some_and(|i| i.stash))) {
             untracked(|| store.stash_landed(&id))
         } else {
             untracked(|| at.index()) == 0 && untracked(|| store.landed(&id))
         };
-        if landed {
+        if landed && untracked(|| is_wip.get()) {
+            arrive.play(motion::fade());
+        } else if landed {
             arrive.play(motion::enter(
                 motion::BASE,
                 Easing::EaseOut,
@@ -950,17 +1053,24 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         .items_center()
         .pr(zpx(GAP))
         .bind_motion(&arrive)
-        .role(AccessibilityRole::Button)
+        .role(if wip_row { AccessibilityRole::Group } else { AccessibilityRole::Button })
         .label(label)
         .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
         .focusable(false)
         .on_press(move || {
+            if is_wip.get_untracked() {
+                return;
+            }
             store.select_row(Some(at.index()));
             // A pressed row gives the list the keyboard: its keys follow.
             store.focus().history.set(true);
         })
         .on_context_menu(move |e: &ContextMenuEvent| {
             if let Some(commit) = store.commit_at(at.index()) {
+                if let Some(w) = &commit.worktree {
+                    worktree_menu(&w.path, e.page_position);
+                    return;
+                }
                 if commit.stash.is_some() {
                     // A stash's row: the pane's actions (Pop, Apply, Drop…).
                     store.select_stash_row(commit.id.clone());
@@ -977,8 +1087,9 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         })
         .transition_colors()
         .duration(motion::FAST)
-        .hover(|s| s.bg(move || theme().muted))
-        .active(|s| s.bg(move || theme().secondary))
+        // No wash on a worktree's row: only its button reacts.
+        .hover(move |s| s.bg(move || if is_wip.get() { theme().muted.opacity(0.0) } else { theme().muted }))
+        .active(move |s| s.bg(move || if is_wip.get() { theme().secondary.opacity(0.0) } else { theme().secondary }))
         .relative()
         // No inset ring on the selected row: the wash and the deepened band
         // mark it, with or without the keyboard.
@@ -1048,7 +1159,9 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
         // The author, date and id give way to the summary as the history
         // narrows; the row's label still says them.
         .child(text_part(view(), enter).flex_1().min_w(px(0.0)).pl(zpx(GAP)).flex_row().items_center().child(dynamic(move || {
-            if is_stash.get() {
+            if is_wip.get() {
+                untracked(|| wip_summary(info)).into_element()
+            } else if is_stash.get() {
                 untracked(|| stash_summary(info, selected)).into_element()
             } else {
                 untracked(|| summary_view(store, info)).into_element()
@@ -1099,7 +1212,10 @@ fn row_band(info: Memo<Option<RowInfo>>, fit: Fit, selected: Memo<bool>, enter: 
         info.with(|i| {
             i.as_ref().map(|i| {
                 let geo = g::geometry(false, false);
-                (geo.x(i.row.lane as usize), i.row.lane as usize, i.stash)
+                match i.band_lane {
+                    Some(band) => (geo.x(i.row.lane as usize), band, false),
+                    None => (geo.x(i.row.lane as usize), i.row.lane as usize, i.stash),
+                }
             })
         })
     });
@@ -1166,10 +1282,139 @@ fn row_bar(info: Memo<Option<RowInfo>>, fit: Fit, enter: Option<Parts>) -> View 
             info.with(|i| {
                 i.as_ref().map_or_else(
                     || theme().background.opacity(0.0),
-                    |i| if i.stash { theme().muted_foreground } else { t::lane(i.row.lane as usize) },
+                    |i| match (i.band_lane, i.stash) {
+                        (Some(band), _) => t::lane(band),
+                        (None, true) => theme().muted_foreground,
+                        (None, false) => t::lane(i.row.lane as usize),
+                    },
                 )
             })
         })
+}
+
+/// A worktree row's menu: Open worktree and Reveal in Finder, the sidebar's.
+fn worktree_menu(path: &str, at: Point<Points>) {
+    use nsh_core::element::desktop::{MenuItem, popup_menu_at};
+    let (open, reveal) = (std::path::PathBuf::from(path), std::path::PathBuf::from(path));
+    let items = vec![
+        MenuItem::new("Open worktree").on_select(move || workspace().open(open.clone())),
+        MenuItem::new("Reveal in Finder").on_select(move || {
+            drop(reveal_path(reveal.clone()));
+        }),
+    ];
+    let menu = popup_menu_at(items, at);
+    spawn(async move {
+        menu.await;
+    });
+}
+
+/// A worktree row's summary: `// WIP`, a pencil with how many files
+/// changed, `on <sha>`, then the Open worktree button, 12 pt after the last
+/// piece that stays. The count and the sha sit in a box that wraps what
+/// does not fit onto a clipped second line; the box is sized to what stays
+/// on its first line (from the pieces' own measured widths), so the sha
+/// drops first, then the count, never the button.
+fn wip_summary(info: Memo<Option<RowInfo>>) -> impl IntoElement {
+    // The widths of the row, `// WIP`, the count, the sha and the button
+    // as laid out (0: not yet).
+    let (row_w, label_w, count_w, sha_w, button_w) = (signal(0.0_f32), signal(0.0_f32), signal(0.0_f32), signal(0.0_f32), signal(0.0_f32));
+    let measure = |w: Signal<f32>| {
+        move |b: &Bounds<Points>| {
+            let now = b.size.width.0;
+            if (w.get_untracked() - now).abs() >= 0.5 {
+                w.set(now);
+            }
+        }
+    };
+    // What the box holds: all, the count alone, or nothing; `None` until
+    // every piece is measured.
+    let kept = computed(move || {
+        let (row, label, count, sha, button) = (row_w.get(), label_w.get(), count_w.get(), sha_w.get(), button_w.get());
+        if row <= 0.0 || label <= 0.0 || count <= 0.0 || sha <= 0.0 || button <= 0.0 {
+            return None;
+        }
+        // Two 8 pt gaps and the button's 4 pt margin sit around the box.
+        let room = row - label - button - 20.0;
+        let all = count + 8.0 + sha;
+        Some(if all <= room + 0.5 {
+            all
+        } else if count <= room + 0.5 {
+            count
+        } else {
+            0.0
+        })
+    });
+    let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
+    let count = computed(move || {
+        let n = info.with(|i| i.as_ref().map_or(0, |i| i.changed));
+        if n >= 1000 { "999+".to_owned() } else { n.to_string() }
+    });
+    let path = field(|i| i.path.clone());
+    let name = field(|i| i.name.clone());
+    // Not a Tab stop of its own: the list is one stop, and the row's menu
+    // and the sidebar open the worktree by keyboard; VoiceOver presses it.
+    let button = row_button(
+        "Open worktree",
+        move || SharedString::from(format!("Open worktree {}", name())),
+        move || {
+            let path = path();
+            if !path.is_empty() {
+                workspace().open(std::path::PathBuf::from(path.to_string()));
+            }
+        },
+    )
+    .on_layout(measure(button_w));
+    view()
+        .flex_row()
+        .items_center()
+        .gap(zpx(8.0))
+        .flex_1()
+        .min_w(px(0.0))
+        .on_layout(measure(row_w))
+        .child(
+            Type::Body
+                .apply(text("// WIP"))
+                .italic()
+                .text_color(move || theme().muted_foreground)
+                .flex_shrink_0()
+                .on_layout(measure(label_w)),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                // Nothing measured yet: nothing shows for the one layout
+                // that measures it.
+                .w(move || px(kept.get().unwrap_or(0.0)))
+                .h(zpx(16.0))
+                .overflow_hidden()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .child(view().w(px(0.0)).h(zpx(16.0)))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .h(zpx(16.0))
+                        .flex_shrink_0()
+                        .gap(zpx(4.0))
+                        .on_layout(measure(count_w))
+                        .child(icon(Icon::Pencil, 12.0).text_color(t::modified))
+                        .child(Type::Meta.apply(text(move || SharedString::from(count.get()))).tabular_nums()),
+                )
+                .child(
+                    Type::Meta
+                        .apply(text(move || {
+                            SharedString::from(format!("on {}", info.with(|i| i.as_ref().map(|i| i.on.clone()).unwrap_or_default())))
+                        }))
+                        .italic()
+                        .tabular_nums()
+                        .ml(zpx(8.0))
+                        .flex_shrink_0()
+                        .on_layout(measure(sha_w)),
+                ),
+        )
+        .child(button.ml(zpx(4.0)))
 }
 
 /// A stash row's summary: its message in the muted ink (the colour says it
@@ -1343,6 +1588,23 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         let Some((top, _)) = visible.with(|v| *v) else { return };
         set_timeout(Duration::ZERO, move || list.scroll_to_index(top as u32, percentage(0.0), px(0.0), false));
     });
+    // Rows a status pass weaves in above the first one in view push it
+    // down: the list scrolls by as many rows, so what is read stays put
+    // (docs/design/worktree-wip.md, section 7).
+    let top_id = stored(None::<String>);
+    effect(move || {
+        store.worktree_wips().with(|_| ());
+        untracked(|| {
+            let Some((top, _)) = visible.with(|v| *v) else { return };
+            let Some(id) = top_id.with(|t| t.clone()) else { return };
+            if top == 0 {
+                return;
+            }
+            if let Some(now) = store.row_of(&id).filter(|&now| now != top) {
+                set_timeout(Duration::ZERO, move || list.scroll_to_index(now as u32, percentage(0.0), px(0.0), false));
+            }
+        });
+    });
     effect(move || {
         let Some(id) = store.focus().reveal.get() else { return };
         // A key's step scrolls at once; a reveal from outside (branch/tag click)
@@ -1440,7 +1702,7 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         // Never a stash's: GitHub has no checks for it.
         let ids = store.with_listed(|c| {
             c.get(a..=b.min(c.len().saturating_sub(1)))
-                .map(|c| c.iter().filter(|c| c.stash.is_none()).map(|c| c.id.clone()).collect::<Vec<_>>())
+                .map(|c| c.iter().filter(|c| c.stash.is_none() && c.worktree.is_none()).map(|c| c.id.clone()).collect::<Vec<_>>())
         });
         if let Some(ids) = ids.filter(|ids| !ids.is_empty()) {
             untracked(|| store.want_checks(ids));
@@ -1475,6 +1737,7 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
             .viewability(viewability)
             .on_viewable_items_change(move |v: &ViewableItems| {
                 visible.replace(v.viewable);
+                top_id.replace(v.viewable.and_then(|(a, _)| store.with_listed_untracked(|c| c.get(a).map(|c| c.id.clone()))));
                 if in_view.get_untracked() != v.viewable {
                     in_view.set(v.viewable);
                 }

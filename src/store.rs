@@ -186,7 +186,10 @@ impl Loads {
 /// Who started a load of the repository.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Origin {
-    /// The user (Refresh, a tab shown) or an operation's own read.
+    /// The user's Refresh (toolbar, Cmd-R): the one read that forces a
+    /// status pass over the other worktrees.
+    Refresh,
+    /// A tab shown, a page, a fetch's read, or an operation's own read.
     User,
     /// The read after a user's stash or branch operation that adds,
     /// removes or renames a sidebar row: the rows glide as it lands.
@@ -499,6 +502,11 @@ pub struct Focusing {
 struct Weaving {
     woven: Memo<Option<Vec<Commit>>>,
     on: Memo<bool>,
+    /// Other worktrees' uncommitted work, as the last status pass found it
+    /// (docs/design/worktree-wip.md), and whether worktree rows may show.
+    wips: Signal<Vec<git::WorktreeWip>>,
+    /// The setting alone: whether status passes run.
+    wips_setting: Memo<bool>,
 }
 
 /// The selected stash: its commit id (the stash pane, its diff), by id,
@@ -539,7 +547,63 @@ struct Marks {
     /// Stashes that just came onto the list: their rows land with a short
     /// fade and slide (once each).
     fresh_stashes: Vec<String>,
+    /// The worktrees' status pass: when the last began, what it was for
+    /// (the candidates' paths and HEADs), whether one is running, and
+    /// whether another was asked for while it ran.
+    wip_pass: WipPass,
+    /// Worktree rows that just came with a status pass: each lands with a
+    /// short fade, once.
+    fresh_wips: Vec<String>,
 }
+
+#[derive(Default)]
+struct WipPass {
+    started: Option<std::time::Instant>,
+    key: Vec<(String, String)>,
+    /// The candidates' paths a pass read to the end (clean ones too): the
+    /// next gives them the plain limit, the others four times it.
+    read: Vec<String>,
+    running: bool,
+    again: bool,
+    /// A Refresh asked for the follow-up (the ghost `againExplicit` of
+    /// specs/WorktreePass.tla).
+    asked: bool,
+    /// How long the last pass took: the next waits ten times that.
+    took: std::time::Duration,
+}
+
+impl WipPass {
+    /// No candidate is left to read: the key and the start are dropped,
+    /// running or not, so the same worktrees coming back run a pass again
+    /// (specs/WorktreePassReturn.tla, `EmptyKeyAlways`); a pass already
+    /// running reads candidates that are gone, so it is followed by another
+    /// (specs/WorktreePassGone.tla).
+    fn forget(&mut self) {
+        if self.running {
+            self.again = true;
+        }
+        self.key = Vec::new();
+        self.started = None;
+    }
+
+    /// A pass lands: `(again, asked, stale)`. It is stale when the key was
+    /// dropped meanwhile (`forget`): what it found must not be shown, only
+    /// the follow-up runs.
+    fn land(&mut self, timed_out: bool, took: std::time::Duration, read: Option<&[String]>) -> (bool, bool, bool) {
+        self.running = false;
+        // A pass with a killed status says nothing about the pace.
+        if !timed_out {
+            self.took = took;
+        }
+        if let Some(read) = read {
+            self.read = read.to_vec();
+        }
+        (std::mem::take(&mut self.again), std::mem::take(&mut self.asked), self.key.is_empty())
+    }
+}
+
+/// How long a status pass over the worktrees stays good.
+const WIP_PASS_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A key's step waiting for a page: the step, the rows its list had, and
 /// which list it was pressed in (specs/HistoryKeyStep.tla, `pending`).
@@ -580,15 +644,24 @@ impl Store {
         // (docs/design/stash-graph.md): not while a search's results show,
         // nor with the setting off.
         let stash_rows = computed(move || search.shown.with(Option::is_none) && settings.is_none_or(|s| s.with(|s| s.history_stashes)));
+        // So is each other worktree's uncommitted work
+        // (docs/design/worktree-wip.md), above the commit it is on.
+        let wips: Signal<Vec<git::WorktreeWip>> = signal(Vec::new());
+        let wips_setting = computed(move || settings.is_none_or(|s| s.with(|s| s.history_worktrees)));
+        let wips_on = computed(move || search.shown.with(Option::is_none) && wips_setting.get());
         let woven = computed(move || {
-            if !stash_rows.get() {
-                return None;
+            let stashed = if stash_rows.get() { snapshot.with(|s| git::weave_stashes(&s.commits, &s.stashes, s.more)) } else { None };
+            if !wips_on.get() || wips.with(Vec::is_empty) {
+                return stashed;
             }
-            snapshot.with(|s| git::weave_stashes(&s.commits, &s.stashes, s.more))
+            let listed = stashed.unwrap_or_else(|| snapshot.with(|s| s.commits.clone()));
+            let placed = wips.with(|w| git::weave_worktrees(listed, w));
+            Some(placed)
         });
         let rows = computed(move || {
-            let layout =
-                |commits: &[Commit]| graph::layout_kinds(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some())));
+            let layout = |commits: &[Commit]| {
+                graph::layout_wips(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some(), c.worktree.is_some())))
+            };
             let limited = search.shown.with(|r| r.as_ref().map(|r| r.query.limited()));
             match limited {
                 Some(true) => search.shown.with(|r| {
@@ -637,7 +710,7 @@ impl Store {
         let this = Self {
             dir: stored(dir),
             snapshot,
-            weaving: stored(Weaving { woven, on: stash_rows }),
+            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting }),
             rows,
             lanes,
             loading: signal(false),
@@ -709,6 +782,7 @@ impl Store {
         this.follow_diff();
         this.follow_stash();
         this.follow_pages();
+        this.follow_worktrees();
         this.follow_file();
         this.follow_commit_pane();
         this.follow_insights();
@@ -885,8 +959,15 @@ impl Store {
     /// (another tab shown) before `Loads::finish` ran, leaving it counted
     /// in flight for good (specs/StoreRefreshCancel.tla).
     pub fn refresh(&self) {
-        self.refresh_as(Origin::User);
+        self.refresh_as(Origin::Refresh);
         // Checks gone quiet after a `gh` failure are asked again.
+        self.wake_checks();
+    }
+
+    /// A read that is not the user's Refresh (a tab shown, Dismiss, a
+    /// fetch's read): it never forces a worktree status pass.
+    pub fn reread(&self) {
+        self.refresh_as(Origin::User);
         self.wake_checks();
     }
 
@@ -1008,6 +1089,7 @@ impl Store {
                                     }
                                 }
                                 this.snapshot.set(snapshot);
+                                this.worktree_pass(origin == Origin::Refresh);
                                 if file_moved {
                                     this.reread_file_log();
                                 }
@@ -1038,6 +1120,101 @@ impl Store {
                     this.refreshing.set(shown_in_flight);
                 });
             })
+        });
+    }
+
+    /// Starts a status pass over the other worktrees when one is due
+    /// (docs/design/worktree-wip.md, section 2.6), after an applied read:
+    /// when the last pass began over 30 s ago (ten times its own length,
+    /// if longer), or the candidates or a HEAD changed; always for `force`
+    /// (the toolbar's Refresh and Cmd-R, the setting turned on). Only the
+    /// worktrees whose HEAD is among the listed commits are read: a row
+    /// for another is never drawn. One pass runs at a time; one asked for
+    /// meanwhile, forced or for another key, follows it. Off the engine
+    /// thread, results applied in one batch (specs/WorktreePass.tla).
+    fn worktree_pass(&self, force: bool) {
+        let this = *self;
+        // A search showing does not stop a pass: the setting alone decides.
+        if self.is_closed() || !self.weaving.with(|w| w.wips_setting).get_untracked() {
+            return;
+        }
+        let candidates =
+            self.snapshot.with_untracked(|s| git::listed_worktrees(git::worktree_candidates(&s.worktrees, &s.root), &s.commits));
+        let wips = self.weaving.with(|w| w.wips);
+        if candidates.is_empty() {
+            // A pass already running reads candidates that are gone: it must
+            // not put their rows back when it lands (specs/WorktreePassGone.tla).
+            self.marks.with(|m| m.wip_pass.forget());
+            if wips.with_untracked(|w| !w.is_empty()) {
+                wips.set(Vec::new());
+            }
+            return;
+        }
+        let key: Vec<(String, String)> = candidates.iter().map(|w| (w.path.clone(), w.head.clone().unwrap_or_default())).collect();
+        let due = self.marks.with(|m| {
+            let p = &mut m.wip_pass;
+            if p.running {
+                p.again |= force || key != p.key;
+                p.asked |= force;
+                return false;
+            }
+            let every = WIP_PASS_EVERY.max(p.took * 10);
+            let fresh = p.started.is_some_and(|t| t.elapsed() < every) && p.key == key;
+            if fresh && !force {
+                return false;
+            }
+            p.running = true;
+            p.started = Some(std::time::Instant::now());
+            p.key = key;
+            true
+        });
+        if !due {
+            return;
+        }
+        let previous = wips.get_untracked();
+        let read = self.marks.with(|m| m.wip_pass.read.clone());
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(async move {
+                let began = std::time::Instant::now();
+                let found = blocking(move || git::read_worktree_wips_timed(&candidates, &previous, &read)).await;
+                let timed_out = found.as_ref().is_ok_and(|f| f.timed_out);
+                let (again, asked, stale) =
+                    this.marks.with(|m| m.wip_pass.land(timed_out, began.elapsed(), found.as_ref().ok().map(|f| f.read.as_slice())));
+                if this.is_closed() {
+                    return;
+                }
+                if !stale
+                    && let Ok(found) = found
+                    && wips.with_untracked(|w| *w != found.wips)
+                {
+                    let found = found.wips;
+                    let fresh: Vec<String> = wips.with_untracked(|old| {
+                        found.iter().filter(|w| !old.iter().any(|o| o.path == w.path)).map(|w| format!("worktree:{}", w.path)).collect()
+                    });
+                    this.marks.with(|m| {
+                        m.fresh_wips.extend(fresh);
+                        let extra = m.fresh_wips.len().saturating_sub(32);
+                        m.fresh_wips.drain(..extra);
+                    });
+                    wips.set(found);
+                }
+                if again {
+                    // A changed key starts it through the key check.
+                    this.worktree_pass(asked);
+                }
+            })
+        });
+    }
+
+    /// Turning the setting on starts a pass at once.
+    fn follow_worktrees(&self) {
+        let this = *self;
+        let on = self.weaving.with(|w| w.wips_setting);
+        effect(move || {
+            if on.get() && untracked(|| this.loaded.get()) {
+                untracked(|| this.worktree_pass(true));
+            }
         });
     }
 
@@ -1212,7 +1389,7 @@ impl Store {
         if self.loads.with(|l| l.started == 0) {
             self.refresh_hub();
         }
-        self.refresh();
+        self.reread();
     }
 
     /// The history was scrolled near its end: once the last read filled
@@ -1243,7 +1420,7 @@ impl Store {
             self.error.set(None);
             self.load_error.set(None);
         });
-        self.refresh();
+        self.reread();
     }
 
     /// Asks GitHub for the pull requests and issues again (the user's
@@ -1696,7 +1873,7 @@ impl Store {
                     start();
                 }
                 if fetched && !own && !closed {
-                    this.refresh();
+                    this.reread();
                 }
                 // Checks may have moved on with the fetch.
                 if result_ok && !closed {
@@ -1856,6 +2033,23 @@ impl Store {
         })
     }
 
+    /// Other worktrees' work in progress, as the last status pass found it.
+    pub fn worktree_wips(&self) -> Signal<Vec<git::WorktreeWip>> {
+        self.weaving.with(|w| w.wips)
+    }
+
+    /// Whether worktree row `id`, just come with a status pass, has not
+    /// yet played its entrance: once.
+    pub fn wip_landed(&self, id: &str) -> bool {
+        self.marks.with(|m| {
+            let at = m.fresh_wips.iter().position(|s| s == id);
+            if let Some(at) = at {
+                m.fresh_wips.remove(at);
+            }
+            at.is_some()
+        })
+    }
+
     /// The stash list's `Pop`, `Apply` or `Drop` from a history row's
     /// menu: the keyboard stays in the history.
     pub fn stash_op_in_history(&self, id: String, op: StashOp) {
@@ -1992,6 +2186,10 @@ impl Store {
 
     /// Selects the commit at history row `row`.
     pub fn select_row(&self, row: Option<usize>) {
+        // A worktree's work in progress is not selectable.
+        if row.is_some_and(|i| self.is_worktree_row(i)) {
+            return;
+        }
         match row.and_then(|i| self.with_listed_untracked(|c| c.get(i).map(|c| (c.id.clone(), c.stash.is_some())))) {
             Some((id, stash)) => self.select_listed(id, stash),
             None => self.select(None),
@@ -2034,6 +2232,26 @@ impl Store {
         self.with_listed_untracked(|c| c.iter().position(|c| c.id.starts_with(id)))
     }
 
+    /// Whether history row `row` is another worktree's work in progress.
+    fn is_worktree_row(&self, row: usize) -> bool {
+        self.with_listed_untracked(|c| c.get(row).is_some_and(|c| c.worktree.is_some()))
+    }
+
+    /// `row`, or the first row from it in direction `dir` (+1 or -1) that
+    /// is not a worktree's work in progress; `None` past either end.
+    fn skip_worktree_rows(&self, row: isize, dir: isize) -> Option<usize> {
+        self.with_listed_untracked(|c| {
+            let mut i = row;
+            while i >= 0 && (i as usize) < c.len() {
+                if c[i as usize].worktree.is_none() {
+                    return Some(i as usize);
+                }
+                i += if dir < 0 { -1 } else { 1 };
+            }
+            None
+        })
+    }
+
     /// Selects row `row` from a key: revealed at once, not eased.
     fn reveal_row(&self, row: usize) {
         if let Some(id) = self.with_listed_untracked(|c| c.get(row).map(|c| c.id.clone())) {
@@ -2062,7 +2280,17 @@ impl Store {
             self.wait_for_page(KeyStep::By(by.min(1)), count, anchor);
             return;
         }
-        let next = (at + by).clamp(low, last);
+        let mut next = (at + by).clamp(low, last);
+        // A worktree's row is passed over, on in the direction of the step.
+        if next >= 0 && self.is_worktree_row(next as usize) {
+            match self.skip_worktree_rows(next, by) {
+                Some(i) => next = i as isize,
+                // Past the first row (the work in progress is there, or
+                // nothing): the step has nowhere to go.
+                None if by < 0 && low < 0 => next = -1,
+                None => return,
+            }
+        }
         if next < 0 {
             self.select(None);
         } else {
@@ -2079,8 +2307,8 @@ impl Store {
         if !last {
             if untracked(|| self.wip_shows()) {
                 self.select(None);
-            } else if count > 0 {
-                self.reveal_row(0);
+            } else if let Some(i) = self.skip_worktree_rows(0, 1) {
+                self.reveal_row(i);
             }
             return;
         }
@@ -2090,8 +2318,8 @@ impl Store {
         let at = self.selected_row.get_untracked();
         if at == Some(count - 1) && untracked(|| self.listed_more()) {
             self.wait_for_page(KeyStep::End, count, None);
-        } else {
-            self.reveal_row(count - 1);
+        } else if let Some(i) = self.skip_worktree_rows(count as isize - 1, -1) {
+            self.reveal_row(i);
         }
     }
 
@@ -2171,7 +2399,10 @@ impl Store {
                         KeyStep::By(n) => (from + n).clamp(0, len as isize - 1) as usize,
                         KeyStep::End => len - 1,
                     };
-                    this.reveal_row(row);
+                    let dir = if matches!(step, KeyStep::By(n) if n < 0) { -1 } else { 1 };
+                    if let Some(row) = this.skip_worktree_rows(row as isize, dir) {
+                        this.reveal_row(row);
+                    }
                 } else if !more {
                     this.marks.with(|m| m.pending = None);
                 } else {
@@ -2618,7 +2849,33 @@ pub fn store() -> Store {
 
 #[cfg(test)]
 mod tests {
-    use super::Loads;
+    use super::{Loads, WipPass};
+
+    /// R4: with no candidates the key and start go, a pass running or not.
+    #[test]
+    fn no_candidates_forget_the_key_and_the_start_whether_or_not_a_pass_runs() {
+        for running in [false, true] {
+            let mut p =
+                WipPass { started: Some(std::time::Instant::now()), key: vec![("/w".into(), "h".into())], running, ..WipPass::default() };
+            p.forget();
+            assert!(p.key.is_empty() && p.started.is_none(), "running: {running}");
+            assert_eq!(p.again, running, "a running pass is followed by another");
+        }
+    }
+
+    /// R3: a pass landing after its key was forgotten is stale and follows up.
+    #[test]
+    fn a_pass_landing_with_its_key_forgotten_is_stale_and_runs_the_follow_up() {
+        let mut p = WipPass { key: vec![("/w".into(), "h".into())], running: true, ..WipPass::default() };
+        p.forget();
+        let (again, asked, stale) = p.land(false, std::time::Duration::from_secs(1), Some(&["/w".to_owned()]));
+        assert!(again && stale && !asked && !p.running);
+        assert_eq!(p.read, ["/w"], "what it read still counts");
+        // A pass whose key held lands fresh.
+        let mut q = WipPass { key: vec![("/w".into(), "h".into())], running: true, ..WipPass::default() };
+        assert_eq!(q.land(true, std::time::Duration::from_secs(9), None), (false, false, false));
+        assert_eq!(q.took, std::time::Duration::ZERO, "a timed-out pass says nothing about the pace");
+    }
 
     /// The trace specs/StoreRefresh.tla found: a load starts, a commit's
     /// refresh starts after it and finishes first; the first load's older
