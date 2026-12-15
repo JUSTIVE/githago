@@ -124,7 +124,7 @@ and `expanded` state are unchanged.
 
 **P1b. An open section with many rows is virtualised.** When a section's
 filtered list can hold more than 64 rows (REMOTE, TAGS and LOCAL on
-crepe), its body is a `virtual_list` with fixed item size `zf(LIST_ROW)`,
+crepe), its body is a `list` with fixed item size `zf(LIST_ROW)`,
 keyed by ref name, inside the section's capped height. This replaces
 `scroll` and `each`. Only the rows in view, plus nsh's overscan, mount.
 

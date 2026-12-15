@@ -329,7 +329,7 @@ fn blame_list(store: Store, blame: Blame) -> impl IntoElement {
         on_key_with("enter", keys, move |_| enter());
     });
     let list_lines = lines.clone();
-    let list = virtual_list(
+    let list = list(
         move || count,
         move |at| {
             let lines = list_lines.clone();
@@ -739,7 +739,7 @@ pub fn file_history_column() -> impl IntoElement {
                 .on_focus(move || focused.set(true))
                 .on_blur(move || focused.set(false))
                 .child(
-                    virtual_list(move || list.with(Vec::len), move |at| history_row(store, list, at, focused))
+                    nsh_core::element::list(move || list.with(Vec::len), move |at| history_row(store, list, at, focused))
                         .keys(move || list.with(|l| l.iter().map(|f| f.commit.id.clone()).collect::<Vec<_>>()))
                         .estimated_item_size(zpx(44.0))
                         .viewability(Viewability { item_visible_threshold: Some(Percentage(1.0)), ..Viewability::default() })

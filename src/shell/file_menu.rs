@@ -27,7 +27,9 @@ pub fn items(store: Store, path: &str, committed: bool) -> Vec<MenuItem> {
         MenuItem::new(blame).shortcut("mod+shift+b").disabled(!committed).on_select(move || store.open_file(p2.clone(), Lens::Blame)),
         MenuItem::separator(),
         MenuItem::new("Open in Editor").on_select(move || store.open_in_editor(&p3)),
-        MenuItem::new("Copy Path").on_select(move || set_clipboard(p4.clone())),
+        MenuItem::new("Copy Path").on_select(move || {
+            drop(set_clipboard_text(p4.clone()));
+        }),
     ]
 }
 

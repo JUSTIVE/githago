@@ -215,7 +215,7 @@ A file view replaces the middle pane (where the diff goes) and the right pane
 
 - `pane_header(false)`: `icon_button(Icon::Close, "Close file history")`, 8,
   `Type::Eyebrow("FILE HISTORY")`, 6, the count in Meta (`212`).
-- Then a `virtual_list` of **`commit_line` rows**, 44 tall:
+- Then a `list` of **`commit_line` rows**, 44 tall:
 
 ```
 | 12 |avatar 20| 8 |Summary (Body, truncates)                    |  12 |
@@ -229,7 +229,7 @@ A file view replaces the middle pane (where the diff goes) and the right pane
   - The 20 pt avatar is `Tone::Tint`, as in the history, centred on the
     two-line block.
 
-**Blame body** (`blame_line` rows in a `virtual_list`, 20 tall, `size::DIFF_LINE`):
+**Blame body** (`blame_line` rows in a `list`, 20 tall, `size::DIFF_LINE`):
 
 ```
 | 12 |sha 56 (Mono)| 8 |author 96 (Meta, truncates)| 8 |age 36 (Meta, right)| 12 |line no. 40 (Mono, right)| 12 |code (Mono, foreground)…
@@ -508,8 +508,8 @@ Chip menus:
 | Never committed | The menu items are disabled (section 2). Through ⇧⌘H on such a diff, nothing happens and the menu bar item is disabled. |
 | Error | The pane's notice in `destructive` Meta, with git's line and `Try again` (`Variant::Ghost`, `Size::Sm`), as the details pane does. |
 | Long lines | The code column scrolls horizontally, and the gutter stays. |
-| Many lines (50k) | `virtual_list` of 20 pt rows, made only near the viewport. Blame is read once per file and revision, off the thread. |
-| Many commits (thousands) | `virtual_list` of 44 pt rows. `--follow` is read in pages of `HISTORY_PAGE`. |
+| Many lines (50k) | `list` of 20 pt rows, made only near the viewport. Blame is read once per file and revision, off the thread. |
+| Many commits (thousands) | `list` of 44 pt rows. `--follow` is read in pages of `HISTORY_PAGE`. |
 | Pressing a blame run's commit | The file view closes (its exit plays), the history shows with that commit selected and revealed (animated). A commit not in the loaded pages: pages load until it is found, up to 5 pages. Past that, the history search opens in Sha scope with its id, which finds it. |
 | Keyboard focus | Opening puts the keyboard on the FILE HISTORY list (its selected row). Blame's list is the next Tab stop. |
 
@@ -692,11 +692,11 @@ on-screen list at the end is for later and never a blocker or a major finding.
       files.
 - [ ] File view: the middle header has Back, path, origin, Unified/Split
       (History mode), the History/Blame `segment`s and `[⋯]`. The right pane
-      is FILE HISTORY with `commit_line` rows at 44 pt in a `virtual_list`.
+      is FILE HISTORY with `commit_line` rows at 44 pt in a `list`.
 - [ ] File history uses `git log --follow` with name-status for the path at
       each commit, and each diff uses that commit's path.
 - [ ] Blame uses `git blame --porcelain <rev> -- <path>` off the thread, in a
-      `virtual_list` of 20 pt `blame_line`s. The gutter is 240 and pinned,
+      `list` of 20 pt `blame_line`s. The gutter is 240 and pinned,
       the code scrolls horizontally without wrapping, and only a run's first
       line names the commit. The selected commit's runs take `selection`.
 - [ ] A blame run press selects the commit in the history (loading up to 5

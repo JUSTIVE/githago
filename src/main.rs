@@ -22,7 +22,7 @@ fn main() -> impl std::process::Termination {
         platform::AppSource::Rust(platform::Root::of::<githago::App>()),
         platform::AppOptions {
             title: "githago".to_owned(),
-            size: launch_size().unwrap_or((1440, 900)),
+            size: githago::launch_size().unwrap_or((1440, 900)),
             appearance: githago::launch_appearance(),
             ..Default::default()
         },
@@ -45,13 +45,6 @@ fn in_tool_path() {
     let Some(path) = githago::launch_path(std::env::var_os("PATH").as_deref(), std::path::Path::is_dir) else { return };
     let error = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("PATH", path).exec();
     eprintln!("githago: could not re-run with the tool PATH: {error}");
-}
-
-/// The window's size from `GITHAGO_SIZE` (`1100x800`), if set and valid.
-fn launch_size() -> Option<(i32, i32)> {
-    let size = std::env::var("GITHAGO_SIZE").ok()?;
-    let (w, h) = size.split_once('x')?;
-    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
 /// Log lines (`nsh::fps` among them) on stderr.

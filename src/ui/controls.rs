@@ -1051,7 +1051,7 @@ fn ever_open(open: Signal<bool>) -> Signal<bool> {
 }
 
 /// A section of the sidebar whose body is a list that virtualizes its own
-/// rows (`list`, a `virtual_list` with its own scroll): the body is
+/// rows (`list`, a `list` with its own scroll): the body is
 /// `ideal_body_h()` tall (rows at this zoom and the 4 pt pad under them), so
 /// the section is as tall as [`sticky_section`]'s is with the same rows
 /// mounted, and shrinks the same way in a short window. The list is made
@@ -1149,7 +1149,7 @@ pub fn sidebar_row(
     row_of_sidebar(glyph, label, move || current, None, selected, on_press)
 }
 
-/// [`sidebar_row`] for a `virtual_list` cell, which shows other refs as it
+/// [`sidebar_row`] for a `list` cell, which shows other refs as it
 /// is reused: its name and its current dot follow the closures.
 pub fn sidebar_row_bound(
     glyph: Icon,
@@ -1161,7 +1161,7 @@ pub fn sidebar_row_bound(
     row_of_sidebar(glyph, label, current, None, selected, on_press)
 }
 
-/// [`sidebar_row_meta`] for a `virtual_list` cell: its name and its
+/// [`sidebar_row_meta`] for a `list` cell: its name and its
 /// current dot follow the closures too.
 pub fn sidebar_row_meta_bound(
     glyph: Icon,
@@ -1270,7 +1270,7 @@ fn row_of_sidebar(
 /// at the end (discard, stage, unstage) revealed on hover, on the
 /// keyboard's focus or while the row is selected. A press opens its diff.
 ///
-/// Made for a `virtual_list` cell, which shows other files as it is
+/// Made for a `list` cell, which shows other files as it is
 /// reused: its glyph, tone and path follow the closures.
 pub fn file_row_bound(
     glyph: impl Fn() -> Icon + 'static,
@@ -1380,7 +1380,7 @@ pub struct FolderRow {
 /// `actions` revealed as a file row's are. A press opens or closes it;
 /// screen readers hear "src/shell, 4 changed files, expanded".
 ///
-/// Made for a `virtual_list` cell: it follows `folder`.
+/// Made for a `list` cell: it follows `folder`.
 pub fn folder_row_bound(
     folder: impl Fn() -> FolderRow + 'static,
     on_toggle: impl Fn() + 'static,
@@ -1701,7 +1701,7 @@ impl Status {
 /// (so a column of marks stays aligned). Screen readers hear `spoken`
 /// ("Checks passed"); with no status it is hidden from them.
 ///
-/// Made for a `virtual_list` cell too: it follows `status`.
+/// Made for a `list` cell too: it follows `status`.
 pub fn status_mark_bound(status: impl Fn() -> Option<(Status, SharedString)> + 'static) -> View {
     let status = computed(status);
     let state = move || status.with(|s| s.as_ref().map(|s| s.0));
@@ -2915,7 +2915,7 @@ pub fn command_line(command: &'static str) -> View {
     let copy = icon_frame("Copy command".into(), IconSize::Sm)
         .accessibility_label(move || Some(label()))
         .on_press(move || {
-            set_clipboard(command);
+            drop(set_clipboard_text(command));
             copied.set(true);
             set_timeout(Duration::from_millis(1500), move || copied.set(false));
         })

@@ -379,7 +379,9 @@ fn error_bar(refresh: ElementRef) -> impl IntoElement {
         .label(move || SharedString::from(format!("Error: {}", message())))
         .child(icon(Icon::Alert, size::GLYPH_SM).text_color(move || theme().destructive).bind_motion(&arrive))
         .child(Type::Body.apply(text(message)).flex_1().min_w(px(0.0)).number_of_lines(4).selectable(true).bind_motion(&arrive))
-        .child(icon_button(Icon::Copy, "Copy error", move || set_clipboard(message().to_string())))
+        .child(icon_button(Icon::Copy, "Copy error", move || {
+            drop(set_clipboard_text(message().to_string()));
+        }))
         .child(
             icon_button(Icon::Close, "Dismiss", move || {
                 // Read before the bar goes: dismissing disposes the bar,

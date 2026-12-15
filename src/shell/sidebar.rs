@@ -167,7 +167,7 @@ impl Listing {
 }
 
 /// The part of a section's list that makes its rows: the cells' own scroll
-/// (a `virtual_list`, only the rows near its viewport are made), the
+/// (a `list`, only the rows near its viewport are made), the
 /// skeleton before the first read, the empty row when nothing passes.
 /// `row` makes a cell's row from the ref the cell shows.
 fn virtual_refs(
@@ -181,7 +181,7 @@ fn virtual_refs(
 ) -> AnyElement {
     let make = move |sticky: bool| {
         let row = row.clone();
-        let list = virtual_list(move || listing.len(), move |at| row(at, listing.item(at)))
+        let list = nsh_core::element::list(move || listing.len(), move |at| row(at, listing.item(at)))
             .keys(move || listing.keys.get())
             .estimated_item_size(zpx(size::LIST_ROW))
             .content_padding_bottom(zpx(4.0))

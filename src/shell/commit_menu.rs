@@ -306,10 +306,14 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
 
     menu.push(MenuItem::new("Copy commit sha").on_select({
         let id = id.clone();
-        move || set_clipboard(id.clone())
+        move || {
+            drop(set_clipboard_text(id.clone()));
+        }
     }));
     if let Some(url) = facts.url.clone() {
-        menu.push(MenuItem::new("Copy link to this commit on remote: origin").on_select(move || set_clipboard(url.clone())));
+        menu.push(MenuItem::new("Copy link to this commit on remote: origin").on_select(move || {
+            drop(set_clipboard_text(url.clone()));
+        }));
     }
     menu.push(MenuItem::new("Create patch from commit…").on_select({
         let id = id.clone();

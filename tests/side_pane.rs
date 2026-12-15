@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use nsh_core::geometry::{Point, Points};
 use nsh_engine::{EngineConfig, Environment, Idiom, Os, Root, Size};
-use nsh_testing::{Headless, Screen};
+use nsh_testing::{DragOptions, Headless, Screen};
 
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
@@ -92,7 +92,7 @@ fn the_side_pane_resizes_by_its_divider() -> Result<(), String> {
 
     // Mid-drag the width follows the pointer and nothing is saved yet;
     // the drop saves it.
-    app.drag_and_hold(DIVIDER, left(100.0))?;
+    app.drag_and_hold(DIVIDER, left(100.0), DragOptions::default())?;
     wait_width(&mut app, 460.0)?;
     assert!(lit(app.screen()), "the line keeps the accent while dragged");
     app.wait(Duration::from_millis(200))?;
@@ -103,10 +103,10 @@ fn the_side_pane_resizes_by_its_divider() -> Result<(), String> {
 
     // The clamp: the history keeps 420 of the 1020 it shares (1440 less
     // the rail's 184 and the sidebar's 236), so 600 at most; 280 at least.
-    app.drag(DIVIDER, left(1000.0))?;
+    app.drag(DIVIDER, left(1000.0), DragOptions::default())?;
     wait_width(&mut app, 600.0)?;
     wait_saved(&mut app, &file, 600.0)?;
-    app.drag(DIVIDER, left(-1000.0))?;
+    app.drag(DIVIDER, left(-1000.0), DragOptions::default())?;
     wait_width(&mut app, 280.0)?;
     wait_saved(&mut app, &file, 280.0)?;
 

@@ -98,7 +98,7 @@ pub(super) fn file_list<R: IntoElement>(
             step_keys(keys, move || at_key(keys, cursor), focus.clone());
         }
     });
-    let list = virtual_list(
+    let list = list(
         move || files.with(Vec::len),
         move |at| {
             let file = computed(move || files.with(|f| f.get(at.index()).cloned()));
@@ -297,7 +297,7 @@ pub(super) fn tree_list<R: IntoElement>(
     });
     let folder_actions = std::rc::Rc::new(folder_actions);
     let row = std::rc::Rc::new(row);
-    let list = virtual_list(
+    let list = list(
         move || rows.with(Vec::len),
         move |at| {
             let (folder_actions, row) = (folder_actions.clone(), row.clone());
@@ -693,7 +693,7 @@ pub fn details() -> impl IntoElement {
                 .child(Type::Mono.apply(text(short)).selectable(true))
                 .child(icon_button(Icon::Copy, "Copy commit sha", move || {
                     if let Some(c) = commit.get_untracked() {
-                        set_clipboard(c.id);
+                        drop(set_clipboard_text(c.id));
                     }
                 })),
         )
@@ -741,7 +741,7 @@ pub fn commit_pane() -> impl IntoElement {
                 .child(
                     icon_button(Icon::Copy, "Copy commit sha", move || {
                         if let Some(id) = commit_id.get_untracked() {
-                            set_clipboard(id);
+                            drop(set_clipboard_text(id));
                         }
                     })
                     .style_when(move || wip.get() || commit_id.with(Option::is_none), Styled::hidden),

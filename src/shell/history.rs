@@ -1766,7 +1766,7 @@ fn commit_list(store: Store, head: Memo<Option<(usize, usize, bool)>>, fit: Fit,
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .child(
-            virtual_list(
+            nsh_core::element::list(
                 move || store.with_listed(<[crate::git::Commit]>::len),
                 move |at| commit_row(store, head, at, focused, fit, entrance, view_of),
             )
@@ -2136,11 +2136,16 @@ pub fn history() -> impl IntoElement {
             entrance.t.set(at);
             return;
         }
-        let began = nsh_core::time::now();
         let end = entrance.t.timing(1.0, motion::ENTRANCE, Easing::Linear);
         spawn(async move {
+            // Timed from the first frame it draws: under nsh 0.9 that comes
+            // a little after it is asked for, while the window first shows.
+            let first = entrance.t.value().await;
+            let began = nsh_core::time::now();
             #[cfg(debug_assertions)]
-            entrance::probe::read_start(&dir, entrance.t.value().await);
+            entrance::probe::read_start(&dir, first);
+            #[cfg(not(debug_assertions))]
+            let _ = first;
             let _ = end.await;
             store.end_wave();
             let ran = nsh_core::time::now() - began;

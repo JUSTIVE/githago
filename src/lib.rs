@@ -233,7 +233,31 @@ pub fn App() -> impl IntoElement {
     ui::controls::provide_editing();
     provide_context(workspace::Workspace::new(tabs, tabs_file));
     shell::follow_settings();
-    shell::window()
+    // From nsh 0.9 a Rust root declares its desktop window itself: the core
+    // makes no implicit one, and off the desktops the view is the screen.
+    if os().is_desktop() && idiom() != nsh_core::platform::Idiom::Terminal {
+        let given = launch_size();
+        let (w, h) = given.unwrap_or((1440, 900));
+        // It opens where the user left it, unless a run asks for a size
+        // (`GITHAGO_SIZE`) or is a throwaway one (screenshots, reviews).
+        let restore = given.is_none() && std::env::var_os("GITHAGO_EPHEMERAL").is_none();
+        nsh_core::element::desktop::window()
+            .id("main")
+            .title("githago")
+            .default_size(Size::new(Points(w as f32), Points(h as f32)))
+            .restore_bounds(restore)
+            .content(shell::window)
+            .into_element()
+    } else {
+        shell::window().into_element()
+    }
+}
+
+/// The window's size from `GITHAGO_SIZE` (`1100x800`), if set and valid.
+pub fn launch_size() -> Option<(i32, i32)> {
+    let size = std::env::var("GITHAGO_SIZE").ok()?;
+    let (w, h) = size.split_once('x')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
 #[cfg(test)]
