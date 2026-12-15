@@ -67,6 +67,9 @@ pub enum Icon {
     Running,
     /// Options of a view (the diff's whitespace and context): two sliders.
     Options,
+    /// The Insights page (the toolbar's toggle beside Search): three bars
+    /// of a column chart, no axes.
+    Insights,
 }
 
 impl Icon {
@@ -139,6 +142,7 @@ impl Icon {
                 r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>"#
             }
             Icon::Options => r#"<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>"#,
+            Icon::Insights => r#"<path d="M6 20v-7M12 20V5M18 20v-11"/>"#,
         }
     }
 

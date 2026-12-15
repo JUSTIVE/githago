@@ -47,6 +47,15 @@ pub fn glide(ms: f32) {
     }
 }
 
+/// The views the commit this call goes out with removes fade out over
+/// `ms` (a tip going away); the rest of it changes at once. Nothing
+/// under reduced motion: they go at once.
+pub fn fade_out(ms: f32) {
+    if !reduce_motion() {
+        animate_layout(LayoutAnimation { delete: Some(LayoutTransition::new(LayoutCurve::Linear, ms)), ..LayoutAnimation::default() });
+    }
+}
+
 /// A tooltip saying `label`: the hint on icon-only controls.
 pub fn hint(label: impl Into<SharedString>) -> impl IntoTooltip {
     let label = label.into();
@@ -768,15 +777,60 @@ pub fn segments(label: &'static str, items: impl IntoIterator<Item = AnyElement>
 
 /// A figure: a number in Hero (24 light, tabular) over its label in Meta,
 /// said as one ("Commits, 8,123").
-pub fn figure(value: impl Fn() -> SharedString + Clone + 'static, label: &'static str) -> View {
+pub fn figure(value: impl Fn() -> SharedString + Clone + 'static, label: impl Into<SharedString>) -> View {
+    let label: SharedString = label.into();
     let said = value.clone();
+    let name = label.clone();
+    figure_rich(
+        Type::Hero.apply(text(value)).tabular_nums().number_of_lines(1),
+        move || SharedString::from(format!("{name}, {}", said())),
+        label,
+    )
+}
+
+/// A figure whose value is any element (a number with its sign in
+/// another colour, a skeleton block), over its label in Meta; `spoken`
+/// says the whole.
+pub fn figure_rich(value: impl IntoElement, spoken: impl Fn() -> SharedString + 'static, label: impl Into<SharedString>) -> View {
     view()
         .gap(zpx(4.0))
         .min_w(px(0.0))
         .role(AccessibilityRole::Text)
-        .label(move || SharedString::from(format!("{label}, {}", said())))
-        .child(Type::Hero.apply(text(value)).tabular_nums().number_of_lines(1).accessibility_elements_hidden(true))
-        .child(Type::Meta.apply(text(label)).accessibility_elements_hidden(true))
+        .label(spoken)
+        .child(view().min_w(px(0.0)).accessibility_elements_hidden(true).child(value))
+        .child(Type::Meta.apply(text(label.into())).number_of_lines(1).accessibility_elements_hidden(true))
+}
+
+/// A signed count in Hero: the sign in `tone`, the digits in `foreground`.
+pub fn signed_hero(sign: &'static str, digits: String, tone: fn() -> AdaptiveColor) -> View {
+    view()
+        .flex_row()
+        .items_baseline()
+        .min_w(px(0.0))
+        .child(Type::Hero.apply(text(sign)).text_color(move || tone()).tabular_nums())
+        .child(Type::Hero.apply(text(digits)).tabular_nums().number_of_lines(1))
+}
+
+/// "+412k −88k" in Meta, tabular: the signs coloured, as lines say what
+/// they are in the page's one key.
+pub fn lines_text(added: &str, removed: &str) -> View {
+    view()
+        .flex_row()
+        .items_baseline()
+        .gap(zpx(6.0))
+        .flex_shrink_0()
+        .child(
+            view()
+                .flex_row()
+                .child(Type::Meta.apply(text("+")).text_color(move || t::added()))
+                .child(Type::Meta.apply(text(added.to_owned())).tabular_nums()),
+        )
+        .child(
+            view()
+                .flex_row()
+                .child(Type::Meta.apply(text("−")).text_color(move || t::deleted()))
+                .child(Type::Meta.apply(text(removed.to_owned())).tabular_nums()),
+        )
 }
 
 /// One block of a skeleton, `width` by `height` (a chart's bar).
@@ -1269,27 +1323,46 @@ pub fn item_row(
         )
 }
 
-/// The share bar's width in a [`person_row`], and its count's.
-pub const PERSON_SHARE_W: f32 = 160.0;
+/// The count's width in a [`person_row_detail`].
 pub const PERSON_COUNT_W: f32 = 64.0;
 
-/// A person and their part of something (the Insights page's top
-/// contributors): their avatar (solid, 24), name (Body), a share bar in
-/// their colour and the count (Meta, tabular), 36 tall; a press does
-/// `on_press`, said by `spoken`.
-pub fn person_row(
+/// The lines column's width in a [`person_row_detail`], and a
+/// [`path_row`]'s count and lines columns.
+pub const PERSON_LINES_W: f32 = 96.0;
+pub const PATH_BAR_W: f32 = 120.0;
+pub const PATH_COL_W: f32 = 96.0;
+
+/// A person's row with a second line (docs/design/insights-2.md, §3.2):
+/// avatar (solid, 24), the name (Body) over `span` (Meta), a share bar
+/// `share_w` wide, the count and, when `wide`, the lines column (a
+/// skeleton while `lines` is `None`). Not `wide`, the lines join the span
+/// line. 44 tall; a press does `on_press`, said by `spoken`.
+#[allow(clippy::too_many_arguments)]
+pub fn person_row_detail(
     name: &str,
     email: &str,
+    span: &str,
     count: &str,
+    lines: Option<(usize, usize)>,
     share: f32,
     spoken: SharedString,
+    wide: bool,
+    share_w: f32,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    base_button()
+    let compact = |n| crate::stats::compact(n);
+    let meta = view().flex_row().items_baseline().gap(zpx(4.0)).min_w(px(0.0)).child(
+        Type::Meta.apply(text(span.to_owned())).truncate().min_w(px(0.0)).flex_shrink(1.0),
+    );
+    let meta = match lines {
+        Some((a, r)) if !wide => meta.child(Type::Meta.apply(text("·")).flex_shrink_0()).child(lines_text(&compact(a), &compact(r))),
+        _ => meta,
+    };
+    let row = base_button()
         .flex_row()
         .items_center()
         .gap(zpx(12.0))
-        .h(zpx(36.0))
+        .h(zpx(44.0))
         .px(zpx(8.0))
         .rounded(radius::md)
         .accessibility_label(spoken)
@@ -1300,9 +1373,144 @@ pub fn person_row(
         .active(|s| s.bg(move || theme().input).scale(motion::PRESS))
         .focus_visible(focus_ring)
         .child(avatar(name, email, 24.0, Tone::Solid))
-        .child(Type::Body.apply(text(name.to_owned())).truncate().flex_1().min_w(px(0.0)))
-        .child(super::charts::share_bar(share, hue_of(email)).w(zpx(PERSON_SHARE_W)).flex_shrink_0())
-        .child(Type::Meta.apply(text(count.to_owned())).tabular_nums().text_right().w(zpx(PERSON_COUNT_W)).flex_shrink_0())
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(Type::Body.apply(text(name.to_owned())).truncate())
+                .child(meta),
+        )
+        .child(super::charts::share_bar(share, hue_of(email)).w(zpx(share_w)).flex_shrink_0())
+        .child(Type::Meta.apply(text(count.to_owned())).tabular_nums().text_right().w(zpx(PERSON_COUNT_W)).flex_shrink_0());
+    if !wide {
+        return row;
+    }
+    row.child(match lines {
+        Some((a, r)) => view().w(zpx(PERSON_LINES_W)).flex_row().justify_end().flex_shrink_0().child(lines_text(&compact(a), &compact(r))),
+        None => view().w(zpx(PERSON_LINES_W)).flex_row().justify_end().flex_shrink_0().child(skeleton_bar(zpx(56.0))),
+    })
+}
+
+/// A Most changed row (28 tall, docs/design/insights-2.md, §3.3): its path
+/// in two tones (the folder `muted-foreground`, the name `foreground`),
+/// truncated from the head so the name shows, a `lane-0` share bar, the
+/// count and the lines. Pressable with `on_press`; without one it is a
+/// plain row (a folder, a deleted file, whose `note` says so).
+pub fn path_row(
+    folder: &str,
+    name: &str,
+    note: Option<&'static str>,
+    share: f32,
+    count: &str,
+    lines: Option<(usize, usize)>,
+    spoken: SharedString,
+    on_press: Option<Box<dyn Fn()>>,
+) -> AnyElement {
+    let path = path_label(folder, name);
+    let columns = view()
+        .flex_row()
+        .items_center()
+        .gap(zpx(12.0))
+        .flex_shrink_0()
+        .child(super::charts::share_bar(share, 0).w(zpx(PATH_BAR_W)).flex_shrink_0())
+        .child(Type::Meta.apply(text(count.to_owned())).tabular_nums().text_right().w(zpx(PATH_COL_W)).flex_shrink_0())
+        .child(match lines {
+            Some((a, r)) => view()
+                .w(zpx(PATH_COL_W))
+                .flex_row()
+                .justify_end()
+                .flex_shrink_0()
+                .child(lines_text(&crate::stats::compact(a), &crate::stats::compact(r))),
+            None => view().w(zpx(PATH_COL_W)).flex_row().justify_end().flex_shrink_0().child(skeleton_bar(zpx(56.0))),
+        });
+    let note = note.map(|n| Type::Meta.apply(text(n)).flex_shrink_0());
+    match on_press {
+        Some(on_press) => base_button()
+            .flex_row()
+            .items_center()
+            .gap(zpx(12.0))
+            .h(zpx(size::LIST_ROW))
+            .px(zpx(8.0))
+            .rounded(radius::md)
+            .accessibility_label(spoken)
+            .on_press(on_press)
+            .transition_colors()
+            .duration(motion::INSTANT)
+            .hover(|s| s.bg(move || theme().secondary))
+            .active(|s| s.bg(move || theme().input).scale(motion::PRESS))
+            .focus_visible(focus_ring)
+            .child(path)
+            .children(note)
+            .child(columns)
+            .into_element(),
+        None => view()
+            .flex_row()
+            .items_center()
+            .gap(zpx(12.0))
+            .h(zpx(size::LIST_ROW))
+            .px(zpx(8.0))
+            .role(AccessibilityRole::Text)
+            .label(spoken)
+            .child(path)
+            .children(note)
+            .child(columns)
+            .into_element(),
+    }
+}
+
+/// A path as two tones on one line: the folder muted, the name in the
+/// foreground; it gives way from its head (`…`), never the name's end.
+fn path_label(folder: &str, name: &str) -> View {
+    // The folder part shrinks and clips at its start; the name keeps its
+    // width.
+    view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .accessibility_elements_hidden(true)
+        .child(
+            Type::Body
+                .apply(text(folder.to_owned()))
+                .text_color(move || theme().muted_foreground)
+                .number_of_lines(1u32)
+                .text_overflow(nsh_core::EllipsizeMode::Head)
+                .min_w(px(0.0))
+                .flex_shrink(1.0),
+        )
+        .child(Type::Body.apply(text(name.to_owned())).number_of_lines(1).flex_shrink_0().max_w(percentage(1.0)))
+}
+
+/// A branch row (28 tall) of Branches and tags: a glyph, the name
+/// (`current`: in Heading), the tip's author as an avatar and the age; a
+/// press does `on_press`.
+pub fn branch_row(
+    name: &str,
+    current: bool,
+    author: &str,
+    email: &str,
+    age: &str,
+    spoken: SharedString,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let label = if current { Type::Heading.apply(text(name.to_owned())) } else { Type::Body.apply(text(name.to_owned())) };
+    base_button()
+        .flex_row()
+        .items_center()
+        .gap(zpx(12.0))
+        .h(zpx(size::LIST_ROW))
+        .px(zpx(8.0))
+        .rounded(radius::md)
+        .accessibility_label(spoken)
+        .on_press(on_press)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(move || theme().secondary))
+        .active(|s| s.bg(move || theme().input).scale(motion::PRESS))
+        .focus_visible(focus_ring)
+        .child(view().text_color(move || theme().muted_foreground).flex_shrink_0().child(icon(Icon::Branch, 14.0)))
+        .child(label.truncate().flex_1().min_w(px(0.0)))
+        .child(avatar(author, email, 20.0, Tone::Tint))
+        .child(Type::Meta.apply(text(age.to_owned())).text_right().w(zpx(80.0)).flex_shrink_0())
 }
 
 /// What a commit's or a pull request's checks came to (docs/quality.md,

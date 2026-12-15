@@ -211,6 +211,18 @@ everystate -config GraphInkBranchAsWritten.cfg GraphInkBranch.tla          # the
 everystate -config GraphInkBranchJoin.cfg GraphInkBranch.tla               # the code's branch-point rule alone: must exit 12 (TrunkIsLaneZero, open finding)
 everystate -config GraphInkBranchSubject.cfg GraphInkBranch.tla            # the code's subject rank alone: must exit 12 (TrunkIsLaneZero, open finding)
 everystate -config GraphInkBranchRenameAlways.cfg GraphInkBranch.tla       # mutation (a ref always renames the strand): must exit 12
+everystate InsightsLines.tla                                               # the code since round 2 (Try again counts under `shown_key`): passes
+everystate -config InsightsLinesAsWritten.cfg InsightsLines.tla            # round 1's code (retry_lines keyed from the choosers and the snapshot): must exit 12 (DoneTrue)
+everystate -config InsightsLinesNoGuard.cfg InsightsLines.tla              # mutation (no lines_is_newest): must exit 12 (LinesOfShown)
+everystate -config InsightsLinesKeepAsked.cfg InsightsLines.tla            # mutation (close_insights keeps Run.asked): must exit 13 (LinesSettle)
+everystate InsightsRefs.tla                                                # the code since round 2 (Branches and tags built from the snapshot's refs): passes
+everystate -config InsightsRefsAsWritten.cfg InsightsRefs.tla              # round 1's code, Current branch (refs in the Stats, cached by HEAD's commit): must exit 12 (RefsNow)
+everystate -config InsightsRefsAsWrittenAll.cfg InsightsRefs.tla           # round 1's code, All branches (a rename keeps every target): must exit 12 (RefsNow)
+everystate -config InsightsRefsAsWrittenRace.cfg InsightsRefs.tla          # round 1's code, git reading a newer disk than the key: must exit 12 (RefsNow)
+everystate -config InsightsRefsKeyRefs.cfg InsightsRefs.tla                # a candidate fix (the Key holds the snapshot's refs), no git/disk race: passes
+everystate -config InsightsRefsKeyRefsRace.cfg InsightsRefs.tla            # the same candidate with the race: must exit 12 (RefsNow)
+everystate InsightsTips.tla                                                # a suggested fix (read_tips reads the missing shas themselves): passes
+everystate -config InsightsTipsAsWritten.cfg InsightsTips.tla              # the code (for-each-ref over refs; a sha it did not return is filed None for the session): must exit 12 (RowsNow, open finding)
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -223,6 +235,9 @@ mean something.
 
 | Model | Code | Promise | Last checked |
 |---|---|---|---|
+| `InsightsLines` | `Store::follow_insights` / `read_insights` / `start_lines` / `retry_lines` / `retry_insights` / `close_insights`, `tick_lines`, `Insights.lines_done` / `lines_run` (`src/store/insights.rs`); the Most changed Try again (`src/shell/insights.rs`); `lines::read_into`, `git::git_stream` (stop) | the lines shown (bars, contributors' lines, Most changed, the line figures) are those of the statistics shown; `lines_done` under a key holds that key's lines; with the page open and no read under way, Counting ends | 2026-12-15, rigor review of Insights 2 (uncommitted on `ea8b998`, 0.1.7), `Keys = {1, 2}`, `MaxGen = 8`, git failing either pass: `InsightsLines.cfg` (`RetryShownKey = TRUE`, a suggested fix) passes (25,150 distinct states, with `LinesSettle`); `InsightsLinesAsWritten.cfg` (the code) exits 12 on `DoneTrue`; rerun in re-review round 2 with the same results: `RetryShownKey = TRUE` is now the code (`retry_lines` uses `shown_key`, set with `stats` in one batch, `None` on Loading/Failed), and `LinesState::Counting` no longer carries the percent (still left out); `InsightsLinesNoGuard.cfg` exits 12 on `LinesOfShown`; `InsightsLinesKeepAsked.cfg` exits 13 on `LinesSettle`. The effect is taken to run in the same step as the chooser or refresh that changes the key; the 250 ms progress and the percent are left out (`tick_lines` only sets `Counting` under its own newest generation); a stopped pass's parsed records stay cached and are complete (`Records::feed` returns a record only once the next separator has arrived) |
+| `InsightsRefs` | `insights::tip` (the Key), `read_insights`' cache, `stats::read` -> `read_refs` (`git for-each-ref`, after `git log`), `branches_and_tags` (`src/store/insights.rs`, `src/stats.rs`, `src/shell/insights.rs`); the watcher's refresh as one step | once the snapshot has caught up with the disk and no read is under way, Branches and tags (Local, Remote, Tags, Stale, latest tag, recent branches) are the repository's refs now, whatever the range | 2026-12-15, rigor review of Insights 2, `MaxHead = 2`, a tag toggled and a branch renamed any number of times: `InsightsRefs.cfg` (`Mode = "Snapshot"`, a suggested fix) passes (588 distinct states); the code exits 12 on `RefsNow` in all three configs: `InsightsRefsAsWritten.cfg` (Current: tag at HEAD, refresh, key unchanged), `InsightsRefsAsWrittenAll.cfg` (All: rename keeps every target), `InsightsRefsAsWrittenRace.cfg` (for-each-ref reads a tag made after the key's snapshot; the tag is deleted; the cached Stats keep it); `InsightsRefsKeyRefs.cfg` (the Key with the snapshot's refs, no race) passes at `MaxGen = 5` (24.6M states at 7), `InsightsRefsKeyRefsRace.cfg` exits 12. Rerun in re-review round 2 with the same results: `Mode = "Snapshot"` is now the code (`Insights.refs` rebuilt from `store.snapshot` by an effect; `read_refs` removed from `stats::read`); the tips read it adds is `InsightsTips`. Range, failures and the commit pass's own staleness (`git log HEAD` at read time, pre-existing) are left out |
+| `InsightsTips` | `Store::follow_insights`' refs effect and `update_refs`, `Insights.tips` / `tips_busy` (`src/store/insights.rs`); `stats::read_tips` (`git for-each-ref refs/heads refs/tags`), `missing_tips`, `refs_of` (`src/stats.rs`) | once the snapshot has caught up with the disk and no tip read is under way, every local branch has its row (it is not one of `Refs::unread`) and a tag's date is known (no "Reading tags…" for good) | 2026-12-15, rigor re-review round 2 of Insights 2, one branch, `Shas = {1, 2}`, `MaxMoves = 3`: `InsightsTips.cfg` (`ByRef = FALSE`, read the asked shas, a suggested fix) passes (also at `Shas = {1, 2, 3}`, `MaxMoves = 5`); `InsightsTipsAsWritten.cfg` (the code) exits 12 on `RowsNow`. git failures are left out (the code files every asked sha `None` on any error too, see the finding); tags and remote branches (counted only) are left out; one branch stands for each |
 | `GraphInkBranch` | `graph::inks` in Branch mode (`Lanes.strands`, `best`, `named`, the `state.live(lane)` continue, the rank-guarded rename, the fork-out naming through `by_id` / `merge_branch`), over the rows of `graph::layout_kinds` (`src/graph.rs`); docs/design/graph-colors.md 2.3 | under Graph colors › Branch, every commit of the trunk is `lane-0` and no other branch is | 2026-12-15, Graph colors (uncommitted on `e6e257d`), Lanes = 3, Trunk + 2 features: `GraphInkBranch.cfg` (a fix) passes (3,718 distinct states; also at Lanes = 4: 48,334); `GraphInkBranchAsWritten.cfg` (the code) exits 12 on `TrunkIsLaneZero`, and so do `GraphInkBranchJoin.cfg` and `GraphInkBranchSubject.cfg` (each path alone) and `GraphInkBranchRenameAlways.cfg` (mutation). Re-review round 2: the code now takes the best-ranking strand at a branch point (JoinBest = TRUE) but still ranks a subject-named trunk 2 (TrunkByName = FALSE), so it matches `GraphInkBranchSubject.cfg`, which still exits 12; `GraphInkBranch.cfg` passes, `GraphInkBranchJoin.cfg` and `GraphInkBranchAsWritten.cfg` (the old join rule) still exit 12, `GraphInkBranchRenameAlways.cfg` exits 12. One row is one step (the pass is sequential); left out: stashes (NEUTRAL, rank 3, never ranks above a branch), WIP rows (skipped), hue collisions, Author mode, paging (`by_id` sees only loaded rows) |
 | `WorktreePass` | `Store::worktree_pass` (`Marks.wip_pass`: `again`, `asked`, `took`), its call in `refresh_focusing` on an applied read with `origin == Origin::Refresh`, `Store::refresh` / `Store::reread`, `follow_worktrees`; `git::worktree_candidates`, `listed_worktrees`, `read_worktree_wips` (`src/store.rs`, `src/git.rs`); docs/design/worktree-wip.md 2.6 | a status pass over the other worktrees starts within 30 s of the last, for the same worktrees and HEADs, only when the user pressed Refresh (the cost bound); once nothing is loading, a worktree's row hangs on the commit the worktree is on | 2026-12-14, worktree WIP rows (uncommitted on `6eaca9a`), one dirty worktree, MaxHead = 3, MaxT = 4, Window = 2: `WorktreePass.cfg` (a fix) passes (4,905 distinct states; also at MaxHead = 4, MaxT = 6: 21,854); `WorktreePassAsWritten.cfg` (the code) exits 12 on `Throttled`, `WorktreePassAsWrittenStale.cfg` (the code) on `OnHead`, `WorktreePassNoKeyAgain.cfg` (the fix without the rerun on a changed key) on `OnHead`; re-review round 2: the code now matches `WorktreePass.cfg` (ForceOps = FALSE, AgainOnKey = TRUE, RerunForced = FALSE; `Window` stands for max(30 s, 10 x the last pass)), which passes (exit 0); the three others still exit 12. Reads are one at a time (their order is `StoreRefresh`'s); the setting, closed tabs, timeouts, the changed count and W leaving the candidates (see `WorktreePassGone`) are left out |
 | `WorktreePassGone` | `Store::worktree_pass`, its `candidates.is_empty()` branch, the pass's landing (`wips.set(found)`) (`src/store.rs`); `git::listed_worktrees` | once nothing is loading, a worktree has a row only while it is a listed candidate (and then on its HEAD) | 2026-12-14, re-review round 2 of worktree WIP rows, MaxHead = 2: `WorktreePassGone.cfg` (a fix: the empty branch sets `again` while a pass runs) passes (72 distinct states); `WorktreePassGoneAsWritten.cfg` (the code) exits 12 on `OnList`. Re-review round 3: the code now matches `WorktreePassGone.cfg` (exit 0); `WorktreePassGoneAsWritten.cfg` still exits 12. No throttle (that is `WorktreePass`'s); one other worktree; W never comes back (see `WorktreePassReturn`) |
@@ -308,6 +323,40 @@ header). `Store::refresh` reads `Loads.limit` as it starts (`HistoryPage`);
 its generations are unchanged (`StoreRefresh`).
 
 ## Open findings
+
+- **InsightsTips: a branch tip that git did not return is filed as "no
+  tip" for the session** (minor; Insights 2 re-review round 2, uncommitted
+  on `ea8b998`). `update_refs` asks `read_tips` for the snapshot's missing
+  shas, but `read_tips` runs `git for-each-ref refs/heads refs/tags`, which
+  reads the refs as they are when git runs; every asked sha it does not
+  return is filed `None` in `Insights.tips` and never read again. A branch
+  that was at that sha (the snapshot was behind the disk when the page
+  opened, or the branch moved while the read ran) and later points there
+  again (`git reset --hard HEAD@{1}` after an amend, `git branch x <sha>`)
+  counts in Local branches but has no row, and is out of Stale; a tag so
+  filed leaves "Reading tags…" for good. Any error of the read does the
+  same to every asked sha (`result.unwrap_or_default()`).
+  `InsightsTipsAsWritten.cfg`, exit 12 on `RowsNow`: Open (branch at 1,
+  read asks 1), Move(2), ReadGit returns {2}, ReadLand files 1 None,
+  Refresh, Move(1). Fix: read the asked shas themselves (`git log
+  --no-walk --stdin` or `cat-file --batch` with the same fields), and on
+  an error leave them unknown and retry on the next snapshot change
+  (`InsightsTips.cfg` passes).
+
+- **InsightsLines: Try again after a failed line count, while a read for a
+  new key runs, files the old statistics' lines under the new key**
+  (blocker; Insights 2, uncommitted on `ea8b998`; fixed in re-review round
+  2: `retry_lines` uses `shown_key`, the key of the statistics shown).
+  `InsightsLinesAsWritten.cfg` (round 1's code), exit 12 on `DoneTrue`:
+  ReadLand(1), LinesLand fails, Choose(2), RetryLines, LinesLand(k 2,
+  src 1). `InsightsLines.cfg` (the code now) passes.
+- **InsightsRefs: Branches and tags was cached with the statistics by
+  HEAD's commit, so it was not "of the repository now"** (blocker; Insights
+  2; fixed in re-review round 2: `Insights.refs` is rebuilt from the
+  snapshot's refs on every snapshot change, the current-branch mark is a
+  tracked `snapshot.head`). `InsightsRefsAsWritten*.cfg` (round 1's code),
+  exit 12 on `RefsNow`; `InsightsRefs.cfg` (the code now) passes. The tips
+  read the fix adds is `InsightsTips`, above.
 
 - **GraphInkBranch: a feature newer than the trunk's tip paints the trunk
   below their branch point in the feature's hue** (blocker; Graph colors,

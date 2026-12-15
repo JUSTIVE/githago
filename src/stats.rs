@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::git::{self, Stop};
+use crate::lines::Lines;
 
 /// How far back the page looks.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -87,10 +88,10 @@ impl Reach {
 
 const DAY: i64 = 86_400;
 
-/// One commit a line: the author's name and e-mail after `.mailmap`, the
-/// time, and the author's local date, weekday (1 Monday … 7 Sunday) and
-/// hour.
-pub const FORMAT: &str = "--format=%aN%x1f%aE%x1f%at%x1f%ad";
+/// One commit a line: its sha and its parents (their count says a merge),
+/// the author's name and e-mail after `.mailmap`, the time, and the
+/// author's local date, weekday (1 Monday … 7 Sunday) and hour.
+pub const FORMAT: &str = "--format=%H%x1f%P%x1f%aN%x1f%aE%x1f%at%x1f%ad";
 pub const DATE: &str = "--date=format:%Y-%m-%d %u %H";
 
 /// `git log`'s arguments for `range` and `reach` at `now`.
@@ -111,6 +112,77 @@ pub struct Author {
     pub name: String,
     pub email: String,
     pub commits: usize,
+    /// The local dates (day numbers) of their oldest and newest commit
+    /// counted.
+    pub first: i32,
+    pub latest: i32,
+}
+
+/// The author with the most commits in a bar or a heatmap cell.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Top {
+    pub name: String,
+    pub commits: usize,
+}
+
+/// What the Over time chart measures.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Measure {
+    #[default]
+    Commits,
+    Lines,
+}
+
+/// How Most changed groups its paths.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Group {
+    #[default]
+    Files,
+    Folders,
+}
+
+/// A commit that is not a merge, for the lines pass: its sha, the bar it
+/// falls in and its author (an index of [`Stats::authors`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CommitRef {
+    pub sha: String,
+    pub bucket: u32,
+    pub author: u32,
+}
+
+/// A local branch's tip.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BranchTip {
+    pub name: String,
+    pub sha: String,
+    pub time: i64,
+    pub author: String,
+    pub email: String,
+}
+
+/// The repository's branches and tags now, whatever the range.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Refs {
+    /// Local branches, the newest tip first.
+    pub local: Vec<BranchTip>,
+    pub remote: usize,
+    pub tags: usize,
+    /// The newest tag's name and time.
+    pub latest_tag: Option<(String, i64)>,
+    /// Local branches whose tip is not read yet (they are not in `local`).
+    pub unread: usize,
+}
+
+impl Refs {
+    /// Every local branch has its tip.
+    pub fn complete(&self) -> bool {
+        self.unread == 0
+    }
+
+    /// How many local branches there are.
+    pub fn local_count(&self) -> usize {
+        self.local.len() + self.unread
+    }
 }
 
 /// The chart's step.
@@ -122,10 +194,11 @@ pub enum Bucketing {
 
 /// One bar: the week (from its Monday) or month (from its first day) that
 /// starts on `start`, a day number (days since 1970-01-01), and its count.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Bucket {
     pub start: i32,
     pub count: usize,
+    pub top: Option<Top>,
 }
 
 /// What the Insights page shows.
@@ -144,6 +217,14 @@ pub struct Stats {
     /// Commits by weekday (0 Monday … 6 Sunday) and hour, in the author's
     /// local time.
     pub heat: [[usize; 24]; 7],
+    /// The author with the most commits in each heatmap cell.
+    pub heat_top: Box<[[Option<Top>; 24]; 7]>,
+    /// Commits with more than one parent.
+    pub merges: usize,
+    /// The commits that are not merges, newest first, for the lines pass.
+    pub commit_refs: Vec<CommitRef>,
+    /// Seconds since the epoch when it was read.
+    pub now: i64,
 }
 
 impl Default for Stats {
@@ -156,12 +237,18 @@ impl Default for Stats {
             bucketing: Bucketing::Week,
             buckets: Vec::new(),
             heat: [[0; 24]; 7],
+            heat_top: Box::new(std::array::from_fn(|_| std::array::from_fn(|_| None))),
+            merges: 0,
+            commit_refs: Vec::new(),
+            now: 0,
         }
     }
 }
 
 /// One parsed line.
 struct Line<'a> {
+    sha: &'a str,
+    merge: bool,
     name: &'a str,
     email: &'a str,
     time: i64,
@@ -172,6 +259,8 @@ struct Line<'a> {
 
 fn parse_line(line: &str) -> Option<Line<'_>> {
     let mut parts = line.split('\x1f');
+    let sha = parts.next()?;
+    let merge = parts.next()?.split_whitespace().count() > 1;
     let name = parts.next()?;
     let email = parts.next()?;
     let time = parts.next()?.trim().parse().ok()?;
@@ -184,31 +273,51 @@ fn parse_line(line: &str) -> Option<Line<'_>> {
     if !(1..=7).contains(&weekday) || hour > 23 {
         return None;
     }
-    Some(Line { name, email, time, day: days_from_civil(y, m, d), weekday: weekday - 1, hour })
+    Some(Line { sha, merge, name, email, time, day: days_from_civil(y, m, d), weekday: weekday - 1, hour })
+}
+
+/// The author with the most commits among `counts` (author, commits), a
+/// tie by name.
+fn top_of(counts: &[(usize, usize)], names: &[(String, String)]) -> Option<Top> {
+    counts
+        .iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| names[b.0].0.to_lowercase().cmp(&names[a.0].0.to_lowercase())))
+        .map(|&(a, n)| Top { name: names[a].0.clone(), commits: n })
 }
 
 /// `git log` in [`FORMAT`] and [`DATE`] (newest first), aggregated:
 /// commits before `since` are left out, and the buckets run to `now`'s
 /// day when a range is set.
 pub fn aggregate(log: &str, since: Option<i64>, now: i64) -> Stats {
-    let mut stats = Stats::default();
+    let mut stats = Stats { now, ..Stats::default() };
+    // Authors in the order first met, until sorted.
     let mut authors: HashMap<String, usize> = HashMap::new();
-    let mut days: Vec<i32> = Vec::new();
+    let mut met: Vec<Author> = Vec::new();
+    let mut who: Vec<(String, String)> = Vec::new();
+    // Per commit: author (as met), day, weekday, hour, and the sha of one
+    // that is not a merge.
+    let mut each: Vec<(usize, i32, usize, usize, Option<&str>)> = Vec::new();
     let (mut oldest, mut newest) = (None::<(i64, i32)>, None::<(i64, i32)>);
     for line in log.lines().filter_map(parse_line) {
         if since.is_some_and(|s| line.time < s) {
             continue;
         }
         stats.commits += 1;
-        let key = line.email.to_lowercase();
-        if let Some(&i) = authors.get(&key) {
-            stats.authors[i].commits += 1;
-        } else {
-            authors.insert(key, stats.authors.len());
-            stats.authors.push(Author { name: line.name.to_owned(), email: line.email.to_owned(), commits: 1 });
+        if line.merge {
+            stats.merges += 1;
         }
+        let key = line.email.to_lowercase();
+        let i = *authors.entry(key).or_insert_with(|| {
+            met.push(Author { name: line.name.to_owned(), email: line.email.to_owned(), commits: 0, first: line.day, latest: line.day });
+            who.push((line.name.to_owned(), line.email.to_owned()));
+            met.len() - 1
+        });
+        let a = &mut met[i];
+        a.commits += 1;
+        a.first = a.first.min(line.day);
+        a.latest = a.latest.max(line.day);
         stats.heat[line.weekday][line.hour] += 1;
-        days.push(line.day);
+        each.push((i, line.day, line.weekday, line.hour, (!line.merge).then_some(line.sha)));
         if oldest.is_none_or(|(t, _)| line.time < t) {
             oldest = Some((line.time, line.day));
         }
@@ -216,10 +325,29 @@ pub fn aggregate(log: &str, since: Option<i64>, now: i64) -> Stats {
             newest = Some((line.time, line.day));
         }
     }
-    stats.authors.sort_by(|a, b| b.commits.cmp(&a.commits).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    // Most commits first, a tie by name; `rank` maps the met order to it.
+    let mut order: Vec<usize> = (0..met.len()).collect();
+    order.sort_by(|&a, &b| met[b].commits.cmp(&met[a].commits).then_with(|| met[a].name.to_lowercase().cmp(&met[b].name.to_lowercase())));
+    let mut rank = vec![0usize; met.len()];
+    for (r, &m) in order.iter().enumerate() {
+        rank[m] = r;
+    }
+    stats.authors = order.iter().map(|&m| met[m].clone()).collect();
     stats.first = oldest.map(|(_, d)| d);
     stats.latest = newest.map(|(_, d)| d);
-    let (Some(lo), Some(hi)) = (days.iter().min().copied(), days.iter().max().copied()) else { return stats };
+    // The heatmap's top authors.
+    let mut cells: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
+    for &(a, _, wd, h, _) in &each {
+        let cell = cells.entry((wd, h)).or_default();
+        match cell.iter_mut().find(|(x, _)| *x == a) {
+            Some(e) => e.1 += 1,
+            None => cell.push((a, 1)),
+        }
+    }
+    for ((wd, h), counts) in cells {
+        stats.heat_top[wd][h] = top_of(&counts, &who);
+    }
+    let (Some(lo), Some(hi)) = (each.iter().map(|e| e.1).min(), each.iter().map(|e| e.1).max()) else { return stats };
     let (start, end) = match since {
         Some(s) => ((s.div_euclid(DAY) as i32).min(lo), (now.div_euclid(DAY) as i32).max(hi)),
         None => (lo, hi),
@@ -236,12 +364,25 @@ pub fn aggregate(log: &str, since: Option<i64>, now: i64) -> Stats {
         bars.push(next);
     }
     let mut counts = vec![0usize; bars.len()];
-    for day in days {
+    let mut per: Vec<Vec<(usize, usize)>> = vec![Vec::new(); bars.len()];
+    for &(a, day, _, _, sha) in &each {
         if let Ok(i) = bars.binary_search(&bucket_start(day, by)) {
             counts[i] += 1;
+            match per[i].iter_mut().find(|(x, _)| *x == a) {
+                Some(e) => e.1 += 1,
+                None => per[i].push((a, 1)),
+            }
+            if let Some(sha) = sha {
+                stats.commit_refs.push(CommitRef { sha: sha.to_owned(), bucket: i as u32, author: rank[a] as u32 });
+            }
         }
     }
-    stats.buckets = bars.into_iter().zip(counts).map(|(start, count)| Bucket { start, count }).collect();
+    stats.buckets = bars
+        .into_iter()
+        .zip(counts)
+        .zip(per)
+        .map(|((start, count), per)| Bucket { start, count, top: top_of(&per, &who) })
+        .collect();
     stats
 }
 
@@ -256,10 +397,94 @@ pub fn read(root: &Path, range: Range, reach: Reach, now: i64, stop: &Stop) -> R
     let args = log_args(range, reach, now);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match git::git_stoppable(root, &args, stop) {
-        Ok(out) => Ok(aggregate(&out, range.since(now), now)),
+        Ok(out) => {
+            Ok(aggregate(&out, range.since(now), now))
+        }
         // No commit yet: HEAD names nothing.
         Err(_) if !stop.is_stopped() && git::git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() => Ok(Stats::default()),
         Err(e) => Err(e),
+    }
+}
+
+/// The tips' arguments: the object, committer and tagger time, author.
+const TIPS_FORMAT: &str = "--format=%(objectname)%1f%(committerdate:unix)%1f%(taggerdate:unix)%1f%(authoremail)%1f%(authorname)";
+
+/// What a branch's tip commit, or a tag, says; immutable for its sha.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RefTip {
+    /// The commit's committer time, or an annotated tag's tagger time.
+    pub time: i64,
+    pub author: String,
+    pub email: String,
+}
+
+/// `git for-each-ref` in [`TIPS_FORMAT`] over the local branches and tags:
+/// each object's [`RefTip`], to be kept by sha. Which refs there are comes
+/// from the snapshot, not from here.
+///
+/// # Errors
+///
+/// git's message, or `Stopped.`.
+pub fn read_tips(root: &Path, stop: &Stop) -> Result<HashMap<String, RefTip>, String> {
+    let args = ["for-each-ref", TIPS_FORMAT, "refs/heads", "refs/tags"];
+    git::git_stoppable(root, &args, stop).map(|out| parse_tips(&out))
+}
+
+pub fn parse_tips(out: &str) -> HashMap<String, RefTip> {
+    let mut tips = HashMap::new();
+    for line in out.lines() {
+        let mut f = line.split('\x1f');
+        let (Some(sha), Some(committed), Some(tagged), Some(email), Some(author)) = (f.next(), f.next(), f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let time = |t: &str| t.trim().parse::<i64>().ok();
+        let at = time(tagged).or_else(|| time(committed)).unwrap_or(0);
+        tips.insert(
+            sha.to_owned(),
+            RefTip { time: at, author: author.to_owned(), email: email.trim_start_matches('<').trim_end_matches('>').to_owned() },
+        );
+    }
+    tips
+}
+
+/// The tips read, by object; `None` for one no read found.
+pub type Tips = HashMap<String, Option<RefTip>>;
+
+/// The objects of `local` and `tags` that `known` has no entry for.
+pub fn missing_tips(local: &[git::Ref], tags: &[git::Ref], known: &Tips) -> Vec<String> {
+    let mut out: Vec<String> = local.iter().chain(tags).map(|r| r.target.clone()).filter(|t| !known.contains_key(t)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The branches and tags of the snapshot's refs, with what `tips` knows of
+/// their tips: a branch or tag with no known tip counts, but takes no part
+/// in the newest-first rows, Stale or the latest tag.
+pub fn refs_of(local: &[git::Ref], remote: usize, tags: &[git::Ref], tips: &Tips) -> Refs {
+    let tip = |sha: &str| tips.get(sha).and_then(Option::as_ref);
+    let mut refs = Refs { remote, tags: tags.len(), ..Refs::default() };
+    for r in local {
+        match tip(&r.target) {
+            Some(t) => refs.local.push(BranchTip { name: r.name.clone(), sha: r.target.clone(), time: t.time, author: t.author.clone(), email: t.email.clone() }),
+            None => refs.unread += 1,
+        }
+    }
+    for r in tags {
+        if let Some(t) = tip(&r.target)
+            && refs.latest_tag.as_ref().is_none_or(|(_, at)| t.time > *at)
+        {
+            refs.latest_tag = Some((r.name.clone(), t.time));
+        }
+    }
+    refs.local.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.name.cmp(&b.name)));
+    refs
+}
+
+impl Refs {
+    /// Local branches whose tip is more than 90 days old at `now`.
+    pub fn stale(&self, now: i64) -> usize {
+        self.local.iter().filter(|b| now - b.time > 90 * DAY).count()
     }
 }
 
@@ -337,6 +562,151 @@ impl Stats {
             Some((d, h, n)) => format!("Most commits are made on {}s at {h}:00 ({} in that hour).", WEEKDAYS[d], commits_text(n)),
             None => "No commits.".to_owned(),
         }
+    }
+}
+
+/// What a datum's tip says, and a screen reader after it: a label (the
+/// date or hour), a value and up to two notes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Tip {
+    pub label: String,
+    pub value: String,
+    pub notes: Vec<String>,
+    /// The tip in one sentence, the datum's accessible value.
+    pub spoken: String,
+}
+
+impl Tip {
+    fn none(label: String) -> Self {
+        let spoken = format!("{label}, no commits");
+        Self { label, value: "No commits".to_owned(), notes: Vec::new(), spoken }
+    }
+}
+
+/// `Most by Ann Lee, 12`, left out for a bucket of one commit.
+fn most_by(top: Option<&Top>, commits: usize) -> Option<String> {
+    top.filter(|_| commits > 1).map(|t| format!("Most by {}, {}", t.name, t.commits))
+}
+
+/// `Most by …` as a clause of a sentence.
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
+}
+
+impl Stats {
+    /// The tip of bar `i` for `measure`: `lines` is what is counted so far
+    /// (none while counting, when the tip leaves lines out).
+    pub fn bar_tip(&self, i: usize, measure: Measure, lines: Option<&Lines>) -> Option<Tip> {
+        let b = self.buckets.get(i)?;
+        let label = match self.bucketing {
+            Bucketing::Week => self.bucket_label(b),
+            Bucketing::Month => full_month_label(b.start),
+        };
+        if b.count == 0 {
+            return Some(Tip::none(label));
+        }
+        let counted = lines.and_then(|l| l.buckets.get(i)).copied();
+        let commits = commits_text(b.count);
+        let top = most_by(b.top.as_ref(), b.count);
+        let (value, lead) = match (measure, counted) {
+            (Measure::Lines, Some((a, r))) => (format!("+{}  −{}", grouped(a), grouped(r)), Some(commits.clone())),
+            (_, Some((a, r))) => (commits.clone(), Some(format!("+{} −{} lines", grouped(a), grouped(r)))),
+            (_, None) => (commits.clone(), None),
+        };
+        let notes: Vec<String> = lead.into_iter().chain(top.clone()).collect();
+        let said_lines = counted.map(|(a, r)| format!("plus {} minus {} lines", grouped(a), grouped(r)));
+        let mut said = vec![label.clone()];
+        match (measure, said_lines) {
+            (Measure::Lines, Some(l)) => said.extend([l, commits]),
+            (_, l) => said.extend(std::iter::once(commits).chain(l)),
+        }
+        said.extend(top.as_deref().map(lower_first));
+        Some(Tip { label, value, notes, spoken: said.join(", ") })
+    }
+
+    /// The tip of the heatmap cell (weekday 0 Monday, hour).
+    pub fn cell_tip(&self, d: usize, h: usize) -> Option<Tip> {
+        let n = *self.heat.get(d)?.get(h)?;
+        let label = format!("{}s, {h}:00–{}:00", WEEKDAYS[d], h + 1);
+        if n == 0 {
+            return Some(Tip::none(label));
+        }
+        let share = n as f32 / self.commits.max(1) as f32 * 100.0;
+        let share = if share < 0.1 { "< 0.1 % of all".to_owned() } else { format!("{share:.1} % of all") };
+        let top = most_by(self.heat_top[d][h].as_ref(), n);
+        let notes: Vec<String> = std::iter::once(share.clone()).chain(top.clone()).collect();
+        let mut said = vec![label.clone(), commits_text(n), share];
+        said.extend(top.as_deref().map(lower_first));
+        Some(Tip { label, value: commits_text(n), notes, spoken: said.join(", ") })
+    }
+
+    /// The Lines chart in a sentence: `+412,880 and −120,331 lines over 53
+    /// weeks; the most was the week of 3 Mar 2025, +31,002 −4,180.`
+    pub fn lines_summary(&self, lines: &Lines) -> String {
+        let unit = match self.bucketing {
+            Bucketing::Week => "week",
+            Bucketing::Month => "month",
+        };
+        let n = self.buckets.len();
+        let over = format!("+{} and −{} lines over {n} {unit}{}", grouped(lines.added), grouped(lines.removed), if n == 1 { "" } else { "s" });
+        let most = lines.buckets.iter().enumerate().max_by_key(|(i, (a, r))| (a + r, std::cmp::Reverse(*i)));
+        match most.filter(|(_, (a, r))| a + r > 0) {
+            Some((i, (a, r))) => {
+                let b = &self.buckets[i];
+                let when = match self.bucketing {
+                    Bucketing::Week => format!("the week of {}", format_day(b.start)),
+                    Bucketing::Month => month_label(b.start),
+                };
+                format!("{over}; the most was {when}, +{} −{}.", grouped(*a), grouped(*r))
+            }
+            None => format!("{over}."),
+        }
+    }
+
+    /// The span an author's commits cover: `4 Jan 2022 – 3 days ago`.
+    pub fn author_span(&self, a: &Author) -> String {
+        format!("{} – {}", format_day(a.first), day_age(self.now, a.latest))
+    }
+}
+
+/// `March 2025`.
+pub fn full_month_label(day: i32) -> String {
+    const FULL: [&str; 12] =
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let (y, m, _) = civil_from_days(day);
+    format!("{} {y}", FULL[(m - 1) as usize])
+}
+
+/// A count as a row shows it: `8,123`, then `412k` and `12.3M` from 10,000.
+pub fn compact(n: usize) -> String {
+    match n {
+        0..=9_999 => grouped(n),
+        10_000..=9_999_999 => format!("{}k", (n as f64 / 1000.0).round() as usize),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
+}
+
+/// A count as a figure shows it: grouped, compacted above 9,999,999
+/// (`12.3 M`).
+pub fn figure_number(n: usize) -> String {
+    if n > 9_999_999 { format!("{:.1} M", n as f64 / 1_000_000.0) } else { grouped(n) }
+}
+
+/// How long before `now` (seconds) a time was: `3 days ago`, or its date
+/// past 30 days.
+pub fn age(now: i64, time: i64) -> String {
+    day_age(now, time.div_euclid(DAY) as i32)
+}
+
+/// [`age`] of a day number.
+pub fn day_age(now: i64, day: i32) -> String {
+    let days = now.div_euclid(DAY) as i32 - day;
+    match days {
+        i32::MIN..=0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        2..=30 => format!("{days} days ago"),
+        _ => format_day(day),
     }
 }
 
@@ -429,10 +799,15 @@ mod tests {
     /// A line as git writes it: the author's local date and weekday, and
     /// the hour.
     fn line(name: &str, email: &str, y: i32, m: u32, d: u32, hour: u32) -> String {
+        commit_line(name, email, y, m, d, hour, "p1")
+    }
+
+    fn commit_line(name: &str, email: &str, y: i32, m: u32, d: u32, hour: u32, parents: &str) -> String {
         let day = days_from_civil(y, m, d);
         let weekday = (day + 3).rem_euclid(7) + 1;
         let time = i64::from(day) * DAY + i64::from(hour) * 3600;
-        format!("{name}\x1f{email}\x1f{time}\x1f{y:04}-{m:02}-{d:02} {weekday} {hour:02}\n")
+        let sha = format!("{y}{m:02}{d:02}{hour:02}{email}");
+        format!("{sha}\x1f{parents}\x1f{name}\x1f{email}\x1f{time}\x1f{y:04}-{m:02}-{d:02} {weekday} {hour:02}\n")
     }
 
     #[test]
@@ -520,7 +895,7 @@ mod tests {
         assert_eq!(s.busiest_hour(), Some((0, 9, 2)));
         assert_eq!(s.heat_summary(), "Most commits are made on Mondays at 9:00 (2 commits in that hour).");
         // A line git did not write as asked is skipped.
-        assert_eq!(aggregate("garbage\nA\x1fa\x1f1\x1f2025-01-06 9 25\n", None, 0).commits, 0);
+        assert_eq!(aggregate("garbage\nsha\x1fp\x1fA\x1fa\x1f1\x1f2025-01-06 9 25\n", None, 0).commits, 0);
     }
 
     #[test]
@@ -553,6 +928,95 @@ mod tests {
         assert_eq!(grouped(123), "123");
         assert_eq!(grouped(1_234_567), "1,234,567");
         assert_eq!(commits_text(1), "1 commit");
+    }
+
+    #[test]
+    fn merges_authors_spans_tops_and_the_lines_pass_commits() {
+        let log = [
+            line("Ann", "ann@x", 2025, 1, 7, 9),
+            commit_line("Ann", "ann@x", 2025, 1, 7, 10, "p1 p2"),
+            line("Bo", "bo@x", 2025, 1, 6, 9),
+            line("Ann", "ann@x", 2025, 1, 6, 9),
+            line("Ann", "ann@x", 2024, 12, 2, 9),
+        ]
+        .concat();
+        let s = aggregate(&log, None, i64::from(days_from_civil(2025, 1, 9)) * DAY);
+        assert_eq!((s.commits, s.merges), (5, 1));
+        // The merge is not in the lines pass.
+        assert_eq!(s.commit_refs.len(), 4);
+        assert_eq!(s.authors[0].name, "Ann");
+        assert_eq!((s.authors[0].first, s.authors[0].latest), (days_from_civil(2024, 12, 2), days_from_civil(2025, 1, 7)));
+        assert_eq!(s.author_span(&s.authors[0]), "2 Dec 2024 – 2 days ago");
+        // Mon 6 Jan: Ann 1, Bo 1: a tie goes to the name that sorts first.
+        let week = s.buckets.iter().find(|b| b.start == days_from_civil(2025, 1, 6)).unwrap();
+        assert_eq!((week.count, week.top.clone()), (4, Some(Top { name: "Ann".into(), commits: 3 })));
+        assert_eq!(s.heat_top[0][9], Some(Top { name: "Ann".into(), commits: 2 }));
+        // Every non-merge commit points at its own bar and author.
+        let r = s.commit_refs.iter().find(|c| c.sha.contains("bo@x")).unwrap();
+        assert_eq!((s.authors[r.author as usize].name.as_str(), s.buckets[r.bucket as usize].start), ("Bo", days_from_civil(2025, 1, 6)));
+    }
+
+    #[test]
+    fn tips_say_the_datum_in_the_designs_words() {
+        let log = [
+            line("Ann Lee", "ann@x", 2025, 3, 4, 14),
+            line("Ann Lee", "ann@x", 2025, 3, 5, 14),
+            line("Bo", "bo@x", 2025, 3, 4, 14),
+            line("Bo", "bo@x", 2025, 3, 20, 9),
+        ]
+        .concat();
+        let s = aggregate(&log, None, 0);
+        let week = s.buckets.iter().position(|b| b.start == days_from_civil(2025, 3, 3)).unwrap();
+        let tip = s.bar_tip(week, Measure::Commits, None).unwrap();
+        assert_eq!((tip.label.as_str(), tip.value.as_str()), ("Week of 3 Mar 2025", "3 commits"));
+        assert_eq!(tip.notes, ["Most by Ann Lee, 2"]);
+        let mut lines = Lines { buckets: vec![(0, 0); s.buckets.len()], ..Lines::default() };
+        lines.buckets[week] = (1204, 380);
+        let tip = s.bar_tip(week, Measure::Commits, Some(&lines)).unwrap();
+        assert_eq!(tip.notes, ["+1,204 −380 lines", "Most by Ann Lee, 2"]);
+        assert_eq!(tip.spoken, "Week of 3 Mar 2025, 3 commits, plus 1,204 minus 380 lines, most by Ann Lee, 2");
+        let tip = s.bar_tip(week, Measure::Lines, Some(&lines)).unwrap();
+        assert_eq!((tip.value.as_str(), tip.notes[0].as_str()), ("+1,204  −380", "3 commits"));
+        // A bar of one commit names no top author; an empty one says so.
+        let last = s.buckets.len() - 1;
+        assert_eq!(s.bar_tip(last, Measure::Commits, None).unwrap().notes.len(), 0);
+        let empty = s.buckets.iter().position(|b| b.count == 0).unwrap();
+        assert_eq!(s.bar_tip(empty, Measure::Commits, None).unwrap().value, "No commits");
+        // Tuesday 4 Mar 14:00: two commits, half of all.
+        let cell = s.cell_tip(1, 14).unwrap();
+        assert_eq!((cell.label.as_str(), cell.value.as_str()), ("Tuesdays, 14:00–15:00", "2 commits"));
+        assert_eq!(cell.notes, ["50.0 % of all", "Most by Ann Lee, 1"]);
+        assert_eq!(s.cell_tip(6, 3).unwrap().label, "Sundays, 3:00–4:00");
+        assert_eq!(full_month_label(days_from_civil(2025, 3, 19)), "March 2025");
+        assert_eq!((compact(412_000), compact(9_999), compact(12_300_000)), ("412k".to_owned(), "9,999".to_owned(), "12.3M".to_owned()));
+        assert_eq!(figure_number(12_345_678), "12.3 M");
+        let now = i64::from(days_from_civil(2025, 3, 31)) * DAY;
+        assert_eq!((day_age(now, days_from_civil(2025, 3, 28)), day_age(now, days_from_civil(2025, 1, 2))), ("3 days ago".to_owned(), "2 Jan 2025".to_owned()));
+    }
+
+    #[test]
+    fn refs_summarise_branches_and_tags_from_the_snapshot_and_the_tips_read() {
+        let r = |name: &str, target: &str| git::Ref { name: name.to_owned(), target: target.to_owned(), is_head: false, upstream: None, track: git::Track::default() };
+        let out = "aaa\x1f2000000\x1f\x1f<a@x>\x1fAnn\n\
+                   bbb\x1f1000000\x1f\x1f<b@x>\x1fBo\n\
+                   ccc\x1f1500000\x1f\x1f\x1f\n\
+                   ddd\x1f\x1f1900000\x1f\x1f\n";
+        let tips: HashMap<String, Option<RefTip>> = parse_tips(out).into_iter().map(|(k, v)| (k, Some(v))).collect();
+        let (local, tags) = ([r("main", "aaa"), r("old", "bbb")], [r("v1", "ccc"), r("v2", "ddd")]);
+        let refs = refs_of(&local, 1, &tags, &tips);
+        assert_eq!((refs.local.len(), refs.remote, refs.tags), (2, 1, 2));
+        assert_eq!(refs.local[0].name, "main");
+        assert_eq!(refs.local[0].email, "a@x");
+        assert_eq!(refs.latest_tag, Some(("v2".to_owned(), 1_900_000)));
+        // "old" is over 90 days before 1,000,000 + 91 days.
+        assert_eq!(refs.stale(1_000_000 + 91 * DAY), 1);
+        // A new tag and a renamed branch show at once; a tip not read yet
+        // counts but has no row.
+        let (local, tags) = ([r("trunk", "aaa"), r("fresh", "eee")], [r("v1", "ccc"), r("v2", "ddd"), r("v3", "ccc")]);
+        let refs = refs_of(&local, 1, &tags, &tips);
+        assert_eq!((refs.local_count(), refs.local.len(), refs.tags, refs.complete()), (2, 1, 3, false));
+        assert_eq!(refs.local[0].name, "trunk");
+        assert_eq!(missing_tips(&local, &tags, &tips), ["eee"]);
     }
 
     fn git_in(dir: &Path, args: &[&str], env: &[(&str, &str)]) {

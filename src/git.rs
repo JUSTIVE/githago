@@ -1642,15 +1642,37 @@ struct Stopping {
     stopped: bool,
     /// The running git's process group, while it is not yet reaped.
     group: Option<u32>,
+    /// Stops made by [`Stop::child`]: stopping this stops them too.
+    children: Vec<Stop>,
 }
 
 impl Stop {
     pub fn stop(&self) {
-        let Ok(mut s) = self.0.lock() else { return };
-        s.stopped = true;
-        if let Some(group) = s.group.take() {
-            terminate(group);
+        let children = {
+            let Ok(mut s) = self.0.lock() else { return };
+            s.stopped = true;
+            if let Some(group) = s.group.take() {
+                terminate(group);
+            }
+            std::mem::take(&mut s.children)
+        };
+        for c in children {
+            c.stop();
         }
+    }
+
+    /// A stop of its own (one git of several run for one job) that this
+    /// one ends too; stopped already when this is.
+    pub fn child(&self) -> Stop {
+        let child = Stop::default();
+        if let Ok(mut s) = self.0.lock() {
+            if s.stopped {
+                child.stop();
+            } else {
+                s.children.push(child.clone());
+            }
+        }
+        child
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -1732,6 +1754,77 @@ pub(crate) fn git_stoppable(dir: &Path, args: &[&str], stop: &Stop) -> Result<St
         Ok(String::from_utf8_lossy(&stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&stderr).trim().to_owned())
+    }
+}
+
+/// [`git_stoppable`] for a long output: `input` goes to git's stdin, and
+/// its stdout is handed to `on_chunk` as it arrives, not kept. Ends when
+/// `stop` is stopped.
+pub(crate) fn git_stream(dir: &Path, args: &[&str], input: String, stop: &Stop, mut on_chunk: impl FnMut(&[u8])) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
+    let stopped = || "Stopped.".to_owned();
+    let mut child = {
+        let mut s = stop.0.lock().map_err(|e| e.to_string())?;
+        if s.stopped {
+            return Err(stopped());
+        }
+        let child = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env_remove("GIT_GLOB_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS")
+            .env_remove("GIT_ICASE_PATHSPECS")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("git: {e}"))?;
+        s.group = Some(child.id());
+        child
+    };
+    // The input and the errors move on threads of their own, so git never
+    // blocks on a full pipe either way.
+    let mut stdin = child.stdin.take().expect("piped");
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let mut err_pipe = child.stderr.take().expect("piped");
+    let errors = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = err_pipe.read_to_end(&mut out);
+        out
+    });
+    let mut out = child.stdout.take().expect("piped");
+    let mut buf = vec![0u8; 64 * 1024];
+    // A stop ends the process group, which ends this read.
+    while let Ok(n) = out.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        on_chunk(&buf[..n]);
+    }
+    let status = {
+        let mut s = stop.0.lock().map_err(|e| e.to_string())?;
+        let status = child.wait();
+        s.group = None;
+        status.map_err(|e| format!("git: {e}"))?
+    };
+    let _ = writer.join();
+    let errors = errors.join().unwrap_or_default();
+    if stop.is_stopped() {
+        Err(stopped())
+    } else if status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&errors).trim().to_owned())
     }
 }
 

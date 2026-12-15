@@ -112,21 +112,46 @@ pub fn toolbar() -> impl IntoElement {
                         )),
                 ),
         )
-        // The history's search band (⌘F), selected while it shows.
-        .child(with_hint(
-            tool_toggle(
-                Icon::Search,
-                "Search history",
-                move || store.search().open.get(),
-                move || {
-                    if store.search().open.get_untracked() {
-                        store.close_search();
-                    } else {
-                        store.open_search();
-                    }
-                },
-            )
-            .disabled(move || !store.loaded.get()),
-            "Search history (⌘F)",
-        ))
+        // Insights (⇧⌘I) and Search (⌘F), one group at the window's corner:
+        // each selected while its page or band shows (docs/design/insights-2.md,
+        // §2.1).
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(zpx(4.0))
+                .flex_shrink_0()
+                .child(with_hint(
+                    tool_toggle(
+                        Icon::Insights,
+                        "Insights",
+                        move || store.insights().open.get(),
+                        move || {
+                            if store.insights().open.get_untracked() {
+                                store.close_insights();
+                            } else {
+                                store.open_insights();
+                            }
+                        },
+                    )
+                    .disabled(move || !store.loaded.get()),
+                    "Insights (⇧⌘I)",
+                ))
+                .child(with_hint(
+                    tool_toggle(
+                        Icon::Search,
+                        "Search history",
+                        move || store.search().open.get(),
+                        move || {
+                            if store.search().open.get_untracked() {
+                                store.close_search();
+                            } else {
+                                store.open_search();
+                            }
+                        },
+                    )
+                    .disabled(move || !store.loaded.get()),
+                    "Search history (⌘F)",
+                )),
+        )
 }

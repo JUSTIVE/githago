@@ -93,8 +93,29 @@ fn insights_totals_ranges_and_authors() -> Result<(), String> {
     choose_more(&mut app, "Insights")?;
     app.wait_for_within("id:insights", WAIT)?;
     totals(&mut app, 5, 2)?;
-    assert!(app.screen().matches("label:Branches, 2")?);
+    // The repository's branches and tags are a section of their own now.
+    assert!(app.screen().matches("label:Local branches, 2")?);
     assert!(app.screen().matches("label:Tags, 0")?);
+    assert!(!app.screen().matches("label:Branches, 2")?, "no longer among the totals");
+    // A tag at HEAD changes no commit key, and the page still shows it:
+    // the section is of the refs as they are now.
+    git(&dir, &["tag", "v1"], &[]);
+    app.wait_for_within("label:Tags, 1", WAIT)?;
+    git(&dir, &["branch", "-m", "side", "wing"], &[]);
+    app.wait_for_within("label:/^wing, last commit /", WAIT)?;
+    assert!(!app.screen().matches("label:/^side, last commit /")?);
+    assert!(app.screen().selected("label:Insights")?, "the toolbar's toggle is selected while the page shows");
+    assert!(app.screen().matches("label:Merges, 0, 0 percent")?);
+    // The lines are counted after the commit numbers, and land together:
+    // one line each in five files, none removed.
+    app.wait_until("lines counted", WAIT, |s| {
+        s.matches("label:Lines added, 5").unwrap_or(false)
+            && s.matches("label:Lines removed, 0").unwrap_or(false)
+            && s.matches("label:Files changed, 5").unwrap_or(false)
+    })?;
+    assert!(app.screen().matches("label:/^Most changed/")?);
+    assert!(app.screen().matches("label:/^Ship it\\.txt, 1 commit, plus 1 minus 0 lines\\. Show its history/")?);
+    assert!(app.screen().matches("label:/^Alice, 3 commits, 60 percent, plus 3 minus 0 lines, from /")?);
     assert!(app.screen().selected("label:All time")?, "All time is chosen");
     assert!(app.screen().selected("label:Current branch")?);
     assert!(!app.screen().selected("label:30 days")?);

@@ -23,7 +23,7 @@ mod inspect;
 mod search;
 
 pub use hubbing::Hubbing;
-pub use insights::Insights;
+pub use insights::{CHANGED_STEP, Insights, LinesState};
 #[cfg(debug_assertions)]
 pub use insights::insights_hold;
 pub use inspect::{Inspect, Lens, Return};

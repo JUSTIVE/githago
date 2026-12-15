@@ -36,6 +36,7 @@
 //! | `rail-collapsed-recents` | `open-recents` beside the folded rail |
 //! | `insights` | the Insights page, all time on the current branch (docs/design/insights.md) |
 //! | `insights-all` | the Insights page, all time on all branches |
+//! | `insights-tip`, `insights-lines-tip`, `insights-heat-tip` | the page with a bar's or a heatmap cell's tip showing; `insights-lines` has Lines chosen |
 //! | `zoom-pill` | the zoom at 125 % and its percentage pill, held for good (docs/design/ui-zoom.md) |
 //! | `insights-loading` | the Insights page with its first read held for good: the skeleton |
 
@@ -263,11 +264,25 @@ pub fn apply(store: Store) {
                 store.focus().history.set(true);
             }
         }
-        "insights" | "insights-all" => {
+        "insights" | "insights-all" | "insights-tip" | "insights-heat-tip" | "insights-lines" | "insights-lines-tip" => {
             if scene == "insights-all" {
                 store.set_insights_reach(crate::stats::Reach::All);
             }
+            if scene.starts_with("insights-lines") {
+                store.insights().measure.set(crate::stats::Measure::Lines);
+            }
             store.open_insights();
+            // A bar's or a cell's tip, once the numbers have shown.
+            let insights = store.insights();
+            match scene.as_str() {
+                "insights-tip" | "insights-lines-tip" => {
+                    set_timeout(Duration::from_millis(3500), move || insights.bar_datum.set(Some(20)));
+                }
+                "insights-heat-tip" => {
+                    set_timeout(Duration::from_millis(3500), move || insights.cell_datum.set(Some((1, 14))));
+                }
+                _ => {}
+            }
         }
         "insights-loading" => {
             // Never released: the read waits after reading.

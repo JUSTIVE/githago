@@ -149,6 +149,19 @@ pub fn dock_muted() -> AdaptiveColor {
 pub fn dock_hover() -> AdaptiveColor {
     token("dock-hover")
 }
+/// A chart's datum tip (docs/design/insights-2.md): the dock's inverted
+/// surface, so a floating readout over content reads as the dock does,
+/// flat, without a border or shadow. Its value in `tip-foreground`, its
+/// date and notes in `tip-muted`.
+pub fn tip() -> AdaptiveColor {
+    token("tip")
+}
+pub fn tip_foreground() -> AdaptiveColor {
+    token("tip-foreground")
+}
+pub fn tip_muted() -> AdaptiveColor {
+    token("tip-muted")
+}
 /// A dock action's fill while it runs: primary accent tint over the inverted dock surface.
 pub fn dock_running() -> AdaptiveColor {
     theme().primary.opacity(0.22)
