@@ -1673,7 +1673,6 @@ fn chip_body(
         RefKind::Stash => Icon::Archive,
         RefKind::Worktree => Icon::Worktree,
     };
-    let tint = if head { t::LANE_TINT * 2.0 } else { t::LANE_TINT };
     let stash = kind == RefKind::Stash;
     view()
         .flex_row()
@@ -1689,7 +1688,7 @@ fn chip_body(
             } else if stash {
                 theme().secondary
             } else {
-                t::lane(lane).opacity(tint)
+                t::lane_tint(lane, head)
             }
         })
         .child(icon(glyph, GLYPH).flex_shrink_0().text_color(move || if stash { theme().muted_foreground } else { t::lane(lane) }))

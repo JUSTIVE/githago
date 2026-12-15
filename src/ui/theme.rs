@@ -162,14 +162,16 @@ pub fn lane(i: usize) -> AdaptiveColor {
     token(NAMES[i % NAMES.len()])
 }
 
-/// The fill of a ref chip on lane `i`: the lane's hue, faint. Its text is
-/// `foreground`, so it reads in both appearances.
-#[allow(dead_code)]
-pub fn lane_tint(i: usize) -> AdaptiveColor {
-    lane(i).opacity(LANE_TINT)
+/// The fill of a ref chip on lane `i`: the lane's hue at [`LANE_TINT`],
+/// twice that for HEAD's. Its text is `foreground`, so it reads in both
+/// appearances.
+pub fn lane_tint(i: usize, head: bool) -> AdaptiveColor {
+    let k = if head { 2.0 } else { 1.0 };
+    let base = lane(i);
+    AdaptiveColor { light: base.opacity(LANE_TINT.0 * k).light, dark: base.opacity(LANE_TINT.1 * k).dark }
 }
-/// The strength of [`lane_tint`]; a HEAD chip takes twice it.
-pub const LANE_TINT: f32 = 0.16;
+/// The strength of [`lane_tint`], `(light, dark)`; a HEAD chip takes twice it.
+pub const LANE_TINT: (f32, f32) = (0.24, 0.16);
 
 /// The band a history row lays behind its graph, from its node to the
 /// graph column's trailing edge, in lane `i`'s hue
@@ -177,16 +179,16 @@ pub const LANE_TINT: f32 = 0.16;
 /// row so the selection still reads over it. Stronger in dark, where the
 /// same alpha over `background` reads fainter.
 pub fn lane_band(i: usize, selected: bool) -> AdaptiveColor {
-    band_of(lane(i), selected)
+    band_of(lane(i), if selected { BAND_SELECTED } else { BAND })
 }
 
 /// [`lane_band`] for a stash's row: the neutral ink, not a lane's hue.
 pub fn stash_band(selected: bool) -> AdaptiveColor {
-    band_of(theme().muted_foreground, selected)
+    let strength = if selected { STASH_BAND_SELECTED } else { STASH_BAND };
+    band_of(theme().muted_foreground, strength)
 }
 
-fn band_of(base: AdaptiveColor, selected: bool) -> AdaptiveColor {
-    let (light, dark) = if selected { BAND_SELECTED } else { BAND };
+fn band_of(base: AdaptiveColor, (light, dark): (f32, f32)) -> AdaptiveColor {
     AdaptiveColor { light: base.opacity(light).light, dark: base.opacity(dark).dark }
 }
 /// The soft shadow the message column's leading edge casts over the
@@ -201,9 +203,13 @@ pub fn edge_shadow(strong: bool) -> AdaptiveColor {
 /// The shadow's width, on the graph's side of its bar.
 pub const SHADOW_W: f32 = 20.0;
 /// A band's strength at rest, `(light, dark)`.
-pub const BAND: (f32, f32) = (0.18, 0.16);
+pub const BAND: (f32, f32) = (0.26, 0.16);
 /// A band's strength on the selected row, `(light, dark)`.
-pub const BAND_SELECTED: (f32, f32) = (0.34, 0.32);
+pub const BAND_SELECTED: (f32, f32) = (0.44, 0.32);
+/// A stash row's band at rest: grey is not a hue, so it stays quiet.
+pub const STASH_BAND: (f32, f32) = (0.18, 0.16);
+/// A stash row's band when selected.
+pub const STASH_BAND_SELECTED: (f32, f32) = (0.34, 0.32);
 
 /// The edge of a card `depth` (1, 2) behind a ref stack's top card on
 /// lane `i`: the lane's hue, stronger than a chip's fill so the edge reads

@@ -253,7 +253,7 @@ appearance redraws natively.
   blue, orange, teal, magenta, green, violet, gold, rose, so neighbours
   alternate warm and cool. Each holds at least 3:1 against `background`,
   `muted` (hover) and `selection` in its appearance (measured: light
-  3.2–5.0, dark 5.1–9.3).
+  3.05–5.66, dark 5.1–9.3).
 - **No folding.** Every lane gets its own column up to `graph::MAX_LANES`
   (64). This replaces the 8 drawn lanes and the 32-lane mask.
 
@@ -261,7 +261,7 @@ appearance redraws natively.
 
 - A chip is 20 tall (`size::CHIP`), radius `radius::sm()`, `px 6`, with a
   4 pt gap between glyph and text.
-  - Its fill is `lane_tint(L)`, the commit's lane hue at 16 %.
+  - Its fill is `lane_tint(L)`, the commit's lane hue at 24 % in light, 16 % in dark (HEAD's twice that).
   - Its text is `foreground`, 12 pt medium (Eyebrow's weight and size
     without the caps or tracking).
   - Its glyph is 12 pt in `lane(L)`: branch for a local branch, cloud for
@@ -524,27 +524,28 @@ In `theme.json`:
 
 | Token | Light | Dark | For |
 |---|---|---|---|
-| `lane-0` | `#2866fe` | `#6b99ff` | blue (retuned) |
-| `lane-1` | `#e15b00` | `#ff8815` | orange |
-| `lane-2` | `#00988a` | `#00c9b7` | teal |
-| `lane-3` | `#d101a3` | `#f062cb` | magenta |
-| `lane-4` | `#449300` | `#81cd15` | green |
-| `lane-5` | `#803aff` | `#a687ff` | violet |
-| `lane-6` | `#a87500` | `#e9b100` | gold |
-| `lane-7` | `#ec0553` | `#ff6e89` | rose |
+| `lane-0` | `#0145fe` | `#6b99ff` | blue (retuned) |
+| `lane-1` | `#e75e03` | `#ff8815` | orange |
+| `lane-2` | `#049a8c` | `#00c9b7` | teal |
+| `lane-3` | `#fd05c6` | `#f062cb` | magenta |
+| `lane-4` | `#499b03` | `#81cd15` | green |
+| `lane-5` | `#7804fe` | `#a687ff` | violet |
+| `lane-6` | `#b67f03` | `#e9b100` | gold |
+| `lane-7` | `#fe055a` | `#ff6e89` | rose |
 
 The lanes were saturated on 2026-12-14: OKLCH chroma × 1.25 (less where
 the sRGB gamut ends), lightness kept, so each still holds 3:1 against
 `background`, `muted` and `selection`. On 2026-12-15 the light lanes took
 the chroma left before the gamut edge (blue, magenta, violet, rose; the
-others were already on it).
+others were already on it). On 2026-12-15 (again) each light lane moved to the
+lightness of its hue's chroma peak within the 3:1 floor.
 | `skeleton` | `#ececef` | `#26262a` | skeleton bars |
 | `radius-sm` (theme) | `4px` | | chips, checkbox, skeleton |
 | `radius-lg` (theme) | `10px` | | the dialog |
 
 In `src/ui/theme.rs`:
 
-- **Colours and radii:** `lane_tint(i)` with `LANE_TINT = 0.16`;
+- **Colours and radii:** `lane_tint(i, head)` with `LANE_TINT = (0.24, 0.16)`;
   `skeleton()`; `radius::{sm, md, lg}`.
 - **Row and pitch:** `ROW_H` is now 32 (was 28); `LANE_W` is now 16, the
   widest pitch.
@@ -647,7 +648,7 @@ Each one appears in its control's tooltip.
 
 - Contrast: lane strokes meet 3:1 (section 2.6). Body and Meta use
   `foreground` and `muted_foreground` as today. Chip text is `foreground`
-  on a 16 % tint.
+  on a 24 % (light) / 16 % (dark) tint.
 - Focus rings: 2 pt `ring`, outside the control, or inset 2 on full-width
   rows so the list's clip does not hide them.
 
