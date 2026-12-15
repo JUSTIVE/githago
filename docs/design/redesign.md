@@ -524,18 +524,20 @@ In `theme.json`:
 
 | Token | Light | Dark | For |
 |---|---|---|---|
-| `lane-0` | `#2c68f9` | `#6b99ff` | blue (retuned) |
+| `lane-0` | `#2866fe` | `#6b99ff` | blue (retuned) |
 | `lane-1` | `#e15b00` | `#ff8815` | orange |
 | `lane-2` | `#00988a` | `#00c9b7` | teal |
-| `lane-3` | `#ce1aa1` | `#f062cb` | magenta |
+| `lane-3` | `#d101a3` | `#f062cb` | magenta |
 | `lane-4` | `#449300` | `#81cd15` | green |
-| `lane-5` | `#7e43f6` | `#a687ff` | violet |
+| `lane-5` | `#803aff` | `#a687ff` | violet |
 | `lane-6` | `#a87500` | `#e9b100` | gold |
-| `lane-7` | `#e72156` | `#ff6e89` | rose |
+| `lane-7` | `#ec0553` | `#ff6e89` | rose |
 
 The lanes were saturated on 2026-12-14: OKLCH chroma × 1.25 (less where
 the sRGB gamut ends), lightness kept, so each still holds 3:1 against
-`background`, `muted` and `selection`.
+`background`, `muted` and `selection`. On 2026-12-15 the light lanes took
+the chroma left before the gamut edge (blue, magenta, violet, rose; the
+others were already on it).
 | `skeleton` | `#ececef` | `#26262a` | skeleton bars |
 | `radius-sm` (theme) | `4px` | | chips, checkbox, skeleton |
 | `radius-lg` (theme) | `10px` | | the dialog |

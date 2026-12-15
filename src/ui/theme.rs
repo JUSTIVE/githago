@@ -201,9 +201,9 @@ pub fn edge_shadow(strong: bool) -> AdaptiveColor {
 /// The shadow's width, on the graph's side of its bar.
 pub const SHADOW_W: f32 = 20.0;
 /// A band's strength at rest, `(light, dark)`.
-pub const BAND: (f32, f32) = (0.12, 0.16);
+pub const BAND: (f32, f32) = (0.18, 0.16);
 /// A band's strength on the selected row, `(light, dark)`.
-pub const BAND_SELECTED: (f32, f32) = (0.26, 0.32);
+pub const BAND_SELECTED: (f32, f32) = (0.34, 0.32);
 
 /// The edge of a card `depth` (1, 2) behind a ref stack's top card on
 /// lane `i`: the lane's hue, stronger than a chip's fill so the edge reads

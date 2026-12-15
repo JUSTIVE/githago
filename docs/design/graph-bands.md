@@ -279,10 +279,10 @@ are plain `view()`s and not canvas paint, so their colour can transition
 
 | State | Band | Bar |
 |---|---|---|
-| Rest | `lane_band(lane, false)` (light 12 %, dark 16 % of the lane) | `lane(lane)` |
+| Rest | `lane_band(lane, false)` (light 18 %, dark 16 % of the lane) | `lane(lane)` |
 | Row hover | Unchanged. The `muted` wash shows through it and around it | Unchanged |
 | Row pressed | Unchanged. The `secondary` press shows through | Unchanged |
-| Selected | `lane_band(lane, true)` (26 % / 32 %) | Unchanged |
+| Selected | `lane_band(lane, true)` (34 % / 32 %) | Unchanged |
 | Focused (list has the keyboard) | As selected, with no ring | Unchanged |
 | Stash row | `stash_band(selected)` | `muted_foreground` |
 | Disabled | n/a | n/a |
@@ -303,13 +303,13 @@ No new colour in `theme.json`. Every fill derives from existing tokens.
 
 | Role | Light | Dark |
 |---|---|---|
-| `lane_band(i, false)` | `lane-i` at 12 % | `lane-i` at 16 % |
-| `lane_band(i, true)` | `lane-i` at 26 % | `lane-i` at 32 % |
-| `stash_band(false)` | `muted-foreground` (#7a7a84) at 12 % | `muted-foreground` (#8d8d97) at 16 % |
-| `stash_band(true)` | at 26 % | at 32 % |
+| `lane_band(i, false)` | `lane-i` at 18 % | `lane-i` at 16 % |
+| `lane_band(i, true)` | `lane-i` at 34 % | `lane-i` at 32 % |
+| `stash_band(false)` | `muted-foreground` (#7a7a84) at 18 % | `muted-foreground` (#8d8d97) at 16 % |
+| `stash_band(true)` | at 34 % | at 32 % |
 
-(`t::BAND = (0.12, 0.16)`, `t::BAND_SELECTED = (0.26, 0.32)`.) Over
-`selection` (#eaf0fe / #222a42) the 26 % / 32 % band is still a clear step
+(`t::BAND = (0.18, 0.16)`, `t::BAND_SELECTED = (0.34, 0.32)`; light raised from 12 % / 26 % on 2026-12-15 for a more saturated graph.) Over
+`selection` (#eaf0fe / #222a42) the 34 % / 32 % band is still a clear step
 from a neighbouring unselected band. Dark takes more alpha because the same
 share of a light hue over #161618 reads fainter.
 
@@ -354,7 +354,7 @@ The added ones carry `#[allow(dead_code)]` until the graph uses them.
 | **Many lanes** (crepe, about 60) | Pitch stays 30 and nodes 26 pt, with their letters. The column keeps its width (natural: ten lanes; capped to leave the summary 240 pt where the pane is narrow; or as dragged). Lanes past it are clipped under the message column's shadow, and their rows keep the bar and a band in the lane's tint (§2.4). |
 | **Many stashes** (crepe, 29) | A stash takes a lane (dashed, to its base) only when its base is loaded. The rest stand alone with a neutral band. The header reads `GRAPH`. |
 | **Search results** | Unlimited results: laid out and banded as the history. Limited results (`mark_only`): each mark on lane 0 with lane 0's band. Matched text lighting is unchanged. |
-| **Selected** | The `selection` wash from the graph column's trailing edge on (the refs and graph columns keep their ground), with the band deepened to 26 % / 32 %. |
+| **Selected** | The `selection` wash from the graph column's trailing edge on (the refs and graph columns keep their ground), with the band deepened to 34 % / 32 %. |
 | **Keyboard focus** | No ring on the selected row; the wash and the deepened band mark it. |
 | **HEAD** | The node with its `foreground` ring. Lines stop outside the ring. |
 | **Work in progress** | Hollow ring at 26 pt, dashed to HEAD, with no band or bar. |
