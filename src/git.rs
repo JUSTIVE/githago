@@ -342,6 +342,9 @@ pub struct Snapshot {
     pub local: Vec<Ref>,
     pub remote: Vec<Ref>,
     pub tags: Vec<Ref>,
+    /// The repository's default branch, which the Branch graph colors
+    /// take for the trunk ([`trunk_of`]).
+    pub trunk: Option<String>,
     pub stashes: Vec<Stash>,
     pub worktrees: Vec<Worktree>,
     /// A merge, rebase, cherry-pick, revert or `git am` under way
@@ -440,7 +443,8 @@ impl Snapshot {
                 let out = git(at, &["for-each-ref", REFS_FORMAT, "refs/heads", "refs/remotes", "refs/tags"])?;
                 let (mut local, remote, tags) = parse_refs(&out);
                 tracks(at, &out, &mut local);
-                Ok::<_, String>((local, remote, tags))
+                let trunk = trunk_of(&out, &local, &remote);
+                Ok::<_, String>((local, remote, tags, trunk))
             });
             let stashes = s.spawn(|| git(at, &["stash", "list", STASH_FORMAT]).map(|out| parse_stashes(&out)));
             let worktrees = s.spawn(|| git(at, &["worktree", "list", "--porcelain"]).map(|out| parse_worktrees(&out)));
@@ -450,7 +454,7 @@ impl Snapshot {
         // A repository with no commits has no history yet; that is not an error.
         let commits = commits.unwrap_or_default();
         let (staged, unstaged, files) = status?;
-        let (local, remote, tags) = refs?;
+        let (local, remote, tags, trunk) = refs?;
         let stashes = stashes.unwrap_or_default();
         let worktrees = worktrees.unwrap_or_default();
         let more = commits.len() >= limit;
@@ -469,6 +473,7 @@ impl Snapshot {
             local,
             remote,
             tags,
+            trunk,
             stashes,
             worktrees,
             operation,
@@ -480,7 +485,31 @@ impl Snapshot {
 /// field where a track would go, and the upstream's full name. Ahead /
 /// behind is not read here: git walks history for each tracking branch,
 /// on every load (see [`tracks`]).
-const REFS_FORMAT: &str = "--format=%(refname)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%1f%(upstream)";
+const REFS_FORMAT: &str = "--format=%(refname)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%1f%(upstream)%1f%(symref)";
+
+/// The default branch (docs/design/graph-colors.md, section 2.4): the one
+/// `<remote>/HEAD` points at, for the checked-out branch's upstream remote
+/// (`origin` with none), read from the refs listing `out` in
+/// [`REFS_FORMAT`]. Without it, the first of `main`, `master`, `develop`,
+/// `trunk` that exists locally or on a remote.
+pub fn trunk_of(out: &str, local: &[Ref], remote: &[Ref]) -> Option<String> {
+    let upstream = local.iter().find(|r| r.is_head).and_then(|r| r.upstream.as_deref());
+    let at = upstream.and_then(|u| remote.iter().find(|r| r.name == u)).and_then(|r| r.name.split_once('/')).map_or("origin", |(r, _)| r);
+    let head = format!("refs/remotes/{at}/HEAD");
+    let prefix = format!("refs/remotes/{at}/");
+    for line in out.lines() {
+        let f: Vec<&str> = line.split('\x1f').collect();
+        if f.first() == Some(&head.as_str())
+            && let Some(name) = f.get(6).and_then(|t| t.strip_prefix(prefix.as_str())).filter(|n| !n.is_empty())
+        {
+            return Some(name.to_owned());
+        }
+    }
+    ["main", "master", "develop", "trunk"]
+        .into_iter()
+        .find(|n| local.iter().any(|r| r.name == *n) || remote.iter().any(|r| r.name.split_once('/').is_some_and(|(_, name)| name == *n)))
+        .map(str::to_owned)
+}
 
 /// Ahead / behind for each local branch with an upstream, from a cache
 /// keyed by (branch tip, upstream tip): a pair is counted once, and only
@@ -2887,6 +2916,21 @@ mod tests {
         assert!(local[0].is_head);
         assert_eq!(remote.len(), 1);
         assert_eq!(tags[0].name, "v1");
+    }
+
+    #[test]
+    fn the_trunk_is_what_the_remote_head_points_at_else_a_usual_name() {
+        let out = "refs/heads/feature\x1fa\x1f*\x1forigin/feature\x1f\x1f\x1f\n\
+                   refs/remotes/origin/HEAD\x1fa\x1f \x1f\x1f\x1f\x1frefs/remotes/origin/develop\n\
+                   refs/remotes/origin/develop\x1fa\x1f \x1f\x1f\x1f\x1f\n";
+        let (local, remote, _) = parse_refs(out);
+        assert_eq!(trunk_of(out, &local, &remote).as_deref(), Some("develop"));
+        let out = "refs/heads/master\x1fa\x1f*\x1f\x1f\x1f\x1f\nrefs/heads/work\x1fa\x1f \x1f\x1f\x1f\x1f\n";
+        let (local, remote, _) = parse_refs(out);
+        assert_eq!(trunk_of(out, &local, &remote).as_deref(), Some("master"));
+        let out = "refs/heads/work\x1fa\x1f*\x1f\x1f\x1f\x1f\n";
+        let (local, remote, _) = parse_refs(out);
+        assert_eq!(trunk_of(out, &local, &remote), None);
     }
 
     #[test]

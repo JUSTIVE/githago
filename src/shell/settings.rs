@@ -14,7 +14,7 @@ use nsh_core::prelude::*;
 use crate::git::PullStrategy;
 use crate::github::SignIn;
 use crate::prefs::{Prefs, prefs};
-use crate::settings::{AUTO_FETCH_MINUTES, Appearance, AuthorDisplay, Page};
+use crate::settings::{AUTO_FETCH_MINUTES, Appearance, AuthorDisplay, GraphColors, Page};
 use crate::store::Load;
 use crate::ui::controls::{
     Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, page_list, radio, remote_row, repository_row, setting,
@@ -189,6 +189,17 @@ fn appearance(prefs: Prefs) -> View {
         move |i| prefs.update(|s| s.author_display = AuthorDisplay::ALL[i]),
         None,
     );
+    let colors_selected = move || {
+        let chosen = prefs.get(|s| s.graph_colors);
+        GraphColors::ALL.iter().position(|a| *a == chosen).unwrap_or(0)
+    };
+    let colors_mode = choice(
+        "Graph colors",
+        GraphColors::ALL.into_iter().map(|a| (None, a.name(), a.hint())).collect(),
+        colors_selected,
+        move |i| prefs.update(|s| s.graph_colors = GraphColors::ALL[i]),
+        None,
+    );
     let stashes = switch(
         "Stashes in history",
         Some("Show each stash as a row off the commit it was made on."),
@@ -209,6 +220,7 @@ fn appearance(prefs: Prefs) -> View {
             setting("Accent", None, view().gap(zpx(8.0)).child(swatches).child(name)),
             setting("Zoom", Some("Makes everything in the window larger or smaller. ⌘+ and ⌘− step through these; ⌘0 is 100%."), zoom_mode),
             setting("Author column", Some("How authors appear in the commit history."), author_mode),
+            setting("Graph colors", Some("What a color in the commit graph follows: its lane, its branch, or its author."), colors_mode),
             view().child(stashes),
             view().child(worktrees),
         ],

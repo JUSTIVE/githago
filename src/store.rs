@@ -507,6 +507,9 @@ struct Weaving {
     wips: Signal<Vec<git::WorktreeWip>>,
     /// The setting alone: whether status passes run.
     wips_setting: Memo<bool>,
+    /// What each row is colored by (Settings ▸ Graph colors), worked out
+    /// once with the rows: not by the selection, the scroll or the zoom.
+    inks: Memo<graph::Inks>,
 }
 
 /// The selected stash: its commit id (the stash pane, its diff), by id,
@@ -706,11 +709,44 @@ impl Store {
             }
             found
         });
+        let color_by = computed(move || settings.map_or_else(Default::default, |s| s.with(|s| s.graph_colors)));
+        let inks = computed(move || {
+            use crate::settings::GraphColors;
+            let mode = color_by.get();
+            // Rows of a limited search are marks on one lane: no branch.
+            let limited = search.shown.with(|r| r.as_ref().is_some_and(|r| r.query.limited()));
+            if mode == GraphColors::Depth || (limited && mode == GraphColors::Branch) {
+                return graph::Inks::Depth;
+            }
+            let mut out = graph::Inks::Depth;
+            snapshot.with(|snap| {
+                let remotes: Vec<String> = snap.remote.iter().map(|r| r.name.clone()).collect();
+                rows.with(|rows| {
+                    listed(&mut |commits| {
+                        let metas: Vec<graph::Meta<'_>> = commits
+                            .iter()
+                            .map(|c| graph::Meta {
+                                id: &c.id,
+                                parents: &c.parents,
+                                refs: &c.refs,
+                                email: &c.email,
+                                author: &c.author,
+                                summary: &c.summary,
+                                stash: c.stash.is_some(),
+                                wip: c.worktree.is_some(),
+                            })
+                            .collect();
+                        out = graph::inks(mode, rows, &metas, snap.trunk.as_deref(), &remotes, crate::ui::controls::hue_of);
+                    });
+                });
+            });
+            out
+        });
         let diff_options = computed(move || settings.map_or_else(DiffOptions::default, |s| s.with(|s| s.diff)));
         let this = Self {
             dir: stored(dir),
             snapshot,
-            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting }),
+            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting, inks }),
             rows,
             lanes,
             loading: signal(false),
@@ -1759,6 +1795,11 @@ impl Store {
 
     /// The repository's key in the per-repository gate: its top level,
     /// or the folder opened before it has been read.
+    /// What each row is colored by (Settings ▸ Graph colors).
+    pub fn inks(&self) -> Memo<graph::Inks> {
+        self.weaving.with(|w| w.inks)
+    }
+
     fn repo_key(&self) -> PathBuf {
         let root = self.root();
         if root.as_os_str().is_empty() { self.dir.with(|d| d.clone()) } else { root }

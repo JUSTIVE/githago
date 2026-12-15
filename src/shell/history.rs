@@ -311,6 +311,8 @@ pub fn format_date(secs: i64) -> String {
 struct RowInfo {
     id: SharedString,
     row: Row,
+    /// What the row's graph is colored by (Settings ▸ Graph colors).
+    ink: graph::RowInk,
     summary: SharedString,
     author: SharedString,
     initials: SharedString,
@@ -331,7 +333,7 @@ struct RowInfo {
     tip: SharedString,
     /// The row is another worktree's work in progress
     /// (docs/design/worktree-wip.md); `stash` is set too, for the graph.
-    /// `band_lane` is its HEAD commit's lane, which colours its band, bar
+    /// `band_lane` is its HEAD commit's ink, which colours its band, bar
     /// and chip; `name` is the folder, `path` the worktree, `on` the short
     /// sha it is on and `changed` the count `git status` printed.
     wip: bool,
@@ -344,16 +346,19 @@ struct RowInfo {
 
 fn row_info(store: Store, index: usize) -> Option<RowInfo> {
     let row = store.rows.with(|r| r.get(index).copied())?;
+    let ink = store.inks().with(|i| i.row_ink(index, &row));
     let (remote, more) = store.snapshot.with(|s| (s.remote.clone(), s.more));
     store.with_listed(|commits| {
         let c = commits.get(index)?;
         if let Some(s) = &c.stash {
-            return Some(stash_info(commits, c, s, row, more));
+            return Some(stash_info(commits, c, s, row, ink, more));
         }
         if let Some(w) = &c.worktree {
             let below = commits.iter().skip(index + 1).position(|x| x.id == w.head).map(|j| index + 1 + j);
-            let band_lane = below.and_then(|j| store.rows.with(|r| r.get(j).map(|r| r.lane as usize))).unwrap_or(row.lane as usize);
-            return Some(worktree_info(c, w, row, band_lane));
+            let band_lane = below
+                .and_then(|j| store.rows.with(|r| r.get(j).map(|r| store.inks().with(|i| i.row_ink(j, r).node()))))
+                .unwrap_or_else(|| ink.node());
+            return Some(worktree_info(c, w, row, ink, band_lane));
         }
         let chips = c.decorations(&remote);
         let head = c.is_head();
@@ -380,6 +385,7 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
         Some(RowInfo {
             id: c.id.clone().into(),
             row,
+            ink,
             summary: c.summary.clone().into(),
             author: c.author.clone().into(),
             initials: controls::initials(&c.author).into(),
@@ -402,7 +408,14 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
 /// What a stash's row shows: no author, its message for the summary and
 /// the branch it was made on after it, and for the screen reader where it was
 /// made (`Stash stash@{0}, try it, on main, 2026-03-04, made on 1a2b3c4`).
-fn stash_info(commits: &[crate::git::Commit], c: &crate::git::Commit, s: &crate::git::Stash, row: Row, more: bool) -> RowInfo {
+fn stash_info(
+    commits: &[crate::git::Commit],
+    c: &crate::git::Commit,
+    s: &crate::git::Stash,
+    row: Row,
+    ink: graph::RowInk,
+    more: bool,
+) -> RowInfo {
     let date = format_date(c.time);
     let branch = s.branch().filter(|b| !b.starts_with('(')).unwrap_or_default();
     // The base's id is known even when its page is not loaded (or it is
@@ -419,6 +432,7 @@ fn stash_info(commits: &[crate::git::Commit], c: &crate::git::Commit, s: &crate:
     RowInfo {
         id: c.id.clone().into(),
         row,
+        ink,
         summary: s.label().into(),
         date: date.into(),
         short: c.short_id().to_owned().into(),
@@ -434,7 +448,7 @@ fn stash_info(commits: &[crate::git::Commit], c: &crate::git::Commit, s: &crate:
 /// What another worktree's work in progress row shows, and for the screen
 /// reader (`Work in progress in worktree app, 3 changed files, on 1a2b3c4,
 /// branch main`).
-fn worktree_info(c: &crate::git::Commit, w: &crate::git::WorktreeWip, row: Row, band_lane: usize) -> RowInfo {
+fn worktree_info(c: &crate::git::Commit, w: &crate::git::WorktreeWip, row: Row, ink: graph::RowInk, band_lane: usize) -> RowInfo {
     let on: String = w.head.chars().take(7).collect();
     let branch = w.branch.clone().unwrap_or_default();
     let files = if w.changed == 1 { "1 changed file".to_owned() } else { format!("{} changed files", w.changed) };
@@ -444,6 +458,7 @@ fn worktree_info(c: &crate::git::Commit, w: &crate::git::WorktreeWip, row: Row, 
     RowInfo {
         id: c.id.clone().into(),
         row,
+        ink,
         summary: "// WIP".into(),
         chips: c.decorations(&[]),
         label: label.into(),
@@ -539,6 +554,7 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, e
     let lane = info.row.lane as usize;
     let (x, m) = (geo.x(lane), geo.mid());
     let ink = move |i: usize| color(t::lane(i));
+    let node_ink = info.ink.node();
     // A stash is neutral: its mark, its connector and its ref line.
     let muted = color(if selected { theme().foreground } else { theme().muted_foreground });
     let quiet = color(theme().muted_foreground);
@@ -555,7 +571,7 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, e
                 .begin_path()
                 .move_to(0.0, m)
                 .line_to(x - geo.edge, m)
-                .stroke_color(if stash { quiet } else { ink(lane) })
+                .stroke_color(if stash { quiet } else { ink(node_ink) })
                 .line_width(g::REF_LINE)
                 .stroke(),
             enter,
@@ -566,7 +582,7 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, e
         p = if s.dashed {
             stroke_path(p.line_dash(&[px(g::DASH), px(g::DASH)]).stroke_color(quiet), s.start, &s.segs).line_dash(&[])
         } else {
-            stroke_path(p.stroke_color(ink(s.lane)), s.start, &s.segs)
+            stroke_path(p.stroke_color(ink(info.ink.of(s.flow))), s.start, &s.segs)
         };
     }
     if wip_above != WipLine::None {
@@ -616,7 +632,7 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, e
             .line_dash(&[]);
     } else if merge {
         // A merge is a small solid dot in its lane's colour.
-        p = p.fill_color(ink(lane)).begin_path().arc(x, m, g::MERGE_DOT / 2.0, 0.0, TAU).fill();
+        p = p.fill_color(ink(node_ink)).begin_path().arc(x, m, g::MERGE_DOT / 2.0, 0.0, TAU).fill();
     }
     if info.head {
         p = p
@@ -649,7 +665,7 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
             let geo = g::geometry(i.head, false);
             let lane = i.row.lane as usize;
             let d = g::mark(false);
-            Some((geo.x(lane) - d / 2.0, geo.mid() - d / 2.0, d, lane, i.hue, i.initials.clone()))
+            Some((geo.x(lane) - d / 2.0, geo.mid() - d / 2.0, d, i.ink.node(), i.hue, i.initials.clone()))
         })
         .map(|(x, y, d, lane, hue, letters)| Node { x, y, d, lane, hue, letters })
     });
@@ -996,7 +1012,7 @@ fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, 
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let chips = computed(move || {
-        info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.band_lane.unwrap_or(i.row.lane as usize))).unwrap_or_default())
+        info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.band_lane.unwrap_or_else(|| i.ink.node()))).unwrap_or_default())
     });
     let wip_above = computed(move || wip_line(store, at.index()));
     // One memo per row: a new selection reruns the bindings of the row it
@@ -1214,7 +1230,7 @@ fn row_band(info: Memo<Option<RowInfo>>, fit: Fit, selected: Memo<bool>, enter: 
                 let geo = g::geometry(false, false);
                 match i.band_lane {
                     Some(band) => (geo.x(i.row.lane as usize), band, false),
-                    None => (geo.x(i.row.lane as usize), i.row.lane as usize, i.stash),
+                    None => (geo.x(i.row.lane as usize), i.ink.node(), i.stash),
                 }
             })
         })
@@ -1285,7 +1301,7 @@ fn row_bar(info: Memo<Option<RowInfo>>, fit: Fit, enter: Option<Parts>) -> View 
                     |i| match (i.band_lane, i.stash) {
                         (Some(band), _) => t::lane(band),
                         (None, true) => theme().muted_foreground,
-                        (None, false) => t::lane(i.row.lane as usize),
+                        (None, false) => t::lane(i.ink.node()),
                     },
                 )
             })

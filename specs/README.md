@@ -206,6 +206,11 @@ everystate -config WorktreeReadLimit.cfg WorktreeReadLimit.tla            # a su
 everystate -config WorktreeReadLimitAsWritten.cfg WorktreeReadLimit.tla   # the code (R2, pruned to the pass's candidates): must exit 12 (FirstOnly, open finding)
 everystate -config WorktreeKeyStep.cfg WorktreeKeyStep.tla                 # a suggested fix (wait for a commit past the anchor): passes
 everystate -config WorktreeKeyStepAsWritten.cfg WorktreeKeyStep.tla        # the code (wait for the listed length): must exit 12 (StepMoves, open finding)
+everystate GraphInkBranch.tla                                              # a suggested fix (best-ranking strand at a branch point; the trunk's name ranks 0 from a merge subject): passes
+everystate -config GraphInkBranchAsWritten.cfg GraphInkBranch.tla          # the code (graph::inks, Branch): must exit 12 (TrunkIsLaneZero, open finding)
+everystate -config GraphInkBranchJoin.cfg GraphInkBranch.tla               # the code's branch-point rule alone: must exit 12 (TrunkIsLaneZero, open finding)
+everystate -config GraphInkBranchSubject.cfg GraphInkBranch.tla            # the code's subject rank alone: must exit 12 (TrunkIsLaneZero, open finding)
+everystate -config GraphInkBranchRenameAlways.cfg GraphInkBranch.tla       # mutation (a ref always renames the strand): must exit 12
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -218,6 +223,7 @@ mean something.
 
 | Model | Code | Promise | Last checked |
 |---|---|---|---|
+| `GraphInkBranch` | `graph::inks` in Branch mode (`Lanes.strands`, `best`, `named`, the `state.live(lane)` continue, the rank-guarded rename, the fork-out naming through `by_id` / `merge_branch`), over the rows of `graph::layout_kinds` (`src/graph.rs`); docs/design/graph-colors.md 2.3 | under Graph colors › Branch, every commit of the trunk is `lane-0` and no other branch is | 2026-12-15, Graph colors (uncommitted on `e6e257d`), Lanes = 3, Trunk + 2 features: `GraphInkBranch.cfg` (a fix) passes (3,718 distinct states; also at Lanes = 4: 48,334); `GraphInkBranchAsWritten.cfg` (the code) exits 12 on `TrunkIsLaneZero`, and so do `GraphInkBranchJoin.cfg` and `GraphInkBranchSubject.cfg` (each path alone) and `GraphInkBranchRenameAlways.cfg` (mutation). Re-review round 2: the code now takes the best-ranking strand at a branch point (JoinBest = TRUE) but still ranks a subject-named trunk 2 (TrunkByName = FALSE), so it matches `GraphInkBranchSubject.cfg`, which still exits 12; `GraphInkBranch.cfg` passes, `GraphInkBranchJoin.cfg` and `GraphInkBranchAsWritten.cfg` (the old join rule) still exit 12, `GraphInkBranchRenameAlways.cfg` exits 12. One row is one step (the pass is sequential); left out: stashes (NEUTRAL, rank 3, never ranks above a branch), WIP rows (skipped), hue collisions, Author mode, paging (`by_id` sees only loaded rows) |
 | `WorktreePass` | `Store::worktree_pass` (`Marks.wip_pass`: `again`, `asked`, `took`), its call in `refresh_focusing` on an applied read with `origin == Origin::Refresh`, `Store::refresh` / `Store::reread`, `follow_worktrees`; `git::worktree_candidates`, `listed_worktrees`, `read_worktree_wips` (`src/store.rs`, `src/git.rs`); docs/design/worktree-wip.md 2.6 | a status pass over the other worktrees starts within 30 s of the last, for the same worktrees and HEADs, only when the user pressed Refresh (the cost bound); once nothing is loading, a worktree's row hangs on the commit the worktree is on | 2026-12-14, worktree WIP rows (uncommitted on `6eaca9a`), one dirty worktree, MaxHead = 3, MaxT = 4, Window = 2: `WorktreePass.cfg` (a fix) passes (4,905 distinct states; also at MaxHead = 4, MaxT = 6: 21,854); `WorktreePassAsWritten.cfg` (the code) exits 12 on `Throttled`, `WorktreePassAsWrittenStale.cfg` (the code) on `OnHead`, `WorktreePassNoKeyAgain.cfg` (the fix without the rerun on a changed key) on `OnHead`; re-review round 2: the code now matches `WorktreePass.cfg` (ForceOps = FALSE, AgainOnKey = TRUE, RerunForced = FALSE; `Window` stands for max(30 s, 10 x the last pass)), which passes (exit 0); the three others still exit 12. Reads are one at a time (their order is `StoreRefresh`'s); the setting, closed tabs, timeouts, the changed count and W leaving the candidates (see `WorktreePassGone`) are left out |
 | `WorktreePassGone` | `Store::worktree_pass`, its `candidates.is_empty()` branch, the pass's landing (`wips.set(found)`) (`src/store.rs`); `git::listed_worktrees` | once nothing is loading, a worktree has a row only while it is a listed candidate (and then on its HEAD) | 2026-12-14, re-review round 2 of worktree WIP rows, MaxHead = 2: `WorktreePassGone.cfg` (a fix: the empty branch sets `again` while a pass runs) passes (72 distinct states); `WorktreePassGoneAsWritten.cfg` (the code) exits 12 on `OnList`. Re-review round 3: the code now matches `WorktreePassGone.cfg` (exit 0); `WorktreePassGoneAsWritten.cfg` still exits 12. No throttle (that is `WorktreePass`'s); one other worktree; W never comes back (see `WorktreePassReturn`) |
 | `WorktreePassReturn` | as `WorktreePassGone`, plus the round-3 `p.key = Vec::new()` while running, and `git::read`'s `worktrees.unwrap_or_default()` | as `WorktreePassGone`, with W listed again at the same HEAD after a read that listed no candidate | 2026-12-14, re-review round 3, MaxHead = 2: `WorktreePassReturn.cfg` (a fix: the empty branch always forgets the key) passes (245 distinct states); `WorktreePassReturnAsWritten.cfg` (the code) exits 12 on `OnList`. Round 4: the code now matches `WorktreePassReturn.cfg` (EmptyKeyAlways = TRUE; the empty branch clears `key` and `started` whether or not a pass runs), which passes; `WorktreePassReturnAsWritten.cfg` still exits 12. Round 5: rerun, same results (exit 0 / 12); its `FinishPass` sets `wipHead` even for a pass whose key was forgotten, which the code no longer does (R3): that landing is modelled in `WorktreePassLand`. The 30 s throttle is abstracted as "an unchanged key starts no pass" (true for 30 s, and later only if some read applies) |
@@ -302,6 +308,40 @@ header). `Store::refresh` reads `Loads.limit` as it starts (`HistoryPage`);
 its generations are unchanged (`StoreRefresh`).
 
 ## Open findings
+
+- **GraphInkBranch: a feature newer than the trunk's tip paints the trunk
+  below their branch point in the feature's hue** (blocker; Graph colors,
+  uncommitted on `e6e257d`; fixed in re-review round 2). `graph::layout_kinds` gives a commit several
+  lanes wait for the lowest of them, and `graph::inks` carries that lane's
+  strand on (`state.strands[lane]`); the other lanes end. When a feature
+  tip is newer than `develop`'s, the feature opens lane 0 and `develop`
+  lane 1; at the develop commit both wait for, lane 0's `feature/z` strand
+  (rank 1) goes on and `develop` (rank 0) ends, so every trunk commit
+  below is `feature/z`'s hue for the rest of the history.
+  `GraphInkBranchJoin.cfg`, exit 12 on `TrunkIsLaneZero`: Tip(f1) in lane
+  1, Tip(develop) in lane 2, Join({1, 2}) keeps f1. Reproduced in Rust
+  (scratch copy): `z(feature/z)->x`, `d(develop)->x`, `x->base`: nodes
+  `[2, 0, 2, 2]`, the trunk's `x` and `base` in feature/z's hue. Fix: at a
+  live lane, take the best-ranking strand among `row.lane` and
+  `row.merges_in & !row.dashed` (`GraphInkBranch.cfg` passes; the scratch
+  copy passes all 235 lib tests with it). Fixed in re-review round 2:
+  `inks` takes the best-ranking live strand among `lane` and
+  `merges_in & !dashed`; the code now matches JoinBest = TRUE, and a
+  three-way probe (`z(feature/z)`, `y(feature/y)`, `d(develop)` -> `x`)
+  gives nodes `[2, 1, 0, 0, 0]`.
+
+- **GraphInkBranch: a merge subject naming the trunk ranks 2, so a branch
+  ref lower down recolours trunk commits** (minor; same change). `git pull`
+  on develop makes `Merge branch 'develop' of ... into develop`; its second
+  parent has no ref, so the fork-out strand is named `develop` by
+  `merge_branch` at rank 2 (`lane-0`). A commit further down that lane with
+  any branch ref (a `release/1` cut there) ranks 1 and renames it.
+  `GraphInkBranchSubject.cfg`, exit 12: Tip(develop), Fork(1, develop,
+  subject), Ref(2, f1). Reproduced in Rust: nodes `[0, 0, 0, 4, 0]`, the
+  trunk's `r2` in release/1's hue. Fix: rank the trunk's name 0 from a
+  subject too (`rank: if trunk == Some(name) { 0 } else { 2 }`). Still open in
+  re-review round 2 (same probe, nodes `[0, 0, 0, 4, 0]`; the code is
+  `GraphInkBranchSubject.cfg`, exit 12).
 
 - **WorktreePass: every operation, tab switch and page forces a status pass**
   (major; worktree WIP rows, uncommitted on `6eaca9a`; fixed in review round 2: `Origin::Refresh`, `Store::reread`, `WorktreePass.cfg` exit 0). `refresh_focusing`

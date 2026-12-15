@@ -4,6 +4,7 @@
 //! | value | shows |
 //! |---|---|
 //! | `history` (or unset) | the history and the work in progress |
+//! | `history-branch`, `history-author` | the history with Graph colors set to Branch or Author for the run (docs/design/graph-colors.md) |
 //! | `commit` | the newest commit selected, its details on the right |
 //! | `diff` | the first changed file's diff, or else the newest commit's |
 //! | `split` | the same diff, side by side |
@@ -82,6 +83,15 @@ pub fn apply_root() {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
     if scene.starts_with("rail-collapsed") || scene == "open-recents" {
         rail_scene(&scene);
+        return;
+    }
+    if let Some(by) = scene.strip_prefix("history-") {
+        let by = match by {
+            "branch" => crate::settings::GraphColors::Branch,
+            "author" => crate::settings::GraphColors::Author,
+            _ => return,
+        };
+        crate::prefs::prefs().update(move |s| s.graph_colors = by);
         return;
     }
     if scene == "zoom-pill" {

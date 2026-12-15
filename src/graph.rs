@@ -4,6 +4,8 @@
 //! column runs along the row's middle and turns a quarter circle into its
 //! vertical, so the graph reads as curves rather than elbows.
 
+use std::collections::{HashMap, HashSet};
+
 /// The most lanes drawn; a lane past it is folded into the last.
 pub const MAX_LANES: usize = 64;
 
@@ -355,10 +357,25 @@ pub enum Kind {
     Curve,
 }
 
-/// One stroke of a row, in lane `lane`'s colour.
+/// Whose ink a stroke is drawn in: the rule is that a line takes the
+/// colour of the commit it leaves from (docs/design/graph-colors.md,
+/// section 2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    /// The ink that enters the row from its top edge in lane `i`.
+    Above(usize),
+    /// The ink lane `i` carries out of the row's bottom edge.
+    Below(usize),
+    /// This row's commit.
+    Node,
+}
+
+/// One stroke of a row, in lane `lane`'s colour (or, by `flow`, another
+/// one's: see [`RowInk`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
     pub lane: usize,
+    pub flow: Flow,
     /// A stash's connector: drawn dashed, in the muted ink, not the lane's.
     pub dashed: bool,
     pub kind: Kind,
@@ -374,16 +391,22 @@ pub fn strokes(row: &Row, g: Geometry) -> Vec<Stroke> {
     let (h, m, xl) = (g.row_h, g.mid(), g.x(lane));
     let mut out = Vec::new();
     let dashed = |i: usize| row.dashed & bit(i) != 0;
-    let line =
-        |at: usize, from: P, to: P, dashed: bool| Stroke { lane: at, dashed, kind: Kind::Line, start: from, segs: vec![Seg::Line(to)] };
+    let line = |at: usize, flow: Flow, from: P, to: P, dashed: bool| Stroke {
+        lane: at,
+        flow,
+        dashed,
+        kind: Kind::Line,
+        start: from,
+        segs: vec![Seg::Line(to)],
+    };
     for i in lanes_of(row.top | row.bottom).filter(|&i| row.passes(i)) {
-        out.push(line(i, (g.x(i), 0.0), (g.x(i), h), dashed(i)));
+        out.push(line(i, Flow::Above(i), (g.x(i), 0.0), (g.x(i), h), dashed(i)));
     }
     if row.top & bit(lane) != 0 {
-        out.push(line(lane, (xl, 0.0), (xl, m - g.edge), dashed(lane) && !row.stash));
+        out.push(line(lane, Flow::Above(lane), (xl, 0.0), (xl, m - g.edge), dashed(lane) && !row.stash));
     }
     if row.bottom & bit(lane) != 0 {
-        out.push(line(lane, (xl, m + g.edge), (xl, h), row.stash || (row.wip && dashed(lane))));
+        out.push(line(lane, Flow::Node, (xl, m + g.edge), (xl, h), row.stash || (row.wip && dashed(lane))));
     }
     for j in lanes_of(row.merges_in) {
         out.push(Stroke { dashed: dashed(j), ..join(g, lane, j, true) });
@@ -421,7 +444,7 @@ fn join(g: Geometry, lane: usize, j: usize, above: bool) -> Stroke {
         if (bend.0 - edge.0).abs() > f32::EPSILON {
             segs.push(Seg::Line(edge));
         }
-        Stroke { lane: j, dashed: false, kind: Kind::Curve, start: (xj, 0.0), segs }
+        Stroke { lane: j, flow: Flow::Above(j), dashed: false, kind: Kind::Curve, start: (xj, 0.0), segs }
     } else {
         // From the node's edge along the middle, turning down lane j.
         let mut segs = Vec::new();
@@ -432,8 +455,279 @@ fn join(g: Geometry, lane: usize, j: usize, above: bool) -> Stroke {
         if m + ry < h {
             segs.push(Seg::Line((xj, h)));
         }
-        Stroke { lane: j, dashed: false, kind: Kind::Curve, start: edge, segs }
+        Stroke { lane: j, flow: Flow::Below(j), dashed: false, kind: Kind::Curve, start: edge, segs }
     }
+}
+
+/// How many hues the palette has (`lane-0` to `lane-7`).
+pub const PALETTE: usize = 8;
+
+/// One row's ink: the palette index of its commit, and of every lane that
+/// enters it from its top edge (3 bits a lane, 16 lanes to a word).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ink {
+    pub node: u8,
+    pub above: [u64; 4],
+}
+
+fn get3(words: &[u64; 4], lane: usize) -> usize {
+    let i = lane.min(MAX_LANES - 1);
+    ((words[i / 16] >> ((i % 16) * 3)) & 7) as usize
+}
+
+fn set3(words: &mut [u64; 4], lane: usize, ink: u8) {
+    let i = lane.min(MAX_LANES - 1);
+    let (w, sh) = (i / 16, (i % 16) * 3);
+    words[w] = (words[w] & !(7 << sh)) | (u64::from(ink & 7) << sh);
+}
+
+/// The colours of every row of the history, worked out once when the
+/// rows are built (docs/design/graph-colors.md, section 2.5). Depth keeps
+/// nothing: its ink is the lane.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Inks {
+    #[default]
+    Depth,
+    /// One [`Ink`] per row, then one more: the lanes below the last row.
+    Colored(Vec<Ink>),
+}
+
+impl Inks {
+    /// What row `index`, laid out as `row`, is drawn in.
+    pub fn row_ink(&self, index: usize, row: &Row) -> RowInk {
+        match self {
+            Inks::Colored(v) if index < v.len().saturating_sub(1) => {
+                RowInk { colored: true, node: v[index].node, above: v[index].above, below: v[index + 1].above }
+            }
+            _ => RowInk { colored: false, node: row.lane, ..RowInk::default() },
+        }
+    }
+}
+
+/// The inks one row is painted with: [`Inks::row_ink`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RowInk {
+    colored: bool,
+    node: u8,
+    above: [u64; 4],
+    below: [u64; 4],
+}
+
+impl RowInk {
+    /// The commit's palette index.
+    pub fn node(&self) -> usize {
+        usize::from(self.node)
+    }
+
+    /// The ink of `flow`'s stroke.
+    pub fn of(&self, flow: Flow) -> usize {
+        match flow {
+            Flow::Node => self.node(),
+            Flow::Above(i) if self.colored => get3(&self.above, i),
+            Flow::Below(i) if self.colored => get3(&self.below, i),
+            Flow::Above(i) | Flow::Below(i) => i,
+        }
+    }
+}
+
+/// One commit as the colour pass reads it.
+pub struct Meta<'a> {
+    pub id: &'a str,
+    pub parents: &'a [String],
+    /// The refs that point here, as git decorates them.
+    pub refs: &'a [String],
+    pub email: &'a str,
+    pub author: &'a str,
+    pub summary: &'a str,
+    pub stash: bool,
+    pub wip: bool,
+}
+
+/// A named line of commits carried down a lane: how it ranks (0 the
+/// trunk, 1 a branch, 2 a merge's branch, 3 unnamed) and its ink.
+#[derive(Clone, Copy)]
+struct Strand {
+    rank: u8,
+    ink: u8,
+}
+
+const NO_STRAND: Strand = Strand { rank: u8::MAX, ink: 0 };
+const NEUTRAL: Strand = Strand { rank: 3, ink: 0 };
+
+/// Each distinct name, e-mail or id hashed once.
+struct Hues<'a> {
+    cache: HashMap<&'a str, usize>,
+    hue: fn(&str) -> usize,
+}
+
+impl<'a> Hues<'a> {
+    fn get(&mut self, key: &'a str) -> usize {
+        let hue = self.hue;
+        *self.cache.entry(key).or_insert_with(|| hue(key))
+    }
+
+    /// A name's ink among `lane-1` to `lane-7`.
+    fn other(&mut self, key: &'a str) -> u8 {
+        (1 + self.get(key) % (PALETTE - 1)) as u8
+    }
+}
+
+struct Lanes {
+    strands: [Strand; MAX_LANES],
+    packed: [u64; 4],
+}
+
+impl Lanes {
+    fn set(&mut self, lane: usize, s: Strand) {
+        let i = lane.min(MAX_LANES - 1);
+        self.strands[i] = s;
+        set3(&mut self.packed, i, s.ink);
+    }
+
+    fn live(&self, lane: usize) -> bool {
+        self.strands[lane.min(MAX_LANES - 1)].rank != u8::MAX
+    }
+}
+
+/// The branch a ref names: a local branch, or a remote one without its
+/// remote. Tags and `HEAD` name none.
+fn branch_name<'a>(r: &'a str, remotes: &HashSet<&str>) -> Option<&'a str> {
+    let r = r.strip_prefix("HEAD -> ").unwrap_or(r);
+    if r == "HEAD" || r.ends_with("/HEAD") || r.starts_with("tag: ") {
+        return None;
+    }
+    if remotes.contains(r) {
+        return r.split_once('/').map(|(_, n)| n);
+    }
+    Some(r)
+}
+
+/// The branch a merge commit's subject names:
+/// `Merge pull request #N from owner/<name>`, `Merge branch '<name>' …`,
+/// `Merge remote-tracking branch '<remote>/<name>'`.
+pub fn merge_branch(subject: &str) -> Option<&str> {
+    fn quoted(rest: &str) -> Option<&str> {
+        rest.split('\'').nth(1).filter(|n| !n.is_empty())
+    }
+    let name = if let Some(rest) = subject.strip_prefix("Merge pull request #") {
+        rest.split_once(" from ")?.1.split_whitespace().next()?.split_once('/')?.1
+    } else if let Some(rest) = subject.strip_prefix("Merge remote-tracking branch ") {
+        quoted(rest)?.split_once('/')?.1
+    } else {
+        quoted(subject.strip_prefix("Merge branch ")?)?
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+/// Colours the rows by `mode` (docs/design/graph-colors.md, section 2.3).
+/// `rows` and `metas` are the history's, newest first, in step; `trunk` is
+/// the default branch, `remotes` the remote branches' names (`origin/x`),
+/// and `hue` the stable hash a name or e-mail takes its colour from. One
+/// pass, with each distinct name hashed once.
+pub fn inks<'a>(
+    mode: crate::settings::GraphColors,
+    rows: &[Row],
+    metas: &'a [Meta<'a>],
+    trunk: Option<&str>,
+    remotes: &[String],
+    hue: fn(&str) -> usize,
+) -> Inks {
+    use crate::settings::GraphColors;
+    if mode == GraphColors::Depth || rows.len() != metas.len() {
+        return Inks::Depth;
+    }
+    let branch = mode == GraphColors::Branch;
+    let remote_set: HashSet<&str> = if branch { remotes.iter().map(String::as_str).collect() } else { HashSet::new() };
+    let by_id: HashMap<&str, usize> = if branch { metas.iter().enumerate().map(|(i, m)| (m.id, i)).collect() } else { HashMap::new() };
+    let mut hues = Hues { cache: HashMap::new(), hue };
+    // The highest-ranking branch at a commit: the trunk, else the first by name.
+    let best = |refs: &'a [String]| -> Option<(u8, &'a str)> {
+        let mut best: Option<(u8, &str)> = None;
+        for n in refs.iter().filter_map(|r| branch_name(r, &remote_set)) {
+            let cand = (u8::from(trunk != Some(n)), n);
+            if best.is_none_or(|b| cand < b) {
+                best = Some(cand);
+            }
+        }
+        best
+    };
+    // The colour of a branch: the trunk's is lane-0, the others' 1 to 7.
+    let named = |hues: &mut Hues<'a>, name: &'a str| -> u8 { if trunk == Some(name) { 0 } else { hues.other(name) } };
+    let mut state = Lanes { strands: [NO_STRAND; MAX_LANES], packed: [0; 4] };
+    let mut want: [Option<&str>; MAX_LANES] = [None; MAX_LANES];
+    let mut out = Vec::with_capacity(rows.len() + 1);
+    for (row, m) in rows.iter().zip(metas) {
+        let above = state.packed;
+        if m.wip {
+            out.push(Ink { node: 0, above });
+            continue;
+        }
+        let lane = (row.lane as usize).min(MAX_LANES - 1);
+        let (node, carried) = if m.stash {
+            (0, NEUTRAL)
+        } else if branch {
+            let mut strand = if state.live(lane) {
+                // Several lanes may wait for this commit: the best-ranking
+                // strand goes on, the lane taken winning a tie.
+                let mut best_strand = state.strands[lane];
+                for j in lanes_of(row.merges_in & !row.dashed).filter(|&j| state.live(j)) {
+                    if state.strands[j.min(MAX_LANES - 1)].rank < best_strand.rank {
+                        best_strand = state.strands[j.min(MAX_LANES - 1)];
+                    }
+                }
+                best_strand
+            } else if let Some((rank, name)) = best(m.refs) {
+                Strand { rank, ink: named(&mut hues, name) }
+            } else {
+                Strand { rank: 3, ink: hues.other(m.id) }
+            };
+            if let Some((rank, name)) = best(m.refs).filter(|b| b.0 < strand.rank) {
+                strand = Strand { rank, ink: named(&mut hues, name) };
+            }
+            (strand.ink, strand)
+        } else {
+            let key = if m.email.trim().is_empty() { m.author.trim() } else { m.email.trim() };
+            let ink = (hues.get(key) % PALETTE) as u8;
+            (ink, Strand { rank: 0, ink })
+        };
+        out.push(Ink { node, above });
+        for j in lanes_of(row.merges_in) {
+            state.set(j, NO_STRAND);
+            want[j] = None;
+        }
+        let continues = row.bottom & bit(lane) != 0;
+        state.set(lane, if continues { carried } else { NO_STRAND });
+        want[lane] = if continues { m.parents.first().map(String::as_str) } else { None };
+        // Each other parent's lane: one a lane already waits in, else the
+        // lowest empty one, as `layout` took them.
+        let mut assigned = 0u64;
+        for p in m.parents.iter().skip(1) {
+            let free = row.forks_out & !assigned;
+            let target = lanes_of(free).find(|&j| want[j] == Some(p.as_str())).or_else(|| lanes_of(free).find(|&j| want[j].is_none()));
+            let Some(j) = target else { continue };
+            assigned |= bit(j);
+            let waiting = want[j] == Some(p.as_str());
+            want[j] = Some(p.as_str());
+            if m.stash {
+                continue;
+            }
+            if !branch {
+                state.set(j, carried);
+            } else if !waiting || !state.live(j) {
+                let on_parent = by_id.get(p.as_str()).and_then(|&k| best(metas[k].refs));
+                let strand = if let Some((rank, name)) = on_parent {
+                    Strand { rank, ink: named(&mut hues, name) }
+                } else if let Some(name) = merge_branch(m.summary) {
+                    Strand { rank: 2, ink: named(&mut hues, name) }
+                } else {
+                    Strand { rank: 3, ink: hues.other(p) }
+                };
+                state.set(j, strand);
+            }
+        }
+    }
+    out.push(Ink { node: 0, above: state.packed });
+    Inks::Colored(out)
 }
 
 #[cfg(test)]
@@ -448,6 +742,18 @@ mod tests {
 
     fn owned(list: &[(String, Vec<String>)]) -> Vec<Row> {
         layout(list.iter().map(|(id, p)| (id.as_str(), p.as_slice())))
+    }
+
+    #[test]
+    fn packed_inks_hold_every_lane() {
+        let mut w = [0u64; 4];
+        for i in 0..MAX_LANES {
+            set3(&mut w, i, (i % 8) as u8);
+        }
+        for i in 0..MAX_LANES {
+            assert_eq!(get3(&w, i), i % 8);
+        }
+        assert_eq!(get3(&w, 200), 63 % 8);
     }
 
     #[test]
@@ -825,5 +1131,195 @@ mod tests {
             }
         }
         assert_eq!(width(&with), width(&without));
+    }
+
+    // ---- Graph colors (docs/design/graph-colors.md) ----
+
+    use crate::settings::GraphColors;
+
+    /// A stable stand-in for `controls::hue_of`.
+    fn fake_hue(s: &str) -> usize {
+        s.bytes().fold(7usize, |a, b| a.wrapping_mul(31).wrapping_add(usize::from(b)))
+    }
+
+    struct C {
+        id: &'static str,
+        parents: Vec<String>,
+        refs: Vec<String>,
+        email: &'static str,
+        summary: &'static str,
+    }
+
+    fn c(id: &'static str, parents: &[&str], refs: &[&str], email: &'static str, summary: &'static str) -> C {
+        C { id, parents: parents.iter().map(|s| (*s).to_owned()).collect(), refs: refs.iter().map(|s| (*s).to_owned()).collect(), email, summary }
+    }
+
+    fn colored(mode: GraphColors, list: &[C], trunk: Option<&str>) -> (Vec<Row>, Inks) {
+        let rows = layout(list.iter().map(|x| (x.id, x.parents.as_slice())));
+        let metas: Vec<Meta<'_>> = list
+            .iter()
+            .map(|x| Meta { id: x.id, parents: &x.parents, refs: &x.refs, email: x.email, author: "n", summary: x.summary, stash: false, wip: false })
+            .collect();
+        let remotes = vec!["origin/develop".to_owned(), "origin/feature/x".to_owned()];
+        let inks = inks(mode, &rows, &metas, trunk, &remotes, fake_hue);
+        (rows, inks)
+    }
+
+    fn node(rows: &[Row], inks: &Inks, i: usize) -> usize {
+        inks.row_ink(i, &rows[i]).node()
+    }
+
+    #[test]
+    fn depth_colors_by_lane() {
+        let list = [c("m", &["b", "f"], &[], "a", ""), c("f", &["a"], &[], "a", ""), c("b", &["a"], &[], "a", ""), c("a", &[], &[], "a", "")];
+        let (rows, inks) = colored(GraphColors::Depth, &list, Some("develop"));
+        assert_eq!(inks, Inks::Depth);
+        for (i, r) in rows.iter().enumerate() {
+            let ink = inks.row_ink(i, r);
+            assert_eq!(ink.node(), r.lane as usize);
+            assert_eq!(ink.of(Flow::Above(1)), 1);
+            assert_eq!(ink.of(Flow::Below(1)), 1);
+        }
+    }
+
+    /// develop's tip, a feature merged into it, and a second feature on top.
+    fn history() -> Vec<C> {
+        vec![
+            c("top", &["m"], &["feature/y"], "bob", "wip"),
+            c("m", &["d1", "f1"], &["develop", "origin/develop"], "ann", "Merge pull request #7 from ann/feature/x"),
+            c("f1", &["base"], &["origin/feature/x"], "bob", "feature work"),
+            c("d1", &["base"], &[], "ann", "develop work"),
+            c("base", &[], &[], "ann", "root"),
+        ]
+    }
+
+    #[test]
+    fn branch_keeps_the_trunk_blue_and_a_feature_one_hue() {
+        let (rows, inks) = colored(GraphColors::Branch, &history(), Some("develop"));
+        // The top commit carries feature/y, on its own rows only.
+        let y = node(&rows, &inks, 0);
+        assert_ne!(y, 0);
+        for i in 1..=1 {
+            assert_eq!(node(&rows, &inks, i), 0, "develop's tip is lane-0");
+        }
+        assert_eq!(node(&rows, &inks, 3), 0);
+        assert_eq!(node(&rows, &inks, 4), 0);
+        // The feature: its node, and the fork curve from the merge into it.
+        let x = node(&rows, &inks, 2);
+        assert_ne!(x, 0);
+        assert_eq!(x, 1 + fake_hue("feature/x") % 7);
+        assert_eq!(inks.row_ink(1, &rows[1]).of(Flow::Below(rows[2].lane as usize)), x, "the fork curve");
+        assert_eq!(inks.row_ink(2, &rows[2]).of(Flow::Above(rows[2].lane as usize)), x, "the line down to its first commit");
+    }
+
+    #[test]
+    fn branch_hue_does_not_depend_on_the_lane() {
+        // The same feature, alone and under a busier history.
+        let alone = [c("f1", &["base"], &["feature/x"], "a", ""), c("base", &[], &[], "a", "")];
+        let busy = [
+            c("o1", &["base"], &["other"], "a", ""),
+            c("o2", &["base"], &["other2"], "a", ""),
+            c("f1", &["base"], &["origin/feature/x"], "a", ""),
+            c("base", &[], &[], "a", ""),
+        ];
+        let (r1, i1) = colored(GraphColors::Branch, &alone, Some("develop"));
+        let (r2, i2) = colored(GraphColors::Branch, &busy, Some("develop"));
+        assert_ne!(r1[0].lane, r2[2].lane, "the feature moved lanes");
+        assert_eq!(node(&r1, &i1, 0), node(&r2, &i2, 2));
+    }
+
+    #[test]
+    fn the_trunk_survives_a_join_under_a_newer_feature() {
+        let list = [
+            c("z", &["x"], &["feature/z"], "a", ""),
+            c("d", &["x"], &["develop"], "a", ""),
+            c("x", &["base"], &[], "a", ""),
+            c("base", &[], &[], "a", ""),
+        ];
+        let (rows, inks) = colored(GraphColors::Branch, &list, Some("develop"));
+        assert_eq!(node(&rows, &inks, 1), 0);
+        assert_eq!(node(&rows, &inks, 2), 0);
+        assert_eq!(node(&rows, &inks, 3), 0);
+        assert_ne!(node(&rows, &inks, 0), 0);
+    }
+
+    #[test]
+    fn a_lower_ranking_ref_does_not_recolor_the_trunk() {
+        let list = [c("d2", &["d1"], &["develop"], "a", ""), c("d1", &["d0"], &["backup/old"], "a", ""), c("d0", &[], &[], "a", "")];
+        let (rows, inks) = colored(GraphColors::Branch, &list, Some("develop"));
+        assert!((0..3).all(|i| node(&rows, &inks, i) == 0));
+    }
+
+    #[test]
+    fn a_merge_subject_names_a_strand_with_no_ref() {
+        let list = [
+            c("m", &["d1", "f1"], &["develop"], "a", "Merge branch 'feature/gone' into develop"),
+            c("f1", &["base"], &[], "a", ""),
+            c("d1", &["base"], &[], "a", ""),
+            c("base", &[], &[], "a", ""),
+        ];
+        let (rows, inks) = colored(GraphColors::Branch, &list, Some("develop"));
+        assert_eq!(node(&rows, &inks, 1), 1 + fake_hue("feature/gone") % 7);
+        assert_eq!(node(&rows, &inks, 2), 0);
+    }
+
+    #[test]
+    fn an_unnamed_strand_takes_its_first_commit_id() {
+        let list = [c("t", &["base"], &[], "a", ""), c("base", &[], &[], "a", "")];
+        let (rows, inks) = colored(GraphColors::Branch, &list, None);
+        assert_eq!(node(&rows, &inks, 0), 1 + fake_hue("t") % 7);
+        assert_eq!(node(&rows, &inks, 1), node(&rows, &inks, 0), "the lane carries the strand down");
+    }
+
+    #[test]
+    fn merge_subjects_parse() {
+        assert_eq!(merge_branch("Merge pull request #12 from owner/feature/x"), Some("feature/x"));
+        assert_eq!(merge_branch("Merge branch 'fix-1' of github.com:o/r into develop"), Some("fix-1"));
+        assert_eq!(merge_branch("Merge remote-tracking branch 'origin/topic'"), Some("topic"));
+        assert_eq!(merge_branch("Fix the merge"), None);
+    }
+
+    #[test]
+    fn author_colors_by_email_and_lines_leave_in_the_author_ink() {
+        let list = [
+            c("m", &["d1", "f1"], &[], " Ann@X.io ", ""),
+            c("f1", &["base"], &[], "bob@x.io", ""),
+            c("d1", &["base"], &[], "ann@x.io", ""),
+            c("base", &[], &[], "bob@x.io", ""),
+        ];
+        let rows = layout(list.iter().map(|x| (x.id, x.parents.as_slice())));
+        let metas: Vec<Meta<'_>> = list
+            .iter()
+            .map(|x| Meta { id: x.id, parents: &x.parents, refs: &x.refs, email: x.email, author: "n", summary: "", stash: false, wip: false })
+            .collect();
+        let inks = inks(GraphColors::Author, &rows, &metas, None, &[], str::len);
+        // Equal-length e-mails would collide under `len`, so test the rule on the lines.
+        let m = inks.row_ink(0, &rows[0]);
+        let f = rows[1].lane as usize;
+        assert_eq!(m.of(Flow::Below(f)), m.node(), "the fork curve is the merge's author's");
+        assert_eq!(inks.row_ink(1, &rows[1]).of(Flow::Above(f)), m.node(), "and the line down stays in it");
+        assert_eq!(inks.row_ink(0, &rows[0]).node(), (" Ann@X.io ".trim().len()) % PALETTE);
+    }
+
+    #[test]
+    fn a_fork_out_is_the_next_rows_above() {
+        let list = history();
+        for mode in [GraphColors::Branch, GraphColors::Author] {
+            let (rows, inks) = colored(mode, &list, Some("develop"));
+            for i in 0..rows.len() - 1 {
+                let (a, b) = (inks.row_ink(i, &rows[i]), inks.row_ink(i + 1, &rows[i + 1]));
+                for l in 0..4 {
+                    assert_eq!(a.of(Flow::Below(l)), b.of(Flow::Above(l)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn colors_are_in_the_palette_and_a_row_count_mismatch_is_depth() {
+        let (rows, inks) = colored(GraphColors::Author, &history(), None);
+        assert!((0..rows.len()).all(|i| node(&rows, &inks, i) < PALETTE));
+        let metas: Vec<Meta<'_>> = Vec::new();
+        assert_eq!(super::inks(GraphColors::Branch, &rows, &metas, None, &[], fake_hue), Inks::Depth);
     }
 }

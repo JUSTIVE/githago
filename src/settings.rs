@@ -86,6 +86,40 @@ impl AuthorDisplay {
     }
 }
 
+/// What a colour in the commit graph follows (docs/design/graph-colors.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphColors {
+    /// The lane a commit sits in.
+    #[default]
+    Depth,
+    /// The branch a commit belongs to.
+    Branch,
+    /// The person who wrote it.
+    Author,
+}
+
+impl GraphColors {
+    pub const ALL: [GraphColors; 3] = [GraphColors::Depth, GraphColors::Branch, GraphColors::Author];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GraphColors::Depth => "Depth",
+            GraphColors::Branch => "Branch",
+            GraphColors::Author => "Author",
+        }
+    }
+
+    /// The segment's accessible name.
+    pub fn hint(self) -> &'static str {
+        match self {
+            GraphColors::Depth => "Color by lane depth",
+            GraphColors::Branch => "Color by branch",
+            GraphColors::Author => "Color by author",
+        }
+    }
+}
+
 /// User-adjusted column widths for the history table.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -197,6 +231,9 @@ pub struct Settings {
     pub file_view: FileView,
     /// How the author column in the commit history is displayed.
     pub author_display: AuthorDisplay,
+    /// What the commit graph's colors follow. An unknown value reads as Depth.
+    #[serde(deserialize_with = "graph_colors_or_default")]
+    pub graph_colors: GraphColors,
     /// User-resizable history column widths.
     pub history_columns: HistoryColumns,
     /// Each stash on the stash list is a row of the history, off the
@@ -210,6 +247,12 @@ pub struct Settings {
     /// is not a number reads as 100 %, any other as the nearest step.
     #[serde(deserialize_with = "zoom_or_default")]
     pub zoom: f32,
+}
+
+/// A settings file's `graph_colors`: Depth for a value Settings does not know.
+fn graph_colors_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GraphColors, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// A settings file's `zoom`: the nearest step of a number, 100 % for
@@ -233,6 +276,7 @@ impl Default for Settings {
             rail_collapsed: false,
             file_view: FileView::Path,
             author_display: AuthorDisplay::default(),
+            graph_colors: GraphColors::default(),
             history_columns: HistoryColumns::default(),
             history_stashes: true,
             history_worktrees: true,
@@ -445,6 +489,7 @@ mod tests {
             rail_collapsed: true,
             file_view: FileView::Tree,
             author_display: AuthorDisplay::AvatarAndInitial,
+            graph_colors: GraphColors::Author,
             history_columns: HistoryColumns::default(),
             history_stashes: false,
             history_worktrees: false,
@@ -459,6 +504,7 @@ mod tests {
         assert!(text.contains(r#""appearance": "dark""#), "{text}");
         assert!(text.contains(r#""side_pane_width": 512.0"#), "{text}");
         assert!(text.contains(r#""zoom": 1.25"#), "{text}");
+        assert!(text.contains(r#""graph_colors": "author""#), "{text}");
         assert_eq!(Settings::load(&file), (settings, None));
         assert!(!file.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
@@ -476,6 +522,12 @@ mod tests {
         assert_eq!(settings.auto_fetch_minutes, None, "an interval Settings does not offer is Off");
         assert_eq!(settings.side_pane_width, side_pane::DEFAULT, "a missing width is the default");
         assert_eq!(settings.file_view, FileView::Path, "a missing file view is Path");
+        assert_eq!(settings.graph_colors, GraphColors::Depth, "a missing graph color rule is Depth");
+        std::fs::write(&file, r#"{"graph_colors":"rainbow"}"#).unwrap();
+        assert_eq!(Settings::load(&file), (Settings::default(), None), "an unknown rule is Depth");
+        std::fs::write(&file, r#"{"graph_colors":"branch"}"#).unwrap();
+        assert_eq!(Settings::load(&file).0.graph_colors, GraphColors::Branch);
+        std::fs::write(&file, r#"{"pull":"merge","future_setting":[1,2],"auto_fetch_minutes":7}"#).unwrap();
         assert!(settings.history_stashes, "stashes show in the history unless turned off");
         assert!(settings.history_worktrees, "worktree changes show in the history unless turned off");
         assert!((settings.zoom - 1.0).abs() < f32::EPSILON, "an old file without a zoom opens at 100 %");
