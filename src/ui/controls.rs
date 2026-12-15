@@ -2153,11 +2153,16 @@ pub fn page_list(
             }
         });
     }
-    let row_y = |i: usize| i as f32 * (PAGE_ROW_H + PAGE_ROW_GAP);
-    let y = animated_value(row_y(untracked(selected)));
+    // A row's top at the window's zoom (tracked): the rows and the gap
+    // between them are each on the half point, so the fill is too.
+    let row_y = |i: usize| i as f32 * (t::zf(PAGE_ROW_H) + t::zf(PAGE_ROW_GAP));
+    let y = animated_value(untracked(|| row_y(untracked(selected))));
+    let last = stored(untracked(selected));
     effect(move || {
-        let to = row_y(selected());
-        if reduce_motion() {
+        let at = selected();
+        let to = row_y(at);
+        // A new page slides; a new zoom moves the fill at once with the rows.
+        if reduce_motion() || last.replace(at) == at {
             y.set(to);
         } else {
             y.timing(to, motion::BASE, Easing::EaseInOut);
