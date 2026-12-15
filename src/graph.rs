@@ -718,7 +718,10 @@ pub fn inks<'a>(
                 let strand = if let Some((rank, name)) = on_parent {
                     Strand { rank, ink: named(&mut hues, name) }
                 } else if let Some(name) = merge_branch(m.summary) {
-                    Strand { rank: 2, ink: named(&mut hues, name) }
+                    // A subject naming the trunk (`git pull` on develop)
+                    // ranks as the trunk, so no branch ref lower on the
+                    // strand takes it over.
+                    Strand { rank: if trunk == Some(name) { 0 } else { 2 }, ink: named(&mut hues, name) }
                 } else {
                     Strand { rank: 3, ink: hues.other(p) }
                 };
@@ -1151,14 +1154,29 @@ mod tests {
     }
 
     fn c(id: &'static str, parents: &[&str], refs: &[&str], email: &'static str, summary: &'static str) -> C {
-        C { id, parents: parents.iter().map(|s| (*s).to_owned()).collect(), refs: refs.iter().map(|s| (*s).to_owned()).collect(), email, summary }
+        C {
+            id,
+            parents: parents.iter().map(|s| (*s).to_owned()).collect(),
+            refs: refs.iter().map(|s| (*s).to_owned()).collect(),
+            email,
+            summary,
+        }
     }
 
     fn colored(mode: GraphColors, list: &[C], trunk: Option<&str>) -> (Vec<Row>, Inks) {
         let rows = layout(list.iter().map(|x| (x.id, x.parents.as_slice())));
         let metas: Vec<Meta<'_>> = list
             .iter()
-            .map(|x| Meta { id: x.id, parents: &x.parents, refs: &x.refs, email: x.email, author: "n", summary: x.summary, stash: false, wip: false })
+            .map(|x| Meta {
+                id: x.id,
+                parents: &x.parents,
+                refs: &x.refs,
+                email: x.email,
+                author: "n",
+                summary: x.summary,
+                stash: false,
+                wip: false,
+            })
             .collect();
         let remotes = vec!["origin/develop".to_owned(), "origin/feature/x".to_owned()];
         let inks = inks(mode, &rows, &metas, trunk, &remotes, fake_hue);
@@ -1171,7 +1189,8 @@ mod tests {
 
     #[test]
     fn depth_colors_by_lane() {
-        let list = [c("m", &["b", "f"], &[], "a", ""), c("f", &["a"], &[], "a", ""), c("b", &["a"], &[], "a", ""), c("a", &[], &[], "a", "")];
+        let list =
+            [c("m", &["b", "f"], &[], "a", ""), c("f", &["a"], &[], "a", ""), c("b", &["a"], &[], "a", ""), c("a", &[], &[], "a", "")];
         let (rows, inks) = colored(GraphColors::Depth, &list, Some("develop"));
         assert_eq!(inks, Inks::Depth);
         for (i, r) in rows.iter().enumerate() {
@@ -1251,6 +1270,26 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_merge_keeps_its_second_parent_on_the_trunk() {
+        // `git pull` on develop: the merge's second parent is develop's
+        // own work, and a release branch cut lower on it does not take the
+        // strand's colour.
+        let list = [
+            c("m", &["d1", "r2"], &["develop"], "a", "Merge branch 'develop' of github.com:o/r into develop"),
+            c("d1", &["base"], &[], "a", ""),
+            c("r2", &["r1"], &[], "a", ""),
+            c("r1", &["base"], &["release/1"], "a", ""),
+            c("base", &[], &[], "a", ""),
+        ];
+        let (rows, inks) = colored(GraphColors::Branch, &list, Some("develop"));
+        assert!(
+            (0..5).all(|i| node(&rows, &inks, i) == 0),
+            "every develop commit is lane-0: {:?}",
+            (0..5).map(|i| node(&rows, &inks, i)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn a_merge_subject_names_a_strand_with_no_ref() {
         let list = [
             c("m", &["d1", "f1"], &["develop"], "a", "Merge branch 'feature/gone' into develop"),
@@ -1290,7 +1329,16 @@ mod tests {
         let rows = layout(list.iter().map(|x| (x.id, x.parents.as_slice())));
         let metas: Vec<Meta<'_>> = list
             .iter()
-            .map(|x| Meta { id: x.id, parents: &x.parents, refs: &x.refs, email: x.email, author: "n", summary: "", stash: false, wip: false })
+            .map(|x| Meta {
+                id: x.id,
+                parents: &x.parents,
+                refs: &x.refs,
+                email: x.email,
+                author: "n",
+                summary: "",
+                stash: false,
+                wip: false,
+            })
             .collect();
         let inks = inks(GraphColors::Author, &rows, &metas, None, &[], str::len);
         // Equal-length e-mails would collide under `len`, so test the rule on the lines.
