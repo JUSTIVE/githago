@@ -347,7 +347,10 @@ struct RowInfo {
 fn row_info(store: Store, index: usize) -> Option<RowInfo> {
     let row = store.rows.with(|r| r.get(index).copied())?;
     let ink = store.inks().with(|i| i.row_ink(index, &row));
-    let (remote, more) = store.snapshot.with(|s| (s.remote.clone(), s.more));
+    // Narrowed, so a refresh that changes neither does not make every row
+    // build again, and no row clones the remote branches.
+    let more = store.narrow().more.get();
+    let remote = store.narrow().remote_names.get();
     store.with_listed(|commits| {
         let c = commits.get(index)?;
         if let Some(s) = &c.stash {
@@ -360,7 +363,7 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
                 .unwrap_or_else(|| ink.node());
             return Some(worktree_info(c, w, row, ink, band_lane));
         }
-        let chips = c.decorations(&remote);
+        let chips = c.decorations_in(|name| remote.contains(name));
         let head = c.is_head();
         let date = format_date(c.time);
         // Every name at the commit, as git spells them.
@@ -499,11 +502,11 @@ enum WipLine {
 /// The work in progress's line at row `index`: it runs down HEAD's lane
 /// from the work in progress to HEAD, through the stash rows newer than
 /// HEAD, when no row between uses that lane.
-fn wip_line(store: Store, index: usize) -> WipLine {
+fn wip_line(store: Store, head: Memo<Option<(usize, usize, bool)>>, index: usize) -> WipLine {
     if !store.wip_shows() {
         return WipLine::None;
     }
-    match wip_head(store) {
+    match head.get() {
         Some((at, _, true)) if index == at => WipLine::End,
         Some((at, lane, true)) if index < at => WipLine::Through(lane),
         _ => WipLine::None,
@@ -707,18 +710,22 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
                         .number_of_lines(1)
                         .text_color(move || theme().primary_foreground),
                 )
-                .child(
-                    image(move || nsh_core::element::ImageSrc::from(url.get().unwrap_or_default()))
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(0.0))
-                        .w(percentage(1.0))
-                        .h(percentage(1.0))
-                        .object_fit(ResizeMode::Cover)
-                        .fade_duration(fade)
-                        .on_error(|_: &str| {})
-                        .style_when(move || url.with(Option::is_none), Styled::hidden),
-                ),
+                // Made only while there is a portrait: an empty source is
+                // a load the platform tries, and logs, for every row.
+                .child(when(
+                    move || url.with(Option::is_some),
+                    move || {
+                        image(move || nsh_core::element::ImageSrc::from(url.get().unwrap_or_default()))
+                            .absolute()
+                            .top(px(0.0))
+                            .left(px(0.0))
+                            .w(percentage(1.0))
+                            .h(percentage(1.0))
+                            .object_fit(ResizeMode::Cover)
+                            .fade_duration(fade)
+                            .on_error(|_: &str| {})
+                    },
+                )),
         );
     match enter {
         Some(e) => dot.bind_opacity(&e.alpha),
@@ -747,7 +754,7 @@ fn paint_wip(head: Option<(usize, usize, bool)>, enter: Option<&Parts>) -> Paint
 }
 
 /// The first row: the work in progress, with how many files changed how.
-fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
+fn wip_row(store: Store, head: Memo<Option<(usize, usize, bool)>>, fit: Fit, entrance: Entrance) -> impl IntoElement {
     // The entrance's first row when it shows as the first read lands.
     let enter = entrance.parts(store, 0, None).filter(|_| entrance.begin(store).1 == 1);
     let counts = computed(move || {
@@ -763,7 +770,6 @@ fn wip_row(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
             c
         })
     });
-    let head = computed(move || wip_head(store));
     let selected = move || store.selected.get().is_none() && store.stash().selected.get().is_none() && store.hubbing().pull.get().is_none();
     let label = move || {
         let (m, a, d) = counts.get();
@@ -982,18 +988,22 @@ fn author_cell(store: Store, info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit
             avatar_bound(field(|i| i.initials.clone()), hue, AVATAR, Tone::Tint)
                 .relative()
                 .overflow_hidden()
-                .child(
-                    image(move || nsh_core::element::ImageSrc::from(url.get().unwrap_or_default()))
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(0.0))
-                        .w(percentage(1.0))
-                        .h(percentage(1.0))
-                        .object_fit(ResizeMode::Cover)
-                        .fade_duration(fade)
-                        .on_error(|_: &str| {})
-                        .style_when(move || url.with(Option::is_none), Styled::hidden),
-                )
+                // Made only while there is a portrait, as the details' one:
+                // an empty source is a load the platform tries, and logs.
+                .child(when(
+                    move || url.with(Option::is_some),
+                    move || {
+                        image(move || nsh_core::element::ImageSrc::from(url.get().unwrap_or_default()))
+                            .absolute()
+                            .top(px(0.0))
+                            .left(px(0.0))
+                            .w(percentage(1.0))
+                            .h(percentage(1.0))
+                            .object_fit(ResizeMode::Cover)
+                            .fade_duration(fade)
+                            .on_error(|_: &str| {})
+                    },
+                ))
                 .style_when(move || stash() || mode() == AuthorDisplay::Initial, Styled::hidden),
         )
         .child(
@@ -1007,14 +1017,22 @@ fn author_cell(store: Store, info: Memo<Option<RowInfo>>, prefs: Prefs, fit: Fit
         )
 }
 
-fn commit_row(store: Store, at: Position, list_focused: Signal<bool>, fit: Fit, entrance: Entrance, list: ListView) -> impl IntoElement {
+fn commit_row(
+    store: Store,
+    head: Memo<Option<(usize, usize, bool)>>,
+    at: Position,
+    list_focused: Signal<bool>,
+    fit: Fit,
+    entrance: Entrance,
+    list: ListView,
+) -> impl IntoElement {
     let prefs = crate::prefs::prefs();
     let info = computed(move || row_info(store, at.index()));
     let field = move |f: fn(&RowInfo) -> SharedString| move || info.with(|i| i.as_ref().map(f).unwrap_or_default());
     let chips = computed(move || {
         info.with(|i| i.as_ref().map(|i| (i.id.clone(), i.chips.clone(), i.band_lane.unwrap_or_else(|| i.ink.node()))).unwrap_or_default())
     });
-    let wip_above = computed(move || wip_line(store, at.index()));
+    let wip_above = computed(move || wip_line(store, head, at.index()));
     // One memo per row: a new selection reruns the bindings of the row it
     // leaves and the row it lands on, not every binding of every row.
     let is_selected = computed(move || store.selected_row.get() == Some(at.index()));
@@ -1571,7 +1589,7 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
 /// files, Space opens and closes the commit's diff
 /// (docs/design/finding-things.md, C4). The selected row shows a ring
 /// while the list has the keyboard.
-fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
+fn commit_list(store: Store, head: Memo<Option<(usize, usize, bool)>>, fit: Fit, entrance: Entrance) -> impl IntoElement {
     let list = element_ref();
     let focused = signal(false);
     // Whether the list is at rest (no scroll for `SCROLL_REST`), and how
@@ -1734,6 +1752,10 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
             None => "History".to_owned(),
         })
     };
+    // The listed commits' ids, which change only when the listed commits do.
+    #[cfg(debug_assertions)]
+    super::scene::perf_scroll(list);
+    let ids = computed(move || store.with_listed(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -1746,9 +1768,9 @@ fn commit_list(store: Store, fit: Fit, entrance: Entrance) -> impl IntoElement {
         .child(
             virtual_list(
                 move || store.with_listed(<[crate::git::Commit]>::len),
-                move |at| commit_row(store, at, focused, fit, entrance, view_of),
+                move |at| commit_row(store, head, at, focused, fit, entrance, view_of),
             )
-            .keys(move || store.with_listed(|c| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>()))
+            .keys(move || ids.get())
             .estimated_item_size(zpx(t::ROW_H))
             .viewability(viewability)
             .on_viewable_items_change(move |v: &ViewableItems| {
@@ -2082,6 +2104,9 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
 
 pub fn history() -> impl IntoElement {
     let store = store();
+    // HEAD's row and the work in progress's line to it, once for every row
+    // that draws a piece of that line.
+    let head = computed(move || wip_head(store));
     let prefs = crate::prefs::prefs();
     let entrance = Entrance::new();
     // The entrance belongs to the first read only: it starts as the read
@@ -2152,7 +2177,7 @@ pub fn history() -> impl IntoElement {
         (false, false) => Shows::Loading,
         (false, true) => Shows::Failed,
         (true, _) if search.shown.with(|r| r.as_ref().is_some_and(|r| r.commits.is_empty())) => Shows::NoMatch,
-        (true, _) if store.snapshot.with(|s| s.commits.is_empty()) => Shows::Empty,
+        (true, _) if store.narrow().commits.with(|c| c.is_empty()) => Shows::Empty,
         _ => Shows::Commits,
     });
     // The skeleton stays over the rows as they come in and fades out
@@ -2199,7 +2224,7 @@ pub fn history() -> impl IntoElement {
                         entrance.height.set(Some(h));
                     }
                 })
-                .child(when(move || store.loaded.get() && store.wip_shows(), move || wip_row(store, fit, entrance)))
+                .child(when(move || store.loaded.get() && store.wip_shows(), move || wip_row(store, head, fit, entrance)))
                 .child(dynamic(move || {
                     let shows = shows.get();
                     untracked(|| match shows {
@@ -2216,7 +2241,7 @@ pub fn history() -> impl IntoElement {
                                 .into_element()
                         }
                         Shows::NoMatch => no_match(store).into_element(),
-                        Shows::Commits => commit_list(store, fit, entrance).into_element(),
+                        Shows::Commits => commit_list(store, head, fit, entrance).into_element(),
                     })
                 }))
                 // Over the rows while it hands off to them.

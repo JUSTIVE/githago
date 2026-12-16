@@ -10,19 +10,17 @@ use nsh_core::prelude::*;
 
 use crate::actions::CommitAction;
 use crate::git::Ref;
+use crate::shell::KeyRefs;
 use crate::shell::github;
-use crate::store::{RowFocus, Store, store};
+use crate::store::{RowFocus, Shared, Store, store};
 use crate::ui::controls::{
-    RowMeta, empty_row, field, sidebar_row, sidebar_row_meta, skeleton, skeleton_bar, sticky_section, with_double_click, with_hint,
+    HeaderTabs, RowMeta, TabInto, empty_row, field, keep_place_on_zoom, sidebar_row, sidebar_row_bound, sidebar_row_meta,
+    sidebar_row_meta_bound, skeleton, skeleton_bar, sticky_section_lazy, sticky_section_list, with_double_click, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
 use crate::ui::theme::{self as t, size, typography::Type};
 use crate::workspace::workspace;
-
-fn matches(filter: &str, name: &str) -> bool {
-    filter.is_empty() || name.to_lowercase().contains(&filter.to_lowercase())
-}
 
 /// The rows of a list by key (a branch's name, a stash's id), so the
 /// focus can be put on one after an operation (`Focusing::row`). Each
@@ -114,61 +112,239 @@ pub(super) fn checkout_remote(store: Store, target: String, name: String) {
     }
 }
 
-/// The refs of one kind that pass the filter. A press selects the commit
-/// a ref points at and scrolls the history to it. REMOTE rows have a menu
-/// (`menu`): Merge into HEAD's branch (A8), and double-click checks them out.
-fn ref_list(store: Store, glyph: Icon, none: &'static str, pick: fn(&crate::git::Snapshot) -> &Vec<Ref>, menu: bool) -> impl IntoElement {
-    let items = computed(move || {
-        let filter = store.filter.get();
-        store.snapshot.with(|s| pick(s).iter().filter(|r| matches(&filter, &r.name)).cloned().collect::<Vec<_>>())
+/// One kind of ref and the filter on it (docs/design/perf-pass.md, P2): the
+/// names folded to lower case once per change of the refs, and the indices
+/// of the refs that pass the filter, worked out once per keystroke. The
+/// list and the section's height both read it.
+#[derive(Clone, Copy)]
+struct Listing {
+    refs: Memo<Shared<Vec<Ref>>>,
+    at: Memo<Vec<usize>>,
+    /// The shown refs' names, in order: the list's keys.
+    keys: Memo<Vec<String>>,
+}
+
+impl Listing {
+    /// The refs of `refs` that contain the filter (case-insensitive, on the
+    /// whole name); `head_first` puts the checked-out branch first, the rest
+    /// in git's order.
+    fn new(store: Store, refs: Memo<Shared<Vec<Ref>>>, head_first: bool) -> Self {
+        let lower = computed(move || refs.with(|r| Shared::new(r.iter().map(|r| r.name.to_lowercase()).collect::<Vec<_>>())));
+        let at = computed(move || {
+            let filter = store.filter.get().to_lowercase();
+            let mut at: Vec<usize> = lower
+                .with(|names| names.iter().enumerate().filter(|(_, n)| filter.is_empty() || n.contains(&filter)).map(|(i, _)| i).collect());
+            if head_first {
+                refs.with(|r| at.sort_by_key(|&i| !r[i].is_head));
+            }
+            at
+        });
+        let keys = computed(move || at.with(|at| refs.with(|r| at.iter().map(|&i| r[i].name.clone()).collect::<Vec<_>>())));
+        Self { refs, at, keys }
+    }
+
+    fn len(self) -> usize {
+        self.at.with(Vec::len)
+    }
+
+    /// The section's body height before the rows are in their places: two
+    /// skeleton rows until the first read, then a row per ref (one for the
+    /// empty row).
+    fn body_h(self, store: Store) -> f32 {
+        if !store.loaded.get() {
+            return 2.0 * size::LIST_ROW;
+        }
+        (self.len().max(1) as f32) * size::LIST_ROW
+    }
+
+    /// The ref the cell at `at` shows now.
+    fn item(self, at: Position) -> Memo<Option<Ref>> {
+        computed(move || {
+            let i = self.at.with(|a| a.get(at.index()).copied())?;
+            self.refs.with(|r| r.get(i).cloned())
+        })
+    }
+}
+
+/// The part of a section's list that makes its rows: the cells' own scroll
+/// (a `virtual_list`, only the rows near its viewport are made), the
+/// skeleton before the first read, the empty row when nothing passes.
+/// `row` makes a cell's row from the ref the cell shows.
+fn virtual_refs(
+    store: Store,
+    listing: Listing,
+    none: &'static str,
+    id: &'static str,
+    list_ref: ElementRef,
+    sticky_first: Option<Memo<bool>>,
+    row: impl Fn(Position, Memo<Option<Ref>>) -> AnyElement + Clone + 'static,
+) -> AnyElement {
+    let make = move |sticky: bool| {
+        let row = row.clone();
+        let list = virtual_list(move || listing.len(), move |at| row(at, listing.item(at)))
+            .keys(move || listing.keys.get())
+            .estimated_item_size(zpx(size::LIST_ROW))
+            .content_padding_bottom(zpx(4.0))
+            .element_ref(&list_ref)
+            .test_id(id)
+            .on_scroll(keep_place_on_zoom(list_ref))
+            .flex_1()
+            .min_h(px(0.0))
+            .style_when(move || !store.loaded.get() || listing.len() == 0, Styled::hidden);
+        // The checked-out branch's row stays at the top as the list scrolls.
+        if sticky { list.sticky_header_indices([0]) } else { list }
+    };
+    let list = match sticky_first {
+        Some(first) => when(move || first.get(), {
+            let make = make.clone();
+            move || make(true)
+        })
+        .otherwise(move || make(false))
+        .into_element(),
+        None => make(false).into_element(),
+    };
+    view()
+        .w(percentage(1.0))
+        .h(percentage(1.0))
+        .min_h(px(0.0))
+        .child(list)
+        .child(when(move || !store.loaded.get(), skeleton_list))
+        .child(when(move || store.loaded.get() && listing.len() == 0, move || empty_row(none)))
+        .into_element()
+}
+
+thread_local! {
+    /// The newest focus move asked of a list that had to scroll first. A wait
+    /// for a cell ends when it is not the newest, and when its section's header
+    /// (where the keyboard waits) loses the keyboard: a click, the filter, Tab
+    /// out, another section (docs/design/perf-pass.md, section 7).
+    static FOCUS_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The most hops (a frame each) a wait for a cell makes before it gives up
+/// and leaves the keyboard on the header.
+const MAX_HOPS: u32 = 120;
+
+/// Waits for the cell of `key` to have its row, then focuses it: one hop
+/// after the app's answer (where the scroll's cells are made), and, while
+/// the cell is not there, again a frame later, for as long as the key is
+/// on the list, the section is open and the keyboard is still on the
+/// header the wait put it on. Stops at `MAX_HOPS`, or when a newer move
+/// was asked (`asked`), or the owner went.
+fn focus_when_made(walk: Walk, key: String, asked: u64, hops: u32) {
+    after_answer(move || {
+        if FOCUS_ASKED.with(std::cell::Cell::get) != asked || !walk.open.get_untracked() {
+            return;
+        }
+        if let Some(row) = walk.refs.get(&key) {
+            walk.waiting.set(0);
+            row.focus();
+        } else if hops >= MAX_HOPS {
+            // The keyboard is on the header already.
+        } else if walk.keys.with_untracked(|k| k.contains(&key)) {
+            set_timeout(std::time::Duration::from_millis(16), move || focus_when_made(walk, key, asked, hops + 1));
+        }
     });
-    loaded(
-        store,
-        view()
-            .child(each(
-                items,
-                |r: &Ref| r.name.clone(),
-                move |r, _| {
-                    let r = r.get_untracked();
-                    let target = r.target.clone();
-                    let mine = target.clone();
-                    let dbl_target = target.clone();
-                    let dbl_name = r.name.clone();
-                    let on_press = with_double_click(
-                        move || store.select_and_reveal(&target),
-                        move || {
-                            if menu {
-                                checkout_remote(store, dbl_target.clone(), dbl_name.clone());
-                            }
-                        },
-                    );
-                    let row = sidebar_row(
-                        glyph,
-                        r.name.clone(),
-                        r.is_head,
-                        move || store.selected.with(|s| s.as_deref() == Some(mine.as_str())),
-                        on_press,
-                    );
-                    if menu {
-                        let name = r.name.clone();
-                        with_menu(row, move |at| super::branch_menu::open_remote(store, &name, at), || {})
-                    } else {
-                        view().child(row)
-                    }
-                },
-            ))
-            .child(when(move || items.with(Vec::is_empty), move || empty_row(none))),
-    )
+}
+
+/// The keyboard within a virtualized list (docs/design/perf-pass.md, section
+/// 7): Tab and Shift+Tab walk the rows in order, made or not, as they do a
+/// list whose every row is made, and leave the list at its ends as before.
+#[derive(Clone)]
+struct Walk {
+    keys: Memo<Vec<String>>,
+    refs: KeyRefs<String>,
+    list: ElementRef,
+    header: ElementRef,
+    /// Whether the section is unfolded (its list has a viewport).
+    open: Signal<bool>,
+    /// The wait (its `FOCUS_ASKED` number) that put the keyboard on this
+    /// section's header, 0 for none. Only that header losing the keyboard
+    /// ends a wait: the header the keyboard came from losing it (Shift+Tab
+    /// from the REMOTE header into LOCAL's last row) does not.
+    waiting: Rc<std::cell::Cell<u64>>,
+}
+
+impl Walk {
+    /// A walk whose header losing the keyboard, while a wait put it there,
+    /// ends that wait.
+    fn new(keys: Memo<Vec<String>>, refs: KeyRefs<String>, list: ElementRef, header: ElementRef, open: Signal<bool>) -> Self {
+        let waiting = Rc::new(std::cell::Cell::new(0));
+        let mine = waiting.clone();
+        header.on_focus_out(move || {
+            let w = mine.replace(0);
+            FOCUS_ASKED.with(|n| {
+                if w != 0 && n.get() == w {
+                    n.set(w + 1);
+                }
+            });
+        });
+        Walk { keys, refs, list, header, open, waiting }
+    }
+
+    fn go(&self, i: usize) {
+        let key = self.keys.with_untracked(|k| k.get(i).cloned());
+        self.focus_key(key.as_deref());
+    }
+
+    /// Gives the row of `key` the keyboard: at once when it is made. Else
+    /// the keyboard waits on the section's header (a stable element: the
+    /// scroll may take the focused row's cell away) while the list scrolls
+    /// to the row, and goes to it once the cell has its row, unless the
+    /// keyboard was moved off the header meanwhile. A key not on the list
+    /// gets the header.
+    fn focus_key(&self, key: Option<&str>) {
+        let asked = FOCUS_ASKED.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
+        let Some(key) = key else { return self.header.focus() };
+        if let Some(row) = self.refs.get(&key.to_owned()) {
+            return row.focus();
+        }
+        let Some(i) = self.keys.with_untracked(|k| k.iter().position(|k| k == key)) else { return self.header.focus() };
+        self.waiting.set(asked);
+        self.header.focus();
+        self.list.scroll_to_index(i as u32, percentage(0.5), px(0.0), false);
+        focus_when_made(self.clone(), key.to_owned(), asked, 0);
+    }
+
+    fn len(&self) -> usize {
+        self.keys.with(Vec::len)
+    }
+
+    /// The headers' side of it: whether the list has rows to go into, and
+    /// going to its first or last.
+    fn tabs_into(&self, open: Signal<bool>, last: bool) -> TabInto {
+        let (me, go) = (self.clone(), self.clone());
+        (
+            Rc::new(move || open.get() && me.len() > 0),
+            Rc::new(move || {
+                let n = go.keys.with_untracked(Vec::len);
+                if n > 0 {
+                    go.go(if last { n - 1 } else { 0 });
+                }
+            }),
+        )
+    }
 }
 
 /// A row with its menu: a right-click, or ⌃↩ on the focused row, opens
 /// it (`open`, at the row's leading bottom corner for the key); ⌘⌫ asks to
 /// remove it (`remove`). The keys are heard on a wrapper that adds nothing
-/// to the row's frame.
-fn with_menu(row: nsh_base::ButtonElement, open: impl Fn(Point<Points>) + Clone + 'static, remove: impl Fn() + 'static) -> View {
+/// to the row's frame. In a virtualized list (`walk`, with the cell's
+/// position) Tab and Shift+Tab go to the next or previous row.
+fn with_menu(
+    row: nsh_base::ButtonElement,
+    open: impl Fn(Point<Points>) + Clone + 'static,
+    remove: impl Fn() + 'static,
+    walk: Option<(Walk, Position)>,
+) -> View {
     let at = element_ref();
     let on_key = open.clone();
-    view()
+    let heard = walk.clone();
+    let captured = walk;
+    let wrapper = view()
         .element_ref(&at)
         .on_key_down(move |e: &KeyEvent| {
             let m = e.modifiers;
@@ -181,9 +357,167 @@ fn with_menu(row: nsh_base::ButtonElement, open: impl Fn(Point<Points>) + Clone 
                 });
             } else if e.key == "Backspace" && m.cmd && !m.ctrl && !m.alt && !m.shift {
                 remove();
+            } else if e.key == "Tab"
+                && !m.cmd
+                && !m.ctrl
+                && !m.alt
+                && let Some((walk, pos)) = &heard
+            {
+                let (i, n) = (pos.index(), walk.keys.with_untracked(Vec::len));
+                if m.shift && i > 0 {
+                    walk.go(i - 1);
+                } else if !m.shift && i + 1 < n {
+                    walk.go(i + 1);
+                }
             }
         })
-        .child(row.on_context_menu(move |e: &ContextMenuEvent| open(e.page_position)))
+        .capture_keys(move || {
+            let mut keys = Vec::new();
+            if let Some((walk, pos)) = &captured {
+                let (i, n) = (pos.index(), walk.len());
+                if i + 1 < n {
+                    keys.extend(nsh_core::keymap::Keystroke::parse_with("tab", false));
+                }
+                if i > 0 {
+                    keys.extend(nsh_core::keymap::Keystroke::parse_with("shift+tab", false));
+                }
+            }
+            KeyCapture::keys(keys)
+        });
+    wrapper.child(row.on_context_menu(move |e: &ContextMenuEvent| open(e.page_position)))
+}
+
+/// REMOTE's and TAGS' list: each ref with its glyph. A press selects the
+/// commit a ref points at and scrolls the history to it. REMOTE rows have
+/// a menu (`menu`): Merge into HEAD's branch (A8), and double-click checks
+/// them out.
+fn ref_rows(
+    store: Store,
+    listing: Listing,
+    glyph: Icon,
+    none: &'static str,
+    id: &'static str,
+    menu: bool,
+    (header, open): (ElementRef, Signal<bool>),
+) -> (impl Fn() -> AnyElement + 'static, Walk) {
+    let refs: KeyRefs<String> = KeyRefs::default();
+    let list_ref = element_ref();
+    let walk = Walk::new(listing.keys, refs.clone(), list_ref, header, open);
+    let w = walk.clone();
+    let make = move || {
+        let w = w.clone();
+        let refs = refs.clone();
+        virtual_refs(store, listing, none, id, list_ref, None, move |at, item| {
+            let name = move || item.with(|r| r.as_ref().map(|r| SharedString::from(r.name.clone())).unwrap_or_default());
+            let target = move || item.with_untracked(|r| r.as_ref().map(|r| r.target.clone()).unwrap_or_default());
+            let on_press = with_double_click(
+                move || store.select_and_reveal(&target()),
+                move || {
+                    if menu {
+                        checkout_remote(store, target(), name().to_string());
+                    }
+                },
+            );
+            let selected =
+                move || item.with(|r| r.as_ref().is_some_and(|r| store.selected.with(|s| s.as_deref() == Some(r.target.as_str()))));
+            let row_ref = element_ref();
+            refs.bound_at(row_ref, move || name().to_string());
+            let row = sidebar_row_bound(glyph, name, move || item.with(|r| r.as_ref().is_some_and(|r| r.is_head)), selected, on_press)
+                .element_ref(&row_ref);
+            let row = if menu {
+                with_menu(row, move |at| super::branch_menu::open_remote(store, name().as_str(), at), || {}, Some((w.clone(), at)))
+            } else {
+                // The wrapper only walks the keys here.
+                with_menu(row, |_| {}, || {}, Some((w.clone(), at)))
+            };
+            row.into_element()
+        })
+    };
+    (make, walk)
+}
+
+/// LOCAL: each branch with how far it is from its upstream (`↑2 ↓5`) in
+/// its lane, and its menu (docs/design/everyday-git-1.md, A7). The
+/// checked-out branch is first, and stays at the top as the list scrolls.
+fn local_rows(store: Store, listing: Listing, header: ElementRef, open: Signal<bool>) -> (impl Fn() -> AnyElement + 'static, Walk) {
+    let refs: KeyRefs<String> = KeyRefs::default();
+    let list_ref = element_ref();
+    let walk = Walk::new(listing.keys, refs.clone(), list_ref, header, open);
+    // After a Rename, the row under its new name; after a Delete, the row
+    // now in its place on the list (the next), else the last, else the
+    // header. Once the rows the read changed are rendered, and scrolled to
+    // if they are not in view.
+    effect({
+        let walk = walk.clone();
+        move || {
+            let Some(focus) = store.focus().row.get() else { return };
+            let walk = walk.clone();
+            after_answer(move || {
+                let key = match focus {
+                    RowFocus::Local(name) => Some(name),
+                    RowFocus::LocalAt(at) => {
+                        // The row after the deleted one that the filter shows.
+                        let shown = listing.keys.with_untracked(|k| k.iter().cloned().collect::<std::collections::HashSet<_>>());
+                        store.narrow().local.with_untracked(|local| {
+                            local
+                                .iter()
+                                .skip(at)
+                                .find(|r| shown.contains(&r.name))
+                                .map(|r| r.name.clone())
+                                .or_else(|| listing.keys.with_untracked(|k| k.last().cloned()))
+                        })
+                    }
+                    RowFocus::Stash(_) => return,
+                };
+                walk.focus_key(key.as_deref());
+            });
+        }
+    });
+    let w = walk.clone();
+    let list_ref = walk.list;
+    let head_shown = computed(move || listing.refs.with(|r| listing.at.with(|a| a.first().is_some_and(|&i| r[i].is_head))));
+    let make = move || {
+        let w = w.clone();
+        let refs = w.refs.clone();
+        virtual_refs(store, listing, "No branches", "local-list", list_ref, Some(head_shown), move |at, item| {
+            let name = move || item.with(|r| r.as_ref().map(|r| SharedString::from(r.name.clone())).unwrap_or_default());
+            let is_head = move || item.with(|r| r.as_ref().is_some_and(|r| r.is_head));
+            let meta = move || {
+                let (shown, spoken) = item.with(|r| r.as_ref().map(|r| r.track.lane()).unwrap_or_default());
+                RowMeta { shown: shown.into(), spoken: spoken.into() }
+            };
+            let selected =
+                move || item.with(|r| r.as_ref().is_some_and(|r| store.selected.with(|s| s.as_deref() == Some(r.target.as_str()))));
+            let on_press = with_double_click(
+                move || {
+                    if let Some(target) = item.with_untracked(|r| r.as_ref().map(|r| r.target.clone())) {
+                        store.select_and_reveal(&target);
+                    }
+                },
+                move || {
+                    let Some(r) = item.with_untracked(Clone::clone) else { return };
+                    if !r.is_head && !store.busy.get_untracked() {
+                        super::commit_menu::checkout(store, r.target, r.name.clone(), CommitAction::CheckoutBranch(r.name));
+                    }
+                },
+            );
+            let row_ref = element_ref();
+            refs.bound_at(row_ref, move || name().to_string());
+            let row = sidebar_row_meta_bound(Icon::Branch, name, is_head, meta, selected, on_press).element_ref(&row_ref);
+            with_menu(
+                row,
+                move |at| super::branch_menu::open(store, name().as_str(), at),
+                move || super::branch_menu::confirm_delete(store, name().to_string()),
+                Some((w.clone(), at)),
+            )
+            // The checked-out branch's row stays at the top of its section
+            // as it scrolls, on the sidebar's own fill so the rows beneath
+            // pass under it.
+            .style_when(is_head, |s| s.bg(move || theme().sidebar))
+            .into_element()
+        })
+    };
+    (make, walk)
 }
 
 /// The checked-out branch's or this window's worktree's row (first in its
@@ -193,94 +527,10 @@ fn pinned(current: bool, row: View) -> View {
     if current { row.sticky().top(px(0.0)).z_index(1).bg(move || theme().sidebar) } else { row }
 }
 
-/// LOCAL: each branch with how far it is from its upstream (`↑2 ↓5`) in
-/// its lane, and its menu (docs/design/everyday-git-1.md, A7).
-fn local_list(store: Store, header: ElementRef) -> impl IntoElement {
-    let items = computed(move || {
-        let filter = store.filter.get();
-        // The checked-out branch first, the rest in git's order.
-        let mut shown = store.snapshot.with(|s| s.local.iter().filter(|r| matches(&filter, &r.name)).cloned().collect::<Vec<_>>());
-        shown.sort_by_key(|r| !r.is_head);
-        shown
-    });
-    let refs = RowRefs::default();
-    // After a Rename, the row under its new name; after a Delete, the row
-    // now in its place on the list (the next), else the last, else the
-    // header. Once the rows the read changed are rendered.
-    effect({
-        let refs = refs.clone();
-        move || {
-            let Some(focus) = store.focus().row.get() else { return };
-            let refs = refs.clone();
-            after_answer(move || match focus {
-                RowFocus::Local(name) => refs.focus(Some(&name), header),
-                RowFocus::LocalAt(at) => {
-                    // The row after the deleted one that the filter shows.
-                    let next = store.snapshot.with_untracked(|s| {
-                        let shown = items.with_untracked(|items| items.iter().map(|r| r.name.clone()).collect::<Vec<_>>());
-                        s.local.iter().skip(at).find(|r| shown.contains(&r.name)).map(|r| r.name.clone()).or_else(|| shown.last().cloned())
-                    });
-                    refs.focus(next.as_deref(), header);
-                }
-                RowFocus::Stash(_) => {}
-            });
-        }
-    });
-    loaded(
-        store,
-        view()
-            .child(each(
-                items,
-                // Checking another branch out makes its row (and the old
-                // one's) again: `current` is fixed per row.
-                |r: &Ref| (r.name.clone(), r.is_head),
-                move |r, _| {
-                    let first = r.get_untracked();
-                    let name = first.name.clone();
-                    let meta = move || {
-                        let (shown, spoken) = r.with(|r| r.track.lane());
-                        RowMeta { shown: shown.into(), spoken: spoken.into() }
-                    };
-                    let selected = move || r.with(|r| store.selected.with(|s| s.as_deref() == Some(r.target.as_str())));
-                    let dbl_name = name.clone();
-                    let is_head = first.is_head;
-                    let on_press = with_double_click(
-                        move || {
-                            store.select_and_reveal(&r.with(|r| r.target.clone()));
-                        },
-                        move || {
-                            if !is_head && !store.busy.get_untracked() {
-                                let target = r.with_untracked(|r| r.target.clone());
-                                super::commit_menu::checkout(
-                                    store,
-                                    target,
-                                    dbl_name.clone(),
-                                    CommitAction::CheckoutBranch(dbl_name.clone()),
-                                );
-                            }
-                        },
-                    );
-                    let row = sidebar_row_meta(Icon::Branch, name.clone(), first.is_head, meta, selected, on_press)
-                        .element_ref(&refs.row(name.clone()));
-                    let (open_name, remove_name) = (name.clone(), name);
-                    pinned(
-                        first.is_head,
-                        with_menu(
-                            row,
-                            move |at| super::branch_menu::open(store, &open_name, at),
-                            move || super::branch_menu::confirm_delete(store, remove_name.clone()),
-                        ),
-                    )
-                },
-            ))
-            .child(when(move || items.with(Vec::is_empty), move || empty_row("No branches"))),
-    )
-}
-
 /// STASHES: each stash's message and age; a press selects it (the stash
 /// pane, its diff), and its menu pops, applies or drops it (A12).
-fn stash_list(store: Store, header: ElementRef) -> impl IntoElement {
-    let stashes = computed(move || store.snapshot.with(|s| s.stashes.clone()));
+fn stash_list(store: Store, header: ElementRef) -> impl Fn() -> AnyElement + 'static {
+    let stashes = computed(move || store.narrow().stashes.with(|s| s.to_vec()));
     let refs = RowRefs::default();
     // After a Pop or Drop, the row now in its place (the next), else the
     // last (the previous), else the header.
@@ -295,51 +545,56 @@ fn stash_list(store: Store, header: ElementRef) -> impl IntoElement {
             });
         }
     });
-    // The ages follow the clock, a minute at a time.
-    let now = signal(super::stash::unix_now());
-    set_interval(std::time::Duration::from_secs(60), move || now.set(super::stash::unix_now()));
-    loaded(
-        store,
-        view()
-            .child(each(
-                stashes,
-                |s: &crate::git::Stash| s.id.clone(),
-                move |s, _| {
-                    let first = s.get_untracked();
-                    let id = first.id.clone();
-                    let meta = move || {
-                        let (shown, spoken) = crate::git::age_lane(now.get(), s.with(|s| s.time));
-                        RowMeta { shown: shown.into(), spoken: spoken.into() }
-                    };
-                    let (mine, press) = (id.clone(), id.clone());
-                    let row = sidebar_row_meta(
-                        Icon::Archive,
-                        first.label(),
-                        false,
-                        meta,
-                        move || store.stash().selected.with(|s| s.as_deref() == Some(mine.as_str())),
-                        move || {
-                            store.select_stash(Some(press.clone()));
-                            // Its row of the history, in view for when the diff closes.
-                            store.reveal_stash(&press);
-                        },
-                    )
-                    .element_ref(&refs.row(id.clone()));
-                    let (open_id, drop_id) = (id.clone(), id);
-                    with_menu(
-                        row,
-                        move |at| {
-                            let menu = nsh_core::element::desktop::popup_menu_at(super::stash::menu_items(store, &open_id), at);
-                            spawn(async move {
-                                menu.await;
-                            });
-                        },
-                        move || super::stash::confirm_drop(store, drop_id.clone()),
-                    )
-                },
-            ))
-            .child(when(move || stashes.with(Vec::is_empty), || empty_row("No stashes"))),
-    )
+    move || {
+        // The ages follow the clock, a minute at a time.
+        let now = signal(super::stash::unix_now());
+        set_interval(std::time::Duration::from_mins(1), move || now.set(super::stash::unix_now()));
+        let refs = refs.clone();
+        loaded(
+            store,
+            view()
+                .child(each(
+                    stashes,
+                    |s: &crate::git::Stash| s.id.clone(),
+                    move |s, _| {
+                        let first = s.get_untracked();
+                        let id = first.id.clone();
+                        let meta = move || {
+                            let (shown, spoken) = crate::git::age_lane(now.get(), s.with(|s| s.time));
+                            RowMeta { shown: shown.into(), spoken: spoken.into() }
+                        };
+                        let (mine, press) = (id.clone(), id.clone());
+                        let row = sidebar_row_meta(
+                            Icon::Archive,
+                            first.label(),
+                            false,
+                            meta,
+                            move || store.stash().selected.with(|s| s.as_deref() == Some(mine.as_str())),
+                            move || {
+                                store.select_stash(Some(press.clone()));
+                                // Its row of the history, in view for when the diff closes.
+                                store.reveal_stash(&press);
+                            },
+                        )
+                        .element_ref(&refs.row(id.clone()));
+                        let (open_id, drop_id) = (id.clone(), id);
+                        with_menu(
+                            row,
+                            move |at| {
+                                let menu = nsh_core::element::desktop::popup_menu_at(super::stash::menu_items(store, &open_id), at);
+                                spawn(async move {
+                                    menu.await;
+                                });
+                            },
+                            move || super::stash::confirm_drop(store, drop_id.clone()),
+                            None,
+                        )
+                    },
+                ))
+                .child(when(move || stashes.with(Vec::is_empty), || empty_row("No stashes"))),
+        )
+        .into_element()
+    }
 }
 
 pub fn sidebar() -> impl IntoElement {
@@ -358,17 +613,29 @@ pub fn sidebar() -> impl IntoElement {
         }
     });
 
-    let count = move |pick: fn(&crate::git::Snapshot) -> usize| move || store.snapshot.with(pick);
-
     // This window's worktree first, the rest in git's order.
+    let root = computed(move || store.snapshot.with(|s| s.root.to_string_lossy().into_owned()));
     let worktrees = computed(move || {
-        store.snapshot.with(|s| {
-            let root = s.root.to_string_lossy();
-            let mut list = s.worktrees.clone();
-            list.sort_by_key(|w| w.path != root);
-            list
-        })
+        let root = root.get();
+        let mut list = store.narrow().worktrees.with(|w| w.to_vec());
+        list.sort_by_key(|w| w.path != root);
+        list
     });
+    let (local, remote, tags) = (
+        Listing::new(store, store.narrow().local, true),
+        Listing::new(store, store.narrow().remote, false),
+        Listing::new(store, store.narrow().tags, false),
+    );
+    let (remote_header, tags_header, worktrees_header) = (element_ref(), element_ref(), element_ref());
+    let (local_make, local_walk) = local_rows(store, local, local_header, local_open);
+    let (remote_make, remote_walk) =
+        ref_rows(store, remote, Icon::Cloud, "No remote branches", "remote-list", true, (remote_header, remote_open));
+    let (tags_make, tags_walk) = ref_rows(store, tags, Icon::Tag, "No tags", "tags-list", false, (tags_header, tags_open));
+    // The stashes' list is made with its section; its focus after a drop is
+    // wired here, as the section may never have been opened.
+    let stash_make = stash_list(store, stashes_header);
+    #[cfg(debug_assertions)]
+    super::scene::perf_sidebar(store, remote_open, tags_open, tags_walk.list);
 
     view()
         .w(zpx(t::SIDEBAR_W))
@@ -400,137 +667,131 @@ pub fn sidebar() -> impl IntoElement {
                 .overflow_hidden()
                 // Room for the dock when it covers the sidebar.
                 .pb(super::dock::sidebar_clearance())
-                .child(sticky_section(
+                .child(sticky_section_list(
                     "LOCAL",
-                    count(|s| s.local.len()),
+                    move || store.narrow().local.with(|l| l.len()),
                     local_open,
                     Some(local_header),
-                    move || {
-                        if !store.loaded.get() {
-                            return 2.0 * size::LIST_ROW;
-                        }
-                        let filter = store.filter.get();
-                        let n = store.snapshot.with(|s| s.local.iter().filter(|r| matches(&filter, &r.name)).count());
-                        (n.max(1) as f32) * size::LIST_ROW
-                    },
-                    local_list(store, local_header),
+                    move || local.body_h(store),
+                    HeaderTabs { forward: Some(local_walk.tabs_into(local_open, false)), back: None },
+                    local_make,
                 ))
-                .child(sticky_section(
+                .child(sticky_section_list(
                     "REMOTE",
-                    count(|s| s.remote.len()),
+                    move || store.narrow().remote.with(|l| l.len()),
                     remote_open,
-                    None,
-                    move || {
-                        if !store.loaded.get() {
-                            return 2.0 * size::LIST_ROW;
-                        }
-                        let filter = store.filter.get();
-                        let n = store.snapshot.with(|s| s.remote.iter().filter(|r| matches(&filter, &r.name)).count());
-                        (n.max(1) as f32) * size::LIST_ROW
+                    Some(remote_header),
+                    move || remote.body_h(store),
+                    HeaderTabs {
+                        forward: Some(remote_walk.tabs_into(remote_open, false)),
+                        back: Some(local_walk.tabs_into(local_open, true)),
                     },
-                    ref_list(store, Icon::Cloud, "No remote branches", |s| &s.remote, true),
+                    remote_make,
                 ))
-                .child(sticky_section(
+                .child(sticky_section_list(
                     "TAGS",
-                    count(|s| s.tags.len()),
+                    move || store.narrow().tags.with(|l| l.len()),
                     tags_open,
-                    None,
-                    move || {
-                        if !store.loaded.get() {
-                            return 2.0 * size::LIST_ROW;
-                        }
-                        let filter = store.filter.get();
-                        let n = store.snapshot.with(|s| s.tags.iter().filter(|r| matches(&filter, &r.name)).count());
-                        (n.max(1) as f32) * size::LIST_ROW
+                    Some(tags_header),
+                    move || tags.body_h(store),
+                    HeaderTabs {
+                        forward: Some(tags_walk.tabs_into(tags_open, false)),
+                        back: Some(remote_walk.tabs_into(remote_open, true)),
                     },
-                    ref_list(store, Icon::Tag, "No tags", |s| &s.tags, false),
+                    tags_make,
                 ))
-                .child(sticky_section(
+                .child(sticky_section_lazy(
                     "WORKTREES",
-                    count(|s| s.worktrees.len()),
+                    move || store.narrow().worktrees.with(|l| l.len()),
                     worktrees_open,
-                    None,
+                    Some(worktrees_header),
                     move || {
                         if !store.loaded.get() {
                             return 2.0 * size::LIST_ROW;
                         }
-                        (store.snapshot.with(|s| s.worktrees.len()).max(1) as f32) * size::LIST_ROW
+                        (store.narrow().worktrees.with(|w| w.len()).max(1) as f32) * size::LIST_ROW
                     },
-                    loaded(
-                        store,
-                        view().child(each(
-                            worktrees,
-                            |w: &crate::git::Worktree| w.path.clone(),
-                            move |w, _| {
-                                let w = w.get_untracked();
-                                let folder = w.path.rsplit('/').next().unwrap_or_default().to_owned();
-                                let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
-                                let branch = w.branch.clone();
-                                let path = w.path.clone();
-                                let row = sidebar_row(
-                                    Icon::Worktree,
-                                    w.branch.unwrap_or_else(|| "detached".into()),
-                                    current,
-                                    || false,
-                                    move || {
-                                        // Scroll to the worktree's branch commit (never open Finder on click).
-                                        let target = store.snapshot.with_untracked(|s| {
-                                            branch
-                                                .as_deref()
-                                                .and_then(|b| s.local.iter().find(|r| r.name == b).map(|r| r.target.clone()))
-                                                .or_else(|| {
-                                                    if current {
-                                                        s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone())
-                                                    } else {
-                                                        None
-                                                    }
-                                                })
-                                        });
-                                        if let Some(id) = target {
-                                            store.select_and_reveal(&id);
-                                        }
-                                    },
-                                )
-                                .child(Type::Meta.apply(text(folder)).truncate().max_w(zpx(80.0)));
-                                pinned(
-                                    current,
-                                    with_menu(
-                                        row,
-                                        move |at| {
-                                            use nsh_core::element::desktop::{MenuItem, popup_menu_at};
-                                            let ws = workspace();
-                                            let open_path = std::path::PathBuf::from(path.clone());
-                                            let finder_path = std::path::PathBuf::from(path.clone());
-                                            let items = vec![
-                                                MenuItem::new("Open in new tab").on_select(move || ws.open(open_path.clone())),
-                                                MenuItem::new("Reveal in Finder").on_select(move || {
-                                                    drop(reveal_path(finder_path.clone()));
-                                                }),
-                                            ];
-                                            let menu = popup_menu_at(items, at);
-                                            spawn(async move {
-                                                menu.await;
+                    HeaderTabs { forward: None, back: Some(tags_walk.tabs_into(tags_open, true)) },
+                    move || {
+                        loaded(
+                            store,
+                            view().child(each(
+                                worktrees,
+                                |w: &crate::git::Worktree| w.path.clone(),
+                                move |w, _| {
+                                    let w = w.get_untracked();
+                                    let folder = w.path.rsplit('/').next().unwrap_or_default().to_owned();
+                                    let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
+                                    let branch = w.branch.clone();
+                                    let path = w.path.clone();
+                                    let row = sidebar_row(
+                                        Icon::Worktree,
+                                        w.branch.unwrap_or_else(|| "detached".into()),
+                                        current,
+                                        || false,
+                                        move || {
+                                            // Scroll to the worktree's branch commit (never open Finder on click).
+                                            let target = store.snapshot.with_untracked(|s| {
+                                                branch
+                                                    .as_deref()
+                                                    .and_then(|b| s.local.iter().find(|r| r.name == b).map(|r| r.target.clone()))
+                                                    .or_else(|| {
+                                                        if current {
+                                                            s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone())
+                                                        } else {
+                                                            None
+                                                        }
+                                                    })
                                             });
+                                            if let Some(id) = target {
+                                                store.select_and_reveal(&id);
+                                            }
                                         },
-                                        || {},
-                                    ),
-                                )
-                            },
-                        )),
-                    ),
+                                    )
+                                    .child(Type::Meta.apply(text(folder)).truncate().max_w(zpx(80.0)));
+                                    pinned(
+                                        current,
+                                        with_menu(
+                                            row,
+                                            move |at| {
+                                                use nsh_core::element::desktop::{MenuItem, popup_menu_at};
+                                                let ws = workspace();
+                                                let open_path = std::path::PathBuf::from(path.clone());
+                                                let finder_path = std::path::PathBuf::from(path.clone());
+                                                let items = vec![
+                                                    MenuItem::new("Open in new tab").on_select(move || ws.open(open_path.clone())),
+                                                    MenuItem::new("Reveal in Finder").on_select(move || {
+                                                        drop(reveal_path(finder_path.clone()));
+                                                    }),
+                                                ];
+                                                let menu = popup_menu_at(items, at);
+                                                spawn(async move {
+                                                    menu.await;
+                                                });
+                                            },
+                                            || {},
+                                            None,
+                                        ),
+                                    )
+                                },
+                            )),
+                        )
+                        .into_element()
+                    },
                 ))
-                .child(sticky_section(
+                .child(sticky_section_lazy(
                     "STASHES",
-                    count(|s| s.stashes.len()),
+                    move || store.narrow().stashes.with(|l| l.len()),
                     stashes_open,
                     Some(stashes_header),
                     move || {
                         if !store.loaded.get() {
                             return 2.0 * size::LIST_ROW;
                         }
-                        (store.snapshot.with(|s| s.stashes.len()).max(1) as f32) * size::LIST_ROW
+                        (store.narrow().stashes.with(|s| s.len()).max(1) as f32) * size::LIST_ROW
                     },
-                    stash_list(store, stashes_header),
+                    HeaderTabs::default(),
+                    stash_make,
                 ))
                 .child(github::pull_requests(store))
                 .child(github::issues(store)),

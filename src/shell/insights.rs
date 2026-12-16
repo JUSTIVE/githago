@@ -16,7 +16,7 @@ use nsh_core::prelude::*;
 use crate::lines::Changed;
 use crate::shell::details::pane_header;
 use crate::stats::{self, Group, Measure, Range, Reach, Stats};
-use crate::store::{Lens, Load, LinesState, Store, store};
+use crate::store::{Lens, LinesState, Load, Store, store};
 use crate::ui::charts::{self, BarChart, Heatmap, bar_chart, heatmap};
 use crate::ui::controls::{
     Size, Variant, branch_row, button, empty_state, figure, figure_rich, icon_button, path_row, person_row_detail, segments, signed_hero,
@@ -187,18 +187,11 @@ fn loading() -> impl IntoElement {
             .gap(zpx(32.0))
             .children((0..n).map(|_| view().gap(zpx(8.0)).child(skeleton_block(zpx(64.0), 24.0)).child(skeleton_bar(zpx(56.0)))))
     };
-    skeleton(
-        view().gap(zpx(32.0)).child(view().gap(zpx(20.0)).child(figures(4)).child(figures(4))).child(
-            view().gap(zpx(12.0)).child(skeleton_bar(zpx(120.0))).child(
-                view()
-                    .h(zpx(CHART_H))
-                    .flex_row()
-                    .items_end()
-                    .gap(zpx(4.0))
-                    .children(heights.map(|h| skeleton_block(zpx(18.0), CHART_H * h))),
-            ),
+    skeleton(view().gap(zpx(32.0)).child(view().gap(zpx(20.0)).child(figures(4)).child(figures(4))).child(
+        view().gap(zpx(12.0)).child(skeleton_bar(zpx(120.0))).child(
+            view().h(zpx(CHART_H)).flex_row().items_end().gap(zpx(4.0)).children(heights.map(|h| skeleton_block(zpx(18.0), CHART_H * h))),
         ),
-    )
+    ))
 }
 
 /// A section: its eyebrow, a line under it (Meta), then its body.
@@ -272,30 +265,41 @@ fn content(store: Store, s: Rc<Stats>, grow: AnimatedValue, fit: Memo<Fit>) -> V
     store.insights().bar_datum.set(None);
     store.insights().cell_datum.set(None);
     let day = |d: Option<i32>| SharedString::from(d.map(stats::format_day).unwrap_or_default());
-    let (commits, people, first, latest) = (stats::figure_number(s.commits), stats::figure_number(s.authors.len()), day(s.first), day(s.latest));
+    let (commits, people, first, latest) =
+        (stats::figure_number(s.commits), stats::figure_number(s.authors.len()), day(s.first), day(s.latest));
     let (commits_said, people_said) = (stats::grouped(s.commits), stats::grouped(s.authors.len()));
 
     // Two rows of four figures: the counts, then the span.
     let merges_label = format!("Merges · {}", percent_text(s.merges, s.commits));
-    let merges_said = format!("Merges, {}, {} percent", stats::grouped(s.merges), percent_text(s.merges, s.commits).trim_end_matches(" %").replace("< 1", "under 1"));
+    let merges_said = format!(
+        "Merges, {}, {} percent",
+        stats::grouped(s.merges),
+        percent_text(s.merges, s.commits).trim_end_matches(" %").replace("< 1", "under 1")
+    );
     let merges_n = stats::figure_number(s.merges);
     let totals = view()
         .flex_row()
         .flex_wrap()
         .gap_y(zpx(20.0))
-        .child(cell(fit, figure_rich(Type::Hero.apply(text(commits)).tabular_nums().number_of_lines(1), move || format!("Commits, {commits_said}").into(), "Commits")))
         .child(cell(
             fit,
-            figure_rich(Type::Hero.apply(text(people)).tabular_nums().number_of_lines(1), move || format!("Contributors, {people_said}").into(), "Contributors"),
+            figure_rich(
+                Type::Hero.apply(text(commits)).tabular_nums().number_of_lines(1),
+                move || format!("Commits, {commits_said}").into(),
+                "Commits",
+            ),
         ))
         .child(cell(
             fit,
-            lines_figure(
-                store,
-                "Lines added",
-                |l| signed_hero("+", stats::figure_number(l.added), t::added),
-                |l| stats::grouped(l.added),
+            figure_rich(
+                Type::Hero.apply(text(people)).tabular_nums().number_of_lines(1),
+                move || format!("Contributors, {people_said}").into(),
+                "Contributors",
             ),
+        ))
+        .child(cell(
+            fit,
+            lines_figure(store, "Lines added", |l| signed_hero("+", stats::figure_number(l.added), t::added), |l| stats::grouped(l.added)),
         ))
         .child(cell(
             fit,
@@ -310,7 +314,11 @@ fn content(store: Store, s: Rc<Stats>, grow: AnimatedValue, fit: Memo<Fit>) -> V
         .child(cell(fit, figure(move || latest.clone(), "Latest commit")))
         .child(cell(
             fit,
-            figure_rich(Type::Hero.apply(text(merges_n)).tabular_nums().number_of_lines(1), move || merges_said.clone().into(), merges_label),
+            figure_rich(
+                Type::Hero.apply(text(merges_n)).tabular_nums().number_of_lines(1),
+                move || merges_said.clone().into(),
+                merges_label,
+            ),
         ))
         .child(cell(
             fit,
@@ -397,14 +405,9 @@ fn over_time(store: Store, s: &Rc<Stats>, grow: AnimatedValue) -> View {
     };
     // Lines wait for the count: a skeleton of diverging bars stands in.
     let waiting = move || measure.get() == Measure::Lines && !ready.get();
-    let bars = view()
-        .child(view().style_when(waiting, Styled::hidden).child(chart))
-        .child(when(waiting, || lines_skeleton().into_element()));
-    view()
-        .gap(zpx(12.0))
-        .child(eyebrow_row(title, choose))
-        .child(Type::Meta.apply(text(line)).number_of_lines(1))
-        .child(bars)
+    let bars =
+        view().child(view().style_when(waiting, Styled::hidden).child(chart)).child(when(waiting, || lines_skeleton().into_element()));
+    view().gap(zpx(12.0)).child(eyebrow_row(title, choose)).child(Type::Meta.apply(text(line)).number_of_lines(1)).child(bars)
 }
 
 /// The Lines chart while its numbers are counted: 16 diverging bars.
@@ -452,37 +455,45 @@ fn contributors(store: Store, s: &Rc<Stats>, fit: Memo<Fit>) -> View {
                     LinesState::Ready(l) => Some(l.clone()),
                     _ => None,
                 };
-                let rows = view().role(AccessibilityRole::List).label("Top contributors").children(s.top(shown).iter().enumerate().map(|(i, a)| {
-                    let share = s.share(a);
-                    let pct = (share * 100.0).round() as usize;
-                    let lines_of = counted.as_ref().and_then(|l| l.authors.get(i)).copied();
-                    let said_lines = lines_of.map(|(x, y)| format!(", plus {} minus {} lines", stats::grouped(x), stats::grouped(y))).unwrap_or_default();
-                    let spoken = format!(
-                        "{}, {}, {pct} percent{said_lines}, from {} to {}. Show their commits",
-                        a.name,
-                        stats::commits_text(a.commits),
-                        stats::format_day(a.first),
-                        stats::day_age(s.now, a.latest)
-                    );
-                    let (name, email) = (a.name.clone(), a.email.clone());
-                    // Failed lines leave the column out, as a folded row.
-                    let wide = !fit.fold_lines && !matches!(state, LinesState::Failed(_));
-                    person_row_detail(
-                        &a.name,
-                        &a.email,
-                        &s.author_span(a),
-                        &stats::grouped(a.commits),
-                        lines_of,
-                        share,
-                        spoken.into(),
-                        wide,
-                        fit.share_w,
-                        move || store.show_author(name.clone(), &email),
-                    )
-                }));
+                let rows = view().role(AccessibilityRole::List).label("Top contributors").children(s.top(shown).iter().enumerate().map(
+                    |(i, a)| {
+                        let share = s.share(a);
+                        let pct = (share * 100.0).round() as usize;
+                        let lines_of = counted.as_ref().and_then(|l| l.authors.get(i)).copied();
+                        let said_lines = lines_of
+                            .map(|(x, y)| format!(", plus {} minus {} lines", stats::grouped(x), stats::grouped(y)))
+                            .unwrap_or_default();
+                        let spoken = format!(
+                            "{}, {}, {pct} percent{said_lines}, from {} to {}. Show their commits",
+                            a.name,
+                            stats::commits_text(a.commits),
+                            stats::format_day(a.first),
+                            stats::day_age(s.now, a.latest)
+                        );
+                        let (name, email) = (a.name.clone(), a.email.clone());
+                        // Failed lines leave the column out, as a folded row.
+                        let wide = !fit.fold_lines && !matches!(state, LinesState::Failed(_));
+                        person_row_detail(
+                            &a.name,
+                            &a.email,
+                            &s.author_span(a),
+                            &stats::grouped(a.commits),
+                            lines_of,
+                            share,
+                            spoken.into(),
+                            wide,
+                            fit.share_w,
+                            move || store.show_author(name.clone(), &email),
+                        )
+                    },
+                ));
                 let more = (total > TOP).then(|| {
                     let label = if everyone { "Show top 10".to_owned() } else { format!("Show all {}", stats::grouped(total.min(MOST))) };
-                    view().ml(zpx(8.0)).mt(zpx(4.0)).flex_row().child(button(label, Variant::Ghost, Size::Sm, move || store.toggle_all_authors()))
+                    view()
+                        .ml(zpx(8.0))
+                        .mt(zpx(4.0))
+                        .flex_row()
+                        .child(button(label, Variant::Ghost, Size::Sm, move || store.toggle_all_authors()))
                 });
                 view().child(rows).children(more).into_element()
             })
@@ -542,7 +553,10 @@ fn most_changed(store: Store) -> View {
                 let top = list[0].commits.max(1);
                 let visible = count.min(list.len());
                 let arrive = if reduce_motion() { motion() } else { motion().entering(motion::rise()) };
-                let rows = view().role(AccessibilityRole::List).label("Most changed").children(list[..visible].iter().map(|c| changed_row(store, c, by, top)));
+                let rows = view()
+                    .role(AccessibilityRole::List)
+                    .label("Most changed")
+                    .children(list[..visible].iter().map(|c| changed_row(store, c, by, top)));
                 let more = (list.len() > visible).then(|| {
                     view().ml(zpx(8.0)).mt(zpx(4.0)).flex_row().child(button(
                         format!("Show {} more", crate::store::CHANGED_STEP.min(list.len() - visible)),
@@ -555,11 +569,7 @@ fn most_changed(store: Store) -> View {
             }
         })
     });
-    view()
-        .gap(zpx(12.0))
-        .child(eyebrow_row("MOST CHANGED", choose))
-        .child(Type::Meta.apply(text(line)).number_of_lines(1))
-        .child(rows)
+    view().gap(zpx(12.0)).child(eyebrow_row("MOST CHANGED", choose)).child(Type::Meta.apply(text(line)).number_of_lines(1)).child(rows)
 }
 
 fn changed_row(store: Store, c: &Changed, by: Group, top: usize) -> AnyElement {
@@ -601,7 +611,8 @@ fn activity(store: Store, s: &Rc<Stats>) -> View {
         let busiest = s.heat[d].iter().enumerate().max_by_key(|(h, n)| (**n, std::cmp::Reverse(*h))).filter(|(_, n)| **n > 0);
         SharedString::from(match busiest {
             Some((h, n)) => {
-                let hours: Vec<String> = s.heat[d].iter().enumerate().filter(|(_, n)| **n > 0).map(|(h, n)| format!("{h}:00 {n}")).collect();
+                let hours: Vec<String> =
+                    s.heat[d].iter().enumerate().filter(|(_, n)| **n > 0).map(|(h, n)| format!("{h}:00 {n}")).collect();
                 format!("{}: {}, most at {h}:00 ({n}). {}", stats::WEEKDAYS[d], stats::commits_text(s.day_total(d)), hours.join(", "))
             }
             None => format!("{}: no commits", stats::WEEKDAYS[d]),
@@ -637,37 +648,76 @@ fn branches_and_tags(store: Store, s: &Rc<Stats>, fit: Memo<Fit>) -> View {
         let (refs, head) = (refs.get(), head.get());
         untracked(|| {
             let Some(refs) = refs else {
-                return skeleton(view().gap(zpx(20.0)).child(skeleton_block(zpx(240.0), 24.0)).child(skeleton_bar(zpx(180.0)))).into_element();
+                return skeleton(view().gap(zpx(20.0)).child(skeleton_block(zpx(240.0), 24.0)).child(skeleton_bar(zpx(180.0))))
+                    .into_element();
             };
             let stale = refs.stale(now);
             let figures = view()
                 .flex_row()
                 .flex_wrap()
                 .gap_y(zpx(20.0))
-                .child(cell(fit, figure({ let n = stats::grouped(refs.local_count()); move || n.clone().into() }, "Local branches")))
-                .child(cell(fit, figure({ let n = stats::grouped(refs.remote); move || n.clone().into() }, "Remote branches")))
-                .child(cell(fit, figure({ let n = stats::grouped(refs.tags); move || n.clone().into() }, "Tags")))
-                .child(cell(fit, figure({ let n = stats::grouped(stale); move || n.clone().into() }, "Stale · 90+ days")));
+                .child(cell(
+                    fit,
+                    figure(
+                        {
+                            let n = stats::grouped(refs.local_count());
+                            move || n.clone().into()
+                        },
+                        "Local branches",
+                    ),
+                ))
+                .child(cell(
+                    fit,
+                    figure(
+                        {
+                            let n = stats::grouped(refs.remote);
+                            move || n.clone().into()
+                        },
+                        "Remote branches",
+                    ),
+                ))
+                .child(cell(
+                    fit,
+                    figure(
+                        {
+                            let n = stats::grouped(refs.tags);
+                            move || n.clone().into()
+                        },
+                        "Tags",
+                    ),
+                ))
+                .child(cell(
+                    fit,
+                    figure(
+                        {
+                            let n = stats::grouped(stale);
+                            move || n.clone().into()
+                        },
+                        "Stale · 90+ days",
+                    ),
+                ));
             let sentence = match &refs.latest_tag {
                 Some((name, time)) => format!("Latest tag {name}, {}.", stats::age(now, *time)),
                 None if refs.tags > 0 => "Reading tags…".to_owned(),
                 None => "No tags yet.".to_owned(),
             };
-            let rows = view().role(AccessibilityRole::List).label("Recently active branches").children(refs.local.iter().take(BRANCHES).map(|b| {
-                let current = head.as_deref() == Some(b.name.as_str());
-                let age = stats::age(now, b.time);
-                let spoken = format!(
-                    "{}, {}last commit {age} by {}. Show in history",
-                    b.name,
-                    if current { "current branch, " } else { "" },
-                    b.author
-                );
-                let sha = b.sha.clone();
-                branch_row(&b.name, current, &b.author, &b.email, &age, spoken.into(), move || {
-                    store.close_insights();
-                    store.select_and_reveal(&sha);
-                })
-            }));
+            let rows = view().role(AccessibilityRole::List).label("Recently active branches").children(
+                refs.local.iter().take(BRANCHES).map(|b| {
+                    let current = head.as_deref() == Some(b.name.as_str());
+                    let age = stats::age(now, b.time);
+                    let spoken = format!(
+                        "{}, {}last commit {age} by {}. Show in history",
+                        b.name,
+                        if current { "current branch, " } else { "" },
+                        b.author
+                    );
+                    let sha = b.sha.clone();
+                    branch_row(&b.name, current, &b.author, &b.email, &age, spoken.into(), move || {
+                        store.close_insights();
+                        store.select_and_reveal(&sha);
+                    })
+                }),
+            );
             view()
                 .gap(zpx(12.0))
                 .child(figures)

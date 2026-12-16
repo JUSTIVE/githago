@@ -42,6 +42,12 @@ impl Commit {
     /// `origin/main`) folds into it. `remotes` tells remote branches from
     /// local ones with a slash in their name.
     pub fn decorations(&self, remotes: &[Ref]) -> Vec<Decoration> {
+        self.decorations_in(|name| remotes.iter().any(|x| x.name == name))
+    }
+
+    /// [`Commit::decorations`] with `is_remote` telling a remote branch's
+    /// name from a local branch's.
+    pub fn decorations_in(&self, is_remote: impl Fn(&str) -> bool) -> Vec<Decoration> {
         if let Some(stash) = &self.stash {
             return vec![Decoration { kind: RefKind::Stash, name: stash.name.clone(), head: false, remote_too: false }];
         }
@@ -56,7 +62,7 @@ impl Commit {
                 continue;
             } else if let Some(name) = r.strip_prefix("tag: ") {
                 (RefKind::Tag, name, false)
-            } else if remotes.iter().any(|x| x.name == *r) {
+            } else if is_remote(r) {
                 (RefKind::Remote, r.as_str(), false)
             } else {
                 (RefKind::Local, r.as_str(), false)
@@ -2408,6 +2414,7 @@ pub mod probe {
         loads: usize,
         watched: usize,
         repaired: usize,
+        graph: usize,
     }
 
     static COUNTS: Mutex<BTreeMap<PathBuf, Count>> = Mutex::new(BTreeMap::new());
@@ -2444,6 +2451,17 @@ pub mod probe {
     /// The watcher repaired the index of the repository at `dir`.
     pub(crate) fn repaired(dir: &Path) {
         count(dir, |c| c.repaired += 1);
+    }
+
+    /// The graph's rows (or inks) of the repository at `dir` are worked out.
+    pub(crate) fn graph_ran(dir: &Path) {
+        count(dir, |c| c.graph += 1);
+    }
+
+    /// How many times the graph's rows and inks of `dir` have been worked
+    /// out (docs/design/perf-pass.md, P3: a status-only refresh adds none).
+    pub fn graph_runs_of(dir: &Path) -> usize {
+        read(dir).graph
     }
 
     /// The index repairs the watcher made in `dir` so far.

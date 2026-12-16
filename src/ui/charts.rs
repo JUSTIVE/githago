@@ -8,9 +8,9 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::controls::{fade_out, focus_ring};
-use crate::stats::Tip;
 use super::theme::zpx;
 use super::theme::{self as t, motion, radius, typography::Type};
+use crate::stats::Tip;
 
 /// The series' colour: the first lane's.
 fn series() -> AdaptiveColor {
@@ -92,7 +92,12 @@ pub fn bar_chart(c: BarChart) -> View {
     let drawn = commits.clone();
     let spoken_value = {
         let tip = tip.clone();
-        move || datum.get().and_then(|i| tip(i)).map(|t| nsh_core::AccessibilityValue { text: Some(t.spoken.into()), ..nsh_core::AccessibilityValue::default() })
+        move || {
+            datum
+                .get()
+                .and_then(|i| tip(i))
+                .map(|t| nsh_core::AccessibilityValue { text: Some(t.spoken.into()), ..nsh_core::AccessibilityValue::default() })
+        }
     };
     let max_commits = commits.iter().copied().max().unwrap_or(0).max(1);
     let max_lines = computed(move || lines.with(|l| l.as_ref().map_or(1, |l| l.iter().map(|&(a, r)| a.max(r)).max().unwrap_or(0).max(1))));
@@ -165,18 +170,9 @@ pub fn bar_chart(c: BarChart) -> View {
             .right(px(0.0))
             .accessibility_elements_hidden(true),
         )
-        .child(
-            view()
-                .absolute()
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .flex_row()
-                .children(spoken.iter().zip(slots.iter()).map(|(s, r)| {
-                    view().flex_1().element_ref(r).role(AccessibilityRole::Text).label(s.clone())
-                })),
-        )
+        .child(view().absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0)).flex_row().children(
+            spoken.iter().zip(slots.iter()).map(|(s, r)| view().flex_1().element_ref(r).role(AccessibilityRole::Text).label(s.clone())),
+        ))
         .child(datum_tip(tip_anchor, tip_of))
 }
 
@@ -342,7 +338,8 @@ pub struct Heatmap {
 pub fn heatmap(h: Heatmap) -> View {
     let Heatmap { heat, days, rows, summary, datum, tip } = h;
     let max = heat.iter().flatten().copied().max().unwrap_or(0).max(1);
-    let busiest = (0..7).flat_map(|d| (0..24).map(move |h| (d, h))).max_by_key(|&(d, h)| (heat[d][h], std::cmp::Reverse((d, h)))).unwrap_or((0, 0));
+    let busiest =
+        (0..7).flat_map(|d| (0..24).map(move |h| (d, h))).max_by_key(|&(d, h)| (heat[d][h], std::cmp::Reverse((d, h)))).unwrap_or((0, 0));
     let pitch = CELL + CELL_GAP;
     let grid_w = 24.0 * pitch - CELL_GAP;
     let grid_h = 7.0 * pitch - CELL_GAP;
@@ -371,7 +368,12 @@ pub fn heatmap(h: Heatmap) -> View {
     };
     let spoken_value = {
         let tip = tip.clone();
-        move || datum.get().and_then(|(d, h)| tip(d, h)).map(|t| nsh_core::AccessibilityValue { text: Some(t.spoken.into()), ..nsh_core::AccessibilityValue::default() })
+        move || {
+            datum
+                .get()
+                .and_then(|(d, h)| tip(d, h))
+                .map(|t| nsh_core::AccessibilityValue { text: Some(t.spoken.into()), ..nsh_core::AccessibilityValue::default() })
+        }
     };
     let grid = view()
         .relative()
@@ -381,7 +383,8 @@ pub fn heatmap(h: Heatmap) -> View {
         .flex_shrink_0()
         .focusable(true)
         .focus_visible(focus_ring)
-        .role(AccessibilityRole::Image).label("Activity by weekday and hour")
+        .role(AccessibilityRole::Image)
+        .label("Activity by weekday and hour")
         .accessibility_value(spoken_value)
         .on_mouse_move(move |e: &MouseEvent| {
             let z = t::z();
@@ -498,7 +501,10 @@ fn paint_heat(heat: &[[usize; 24]; 7], max: usize, datum: Option<(usize, usize)>
 /// keyboard: the chart's own `datum` shows its hover or focus. It rises
 /// in as it appears and fades out over INSTANT as it goes (at rest, and
 /// gone at once, under reduced motion).
-pub fn datum_tip(anchor: impl Fn() -> nsh_core::overlay::OverlayAnchor + Clone + 'static, tip: impl Fn() -> Option<Tip> + 'static) -> impl IntoElement {
+pub fn datum_tip(
+    anchor: impl Fn() -> nsh_core::overlay::OverlayAnchor + Clone + 'static,
+    tip: impl Fn() -> Option<Tip> + 'static,
+) -> impl IntoElement {
     let tip = computed(tip);
     // The tip fades out over INSTANT as it goes (the commit that removes
     // it is the next one), and is gone at once under reduced motion.
@@ -514,32 +520,26 @@ pub fn datum_tip(anchor: impl Fn() -> nsh_core::overlay::OverlayAnchor + Clone +
         },
         move || {
             let arrive = if reduce_motion() { motion() } else { motion().entering(motion::rise()) };
-            overlay()
-                .anchor_to(anchor.clone())
-                .placement(Placement::Top)
-                .align(Align::Center)
-                .offset(zpx(6.0))
-                .margin(zpx(8.0))
-                .child(
-                    view()
-                        .bind_motion(&arrive)
-                        .pointer_events(nsh_core::PointerEvents::None)
-                        .accessibility_elements_hidden(true)
-                        .test_id("datum-tip")
-                        .child(dynamic(move || {
-                            // Going away, it keeps the words it fades out with.
-                            let now = tip.get();
-                            untracked(|| {
-                                if let Some(t) = &now {
-                                    last.with(|l| *l = Some(t.clone()));
-                                }
-                                match now.or_else(|| last.with(|l| l.clone())) {
-                                    Some(t) => tip_card(&t).into_element(),
-                                    None => view().into_element(),
-                                }
-                            })
-                        })),
-                )
+            overlay().anchor_to(anchor.clone()).placement(Placement::Top).align(Align::Center).offset(zpx(6.0)).margin(zpx(8.0)).child(
+                view()
+                    .bind_motion(&arrive)
+                    .pointer_events(nsh_core::PointerEvents::None)
+                    .accessibility_elements_hidden(true)
+                    .test_id("datum-tip")
+                    .child(dynamic(move || {
+                        // Going away, it keeps the words it fades out with.
+                        let now = tip.get();
+                        untracked(|| {
+                            if let Some(t) = &now {
+                                last.with(|l| *l = Some(t.clone()));
+                            }
+                            match now.or_else(|| last.with(|l| l.clone())) {
+                                Some(t) => tip_card(&t).into_element(),
+                                None => view().into_element(),
+                            }
+                        })
+                    })),
+            )
         },
     )
 }

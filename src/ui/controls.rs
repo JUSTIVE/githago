@@ -2,6 +2,7 @@
 //! no shadows, one accent. Features compose these; they never style
 //! `nsh_base` controls themselves.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_base::{button as base_button, checkbox as base_checkbox, input, theme, tooltip};
@@ -943,6 +944,53 @@ pub fn keep_place_on_zoom(at: ElementRef) -> impl Fn(&ScrollEvent) + 'static {
     }
 }
 
+/// Where Tab and Shift+Tab go from a section's header when a neighbouring
+/// section's list virtualizes its rows: a list's rows that are not made
+/// are not in the platform's tab order, so the header sends the keyboard
+/// into the list itself. Each way is `(whether, go)`: Tab on the header
+/// goes into the section's own list (`forward`), Shift+Tab into the list
+/// of the section above (`back`), while `whether` holds.
+#[derive(Clone, Default)]
+pub struct HeaderTabs {
+    pub forward: Option<TabInto>,
+    pub back: Option<TabInto>,
+}
+
+/// Whether a header's Tab has somewhere to go, and going there.
+pub type TabInto = (Rc<dyn Fn() -> bool>, Rc<dyn Fn()>);
+
+impl HeaderTabs {
+    fn on(&self, hdr: View) -> View {
+        if self.forward.is_none() && self.back.is_none() {
+            return hdr;
+        }
+        let capture = self.clone();
+        let heard = self.clone();
+        hdr.capture_keys(move || {
+            let mut keys = Vec::new();
+            if capture.forward.as_ref().is_some_and(|(whether, _)| whether()) {
+                keys.extend(nsh_core::keymap::Keystroke::parse_with("tab", false));
+            }
+            if capture.back.as_ref().is_some_and(|(whether, _)| whether()) {
+                keys.extend(nsh_core::keymap::Keystroke::parse_with("shift+tab", false));
+            }
+            KeyCapture::keys(keys)
+        })
+        .on_key_down(move |e: &KeyEvent| {
+            let m = e.modifiers;
+            if e.key != "Tab" || m.cmd || m.ctrl || m.alt {
+                return;
+            }
+            let way = if m.shift { &heard.back } else { &heard.forward };
+            if let Some((whether, go)) = way
+                && whether()
+            {
+                go();
+            }
+        })
+    }
+}
+
 /// A sticky accordion section for the sidebar: its header is always visible
 /// (`flex_shrink_0`), and when open its body scrolls inside the available
 /// space without pushing other section headers out of view.
@@ -954,12 +1002,98 @@ pub fn sticky_section(
     ideal_body_h: impl Fn() -> f32 + Copy + 'static,
     body: impl IntoElement,
 ) -> View {
+    let body_at = element_ref();
+    let keep = keep_place_on_zoom(body_at);
+    let scrolled = scroll()
+        .flex_1()
+        .min_h(px(0.0))
+        .element_ref(&body_at)
+        .on_scroll(keep)
+        .style_when(move || !open.get(), Styled::hidden)
+        .child(view().pb(zpx(4.0)).child(body));
+    section_chrome(title, count, open, header, ideal_body_h, HeaderTabs::default(), scrolled)
+}
+
+/// [`sticky_section`] whose body is made the first time the section opens
+/// and kept after that: a folded section holds no rows, and folding it
+/// again keeps its place. The header, its count and its name are the same.
+pub fn sticky_section_lazy(
+    title: &'static str,
+    count: impl Fn() -> usize + Copy + 'static,
+    open: Signal<bool>,
+    header: Option<ElementRef>,
+    ideal_body_h: impl Fn() -> f32 + Copy + 'static,
+    tabs: HeaderTabs,
+    body: impl Fn() -> AnyElement + 'static,
+) -> View {
+    let made = ever_open(open);
+    let body_at = element_ref();
+    let keep = keep_place_on_zoom(body_at);
+    let scrolled = scroll()
+        .flex_1()
+        .min_h(px(0.0))
+        .element_ref(&body_at)
+        .on_scroll(keep)
+        .style_when(move || !open.get(), Styled::hidden)
+        .child(view().pb(zpx(4.0)).child(when(move || made.get(), body)));
+    section_chrome(title, count, open, header, ideal_body_h, tabs, scrolled)
+}
+
+/// A signal that turns true the first time `open` is, and stays.
+fn ever_open(open: Signal<bool>) -> Signal<bool> {
+    let made = signal(open.get_untracked());
+    effect(move || {
+        if open.get() && !made.get_untracked() {
+            made.set(true);
+        }
+    });
+    made
+}
+
+/// A section of the sidebar whose body is a list that virtualizes its own
+/// rows (`list`, a `virtual_list` with its own scroll): the body is
+/// `ideal_body_h()` tall (rows at this zoom and the 4 pt pad under them), so
+/// the section is as tall as [`sticky_section`]'s is with the same rows
+/// mounted, and shrinks the same way in a short window. The list is made
+/// the first time the section opens.
+pub fn sticky_section_list(
+    title: &'static str,
+    count: impl Fn() -> usize + Copy + 'static,
+    open: Signal<bool>,
+    header: Option<ElementRef>,
+    ideal_body_h: impl Fn() -> f32 + Copy + 'static,
+    tabs: HeaderTabs,
+    list: impl Fn() -> AnyElement + 'static,
+) -> View {
+    let made = ever_open(open);
+    let body = view()
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .style_with(move |s| {
+            let rows = (ideal_body_h().max(size::LIST_ROW) / size::LIST_ROW).max(1.0);
+            let h = if rows.fract() == 0.0 { t::zf(size::LIST_ROW) * rows + t::zf(4.0) } else { t::zf(rows * size::LIST_ROW + 4.0) };
+            if open.get() { s.h(px(h)) } else { s.hidden() }
+        })
+        .child(when(move || made.get(), list));
+    section_chrome(title, count, open, header, ideal_body_h, tabs, body)
+}
+
+/// The chrome of a sticky section: the header and the body's cap.
+fn section_chrome(
+    title: &'static str,
+    count: impl Fn() -> usize + Copy + 'static,
+    open: Signal<bool>,
+    header: Option<ElementRef>,
+    ideal_body_h: impl Fn() -> f32 + Copy + 'static,
+    tabs: HeaderTabs,
+    body: impl IntoElement,
+) -> View {
     let mut hdr = section_header(title, count, open, false).bg(move || theme().sidebar);
     if let Some(h) = header {
         hdr = hdr.element_ref(&h);
     }
-    let body_at = element_ref();
-    let keep = keep_place_on_zoom(body_at);
+    let hdr = tabs.on(hdr);
     view()
         .overflow_hidden()
         .border_t_1()
@@ -982,15 +1116,7 @@ pub fn sticky_section(
             }
         })
         .child(hdr)
-        .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
-                .element_ref(&body_at)
-                .on_scroll(keep)
-                .style_when(move || !open.get(), Styled::hidden)
-                .child(view().pb(zpx(4.0)).child(body)),
-        )
+        .child(body)
 }
 
 /// Wraps a press handler so a second press within 350 ms invokes
@@ -1020,7 +1146,33 @@ pub fn sidebar_row(
     selected: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
+    row_of_sidebar(glyph, label, move || current, None, selected, on_press)
+}
+
+/// [`sidebar_row`] for a `virtual_list` cell, which shows other refs as it
+/// is reused: its name and its current dot follow the closures.
+pub fn sidebar_row_bound(
+    glyph: Icon,
+    label: impl Fn() -> SharedString + 'static,
+    current: impl Fn() -> bool + Copy + 'static,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     row_of_sidebar(glyph, label, current, None, selected, on_press)
+}
+
+/// [`sidebar_row_meta`] for a `virtual_list` cell: its name and its
+/// current dot follow the closures too.
+pub fn sidebar_row_meta_bound(
+    glyph: Icon,
+    label: impl Fn() -> SharedString + Clone + 'static,
+    current: impl Fn() -> bool + Copy + 'static,
+    meta: impl Fn() -> RowMeta + 'static,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let name = label.clone();
+    row_of_sidebar(glyph, label, current, Some((Rc::new(name), Box::new(meta))), selected, on_press)
 }
 
 /// What a sidebar row says at its end, before the current-branch dot: a
@@ -1048,15 +1200,15 @@ pub fn sidebar_row_meta(
 ) -> nsh_base::ButtonElement {
     let label = label.into();
     let name = label.clone();
-    row_of_sidebar(glyph, label, current, Some((name, Box::new(meta))), selected, on_press)
+    row_of_sidebar(glyph, label, move || current, Some((Rc::new(move || name.clone()), Box::new(meta))), selected, on_press)
 }
 
 #[allow(clippy::type_complexity)]
 fn row_of_sidebar(
     glyph: Icon,
     label: impl IntoReactive<SharedString>,
-    current: bool,
-    meta: Option<(SharedString, Box<dyn Fn() -> RowMeta>)>,
+    current: impl Fn() -> bool + Copy + 'static,
+    meta: Option<(Rc<dyn Fn() -> SharedString>, Box<dyn Fn() -> RowMeta>)>,
     selected: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
@@ -1080,13 +1232,16 @@ fn row_of_sidebar(
         .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
         .focus_visible(focus_ring)
         // The checked-out branch's or worktree's glyph takes the accent.
-        .child(icon(glyph, size::GLYPH_SM).text_color(move || if current { theme().primary } else { theme().muted_foreground }))
-        .child(Type::Body.apply(text(label)).flex_1().min_w(px(0.0)).truncate().when(current, |t| t.font_weight(FontWeight::MEDIUM)));
+        .child(icon(glyph, size::GLYPH_SM).text_color(move || if current() { theme().primary } else { theme().muted_foreground }))
+        .child(Type::Body.apply(text(label)).flex_1().min_w(px(0.0)).truncate().style_when(current, |s| s.font_weight(FontWeight::MEDIUM)));
     let row = match meta {
         // Screen readers hear the name, then the lane's spoken part.
         Some((name, meta)) => row
             .accessibility_label(move || {
-                Some(meta.with(|m| if m.spoken.is_empty() { name.clone() } else { SharedString::from(format!("{name}, {}", m.spoken)) }))
+                Some(meta.with(|m| {
+                    let name = name();
+                    if m.spoken.is_empty() { name } else { SharedString::from(format!("{name}, {}", m.spoken)) }
+                }))
             })
             .child(
                 Type::Meta
@@ -1101,7 +1256,12 @@ fn row_of_sidebar(
     };
     row.child(
         // The current branch's dot, in a fixed trailing slot.
-        view().size(zpx(6.0)).rounded_full().bg(move || theme().primary).accessibility_elements_hidden(true).when(!current, Styled::hidden),
+        view()
+            .size(zpx(6.0))
+            .rounded_full()
+            .bg(move || theme().primary)
+            .accessibility_elements_hidden(true)
+            .style_when(move || !current(), Styled::hidden),
     )
 }
 
@@ -1351,9 +1511,12 @@ pub fn person_row_detail(
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     let compact = |n| crate::stats::compact(n);
-    let meta = view().flex_row().items_baseline().gap(zpx(4.0)).min_w(px(0.0)).child(
-        Type::Meta.apply(text(span.to_owned())).truncate().min_w(px(0.0)).flex_shrink(1.0),
-    );
+    let meta = view()
+        .flex_row()
+        .items_baseline()
+        .gap(zpx(4.0))
+        .min_w(px(0.0))
+        .child(Type::Meta.apply(text(span.to_owned())).truncate().min_w(px(0.0)).flex_shrink(1.0));
     let meta = match lines {
         Some((a, r)) if !wide => meta.child(Type::Meta.apply(text("·")).flex_shrink_0()).child(lines_text(&compact(a), &compact(r))),
         _ => meta,
@@ -1373,13 +1536,7 @@ pub fn person_row_detail(
         .active(|s| s.bg(move || theme().input).scale(motion::PRESS))
         .focus_visible(focus_ring)
         .child(avatar(name, email, 24.0, Tone::Solid))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(Type::Body.apply(text(name.to_owned())).truncate())
-                .child(meta),
-        )
+        .child(view().flex_1().min_w(px(0.0)).child(Type::Body.apply(text(name.to_owned())).truncate()).child(meta))
         .child(super::charts::share_bar(share, hue_of(email)).w(zpx(share_w)).flex_shrink_0())
         .child(Type::Meta.apply(text(count.to_owned())).tabular_nums().text_right().w(zpx(PERSON_COUNT_W)).flex_shrink_0());
     if !wide {

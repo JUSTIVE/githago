@@ -145,10 +145,18 @@ pub fn aggregate(commits: &[CommitRef], buckets: usize, authors: usize, cache: &
         }
     }
     lines.files = files.len();
-    let rank = |c: &Changed, d: &Changed| d.commits.cmp(&c.commits).then((d.added + d.removed).cmp(&(c.added + c.removed))).then_with(|| c.path.cmp(&d.path));
+    let rank = |c: &Changed, d: &Changed| {
+        d.commits.cmp(&c.commits).then((d.added + d.removed).cmp(&(c.added + c.removed))).then_with(|| c.path.cmp(&d.path))
+    };
     let mut all: Vec<Changed> = files
         .into_iter()
-        .map(|(id, (commits, added, removed))| Changed { path: cache.paths[id as usize].to_string(), commits, added, removed, exists: true })
+        .map(|(id, (commits, added, removed))| Changed {
+            path: cache.paths[id as usize].to_string(),
+            commits,
+            added,
+            removed,
+            exists: true,
+        })
         .collect();
     all.sort_by(rank);
     all.truncate(KEEP);
@@ -156,8 +164,11 @@ pub fn aggregate(commits: &[CommitRef], buckets: usize, authors: usize, cache: &
         f.exists = exists(&f.path);
     }
     lines.top_files = all;
-    let mut all: Vec<Changed> =
-        folder_names.into_iter().zip(folders).map(|(path, (commits, added, removed))| Changed { path, commits, added, removed, exists: true }).collect();
+    let mut all: Vec<Changed> = folder_names
+        .into_iter()
+        .zip(folders)
+        .map(|(path, (commits, added, removed))| Changed { path, commits, added, removed, exists: true })
+        .collect();
     all.sort_by(rank);
     all.truncate(KEEP);
     lines.top_folders = all;
@@ -254,7 +265,8 @@ fn read_in_parts(
     // One git over every sha takes ~12 s on a large history and peaks near
     // 500 MB; the same shas in contiguous parts (newest first, as given)
     // read side by side in a third of the time.
-    let parts = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MAX_PARTS).min(shas.len().div_ceil(min_part)).max(1);
+    let parts =
+        std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MAX_PARTS).min(shas.len().div_ceil(min_part)).max(1);
     let size = shas.len().div_ceil(parts);
     let put = |done: Vec<Record>| {
         if done.is_empty() {

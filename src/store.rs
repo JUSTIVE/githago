@@ -20,13 +20,15 @@ use crate::undo::{History, Kind, Position, Refused, Step};
 mod hubbing;
 mod insights;
 mod inspect;
+mod narrow;
 mod search;
 
 pub use hubbing::Hubbing;
-pub use insights::{CHANGED_STEP, Insights, LinesState};
 #[cfg(debug_assertions)]
 pub use insights::insights_hold;
+pub use insights::{CHANGED_STEP, Insights, LinesState};
 pub use inspect::{Inspect, Lens, Return};
+pub use narrow::{Narrow, Shared};
 #[cfg(debug_assertions)]
 pub use search::search_hold;
 pub use search::{Search, commits_text};
@@ -510,6 +512,8 @@ struct Weaving {
     /// What each row is colored by (Settings ▸ Graph colors), worked out
     /// once with the rows: not by the selection, the scroll or the zoom.
     inks: Memo<graph::Inks>,
+    /// The snapshot's parts ([`Store::narrow`]).
+    narrow: Narrow,
 }
 
 /// The selected stash: its commit id (the stash pane, its diff), by id,
@@ -636,7 +640,10 @@ enum KeyStep {
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
+        #[cfg(debug_assertions)]
+        let probe_dir = dir.clone();
         let snapshot = signal(Snapshot::default());
+        let narrow = Narrow::new(snapshot);
         let search = Search::new();
         // The rows the history lists: the search's results while it shows
         // some (a one-lane column when they are limited: their parentage is
@@ -653,15 +660,21 @@ impl Store {
         let wips_setting = computed(move || settings.is_none_or(|s| s.with(|s| s.history_worktrees)));
         let wips_on = computed(move || search.shown.with(Option::is_none) && wips_setting.get());
         let woven = computed(move || {
-            let stashed = if stash_rows.get() { snapshot.with(|s| git::weave_stashes(&s.commits, &s.stashes, s.more)) } else { None };
+            let stashed = if stash_rows.get() {
+                narrow.commits.with(|commits| narrow.stashes.with(|stashes| git::weave_stashes(commits, stashes, narrow.more.get())))
+            } else {
+                None
+            };
             if !wips_on.get() || wips.with(Vec::is_empty) {
                 return stashed;
             }
-            let listed = stashed.unwrap_or_else(|| snapshot.with(|s| s.commits.clone()));
+            let listed = stashed.unwrap_or_else(|| narrow.commits.with(|c| c.to_vec()));
             let placed = wips.with(|w| git::weave_worktrees(listed, w));
             Some(placed)
         });
         let rows = computed(move || {
+            #[cfg(debug_assertions)]
+            git::probe::graph_ran(&probe_dir);
             let layout = |commits: &[Commit]| {
                 graph::layout_wips(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some(), c.worktree.is_some())))
             };
@@ -673,7 +686,7 @@ impl Store {
                 Some(false) => search.shown.with(|r| r.as_ref().map_or_else(Vec::new, |r| layout(&r.commits))),
                 None => woven.with(|w| match w {
                     Some(w) => layout(w),
-                    None => snapshot.with(|s| layout(&s.commits)),
+                    None => narrow.commits.with(|c| layout(c)),
                 }),
             }
         });
@@ -686,7 +699,7 @@ impl Store {
             } else {
                 woven.with(|w| match w {
                     Some(w) => f(w),
-                    None => snapshot.with(|s| f(&s.commits)),
+                    None => narrow.commits.with(|c| f(c)),
                 });
             }
         };
@@ -705,7 +718,7 @@ impl Store {
             let mut found = None;
             match selected_row.get() {
                 Some(at) => listed(&mut |c| found = c.get(at).cloned()),
-                None => found = snapshot.with(|s| s.commits.iter().find(|c| c.id == id).cloned()),
+                None => found = narrow.commits.with(|c| c.iter().find(|c| c.id == id).cloned()),
             }
             found
         });
@@ -719,24 +732,26 @@ impl Store {
                 return graph::Inks::Depth;
             }
             let mut out = graph::Inks::Depth;
-            snapshot.with(|snap| {
-                let remotes: Vec<String> = snap.remote.iter().map(|r| r.name.clone()).collect();
-                rows.with(|rows| {
-                    listed(&mut |commits| {
-                        let metas: Vec<graph::Meta<'_>> = commits
-                            .iter()
-                            .map(|c| graph::Meta {
-                                id: &c.id,
-                                parents: &c.parents,
-                                refs: &c.refs,
-                                email: &c.email,
-                                author: &c.author,
-                                summary: &c.summary,
-                                stash: c.stash.is_some(),
-                                wip: c.worktree.is_some(),
-                            })
-                            .collect();
-                        out = graph::inks(mode, rows, &metas, snap.trunk.as_deref(), &remotes, crate::ui::controls::hue_of);
+            narrow.trunk.with(|trunk| {
+                narrow.remote_names.with(|remotes| {
+                    let remotes: Vec<String> = remotes.iter().cloned().collect();
+                    rows.with(|rows| {
+                        listed(&mut |commits| {
+                            let metas: Vec<graph::Meta<'_>> = commits
+                                .iter()
+                                .map(|c| graph::Meta {
+                                    id: &c.id,
+                                    parents: &c.parents,
+                                    refs: &c.refs,
+                                    email: &c.email,
+                                    author: &c.author,
+                                    summary: &c.summary,
+                                    stash: c.stash.is_some(),
+                                    wip: c.worktree.is_some(),
+                                })
+                                .collect();
+                            out = graph::inks(mode, rows, &metas, trunk.as_deref(), &remotes, crate::ui::controls::hue_of);
+                        });
                     });
                 });
             });
@@ -746,7 +761,7 @@ impl Store {
         let this = Self {
             dir: stored(dir),
             snapshot,
-            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting, inks }),
+            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting, inks, narrow }),
             rows,
             lanes,
             loading: signal(false),
@@ -835,6 +850,13 @@ impl Store {
         self.handles.with(|h| h.3)
     }
 
+    /// The snapshot's parts, each a memo that changes only when it does:
+    /// what the graph, the history's rows and the sidebar's lists read, so a
+    /// refresh that changes the status only reruns none of them.
+    pub fn narrow(&self) -> Narrow {
+        self.weaving.with(|w| w.narrow)
+    }
+
     /// The Insights page: the repository's commit statistics.
     pub fn insights(&self) -> Insights {
         self.handles.with(|h| h.6)
@@ -849,7 +871,7 @@ impl Store {
         } else {
             self.weaving.with(|w| *w).woven.with(|w| match w {
                 Some(w) => f(w),
-                None => self.snapshot.with(|s| f(&s.commits)),
+                None => self.narrow().commits.with(|c| f(c)),
             })
         }
     }
@@ -865,7 +887,7 @@ impl Store {
         if search.shown.with(Option::is_some) {
             search.shown.with(|r| r.as_ref().is_some_and(|r| r.more))
         } else {
-            self.snapshot.with(|s| s.more)
+            self.narrow().more.get()
         }
     }
 

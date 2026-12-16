@@ -38,6 +38,8 @@
 //! | `insights-all` | the Insights page, all time on all branches |
 //! | `insights-tip`, `insights-lines-tip`, `insights-heat-tip` | the page with a bar's or a heatmap cell's tip showing; `insights-lines` has Lines chosen |
 //! | `zoom-pill` | the zoom at 125 % and its percentage pill, held for good (docs/design/ui-zoom.md) |
+//! | `perf-scroll` | the history scrolled down 40 pt every 16 ms for 3 s, from 1.5 s after the load, then up for 3 s (docs/design/perf-pass.md; run with `NSH_FPS=hidden`) |
+//! | `perf-sidebar` | REMOTE opened, then TAGS, TAGS scrolled to its end, then the filter set to `f`, `fe`, `fea`, `feat` and empty, 300 ms apart (same) |
 //! | `insights-loading` | the Insights page with its first read held for good: the skeleton |
 
 use std::time::Duration;
@@ -312,4 +314,51 @@ pub fn apply(store: Store) {
         }
         _ => {}
     });
+}
+
+/// `perf-scroll`: from 1.5 s after the load, `list` (the history's) is
+/// scrolled down 40 pt every 16 ms for 3 s, then up for 3 s.
+pub fn perf_scroll(list: ElementRef) {
+    if std::env::var("GITHAGO_SCENE").as_deref() != Ok("perf-scroll") {
+        return;
+    }
+    let tick = stored(0u32);
+    set_timeout(Duration::from_millis(1500), move || {
+        drop(set_interval(Duration::from_millis(16), move || {
+            let n = tick.replace(tick.with(|n| *n) + 1);
+            let down = 3000 / 16;
+            let at = if n < down {
+                Some(n)
+            } else if n < 2 * down {
+                Some(2 * down - n)
+            } else {
+                None
+            };
+            if let Some(at) = at {
+                list.scroll_to_offset(px(at as f32 * 40.0), false);
+            }
+        }));
+    });
+}
+
+/// `perf-sidebar`: opens REMOTE, then TAGS, scrolls TAGS to its end, then
+/// sets the filter to `f`, `fe`, `fea`, `feat` and empty, 300 ms apart.
+pub fn perf_sidebar(store: Store, remote_open: Signal<bool>, tags_open: Signal<bool>, tags_list: ElementRef) {
+    if std::env::var("GITHAGO_SCENE").as_deref() != Ok("perf-sidebar") {
+        return;
+    }
+    let steps: [Box<dyn Fn()>; 9] = [
+        Box::new(move || remote_open.set(true)),
+        Box::new(move || tags_open.set(true)),
+        Box::new(move || tags_list.scroll_to_end(false)),
+        Box::new(move || store.filter.set("f".into())),
+        Box::new(move || store.filter.set("fe".into())),
+        Box::new(move || store.filter.set("fea".into())),
+        Box::new(move || store.filter.set("feat".into())),
+        Box::new(move || store.filter.set(String::new())),
+        Box::new(|| {}),
+    ];
+    for (i, step) in steps.into_iter().enumerate() {
+        set_timeout(Duration::from_millis(2500 + 300 * i as u64), step);
+    }
 }

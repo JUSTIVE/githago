@@ -377,12 +377,8 @@ pub fn aggregate(log: &str, since: Option<i64>, now: i64) -> Stats {
             }
         }
     }
-    stats.buckets = bars
-        .into_iter()
-        .zip(counts)
-        .zip(per)
-        .map(|((start, count), per)| Bucket { start, count, top: top_of(&per, &who) })
-        .collect();
+    stats.buckets =
+        bars.into_iter().zip(counts).zip(per).map(|((start, count), per)| Bucket { start, count, top: top_of(&per, &who) }).collect();
     stats
 }
 
@@ -397,9 +393,7 @@ pub fn read(root: &Path, range: Range, reach: Reach, now: i64, stop: &Stop) -> R
     let args = log_args(range, reach, now);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match git::git_stoppable(root, &args, stop) {
-        Ok(out) => {
-            Ok(aggregate(&out, range.since(now), now))
-        }
+        Ok(out) => Ok(aggregate(&out, range.since(now), now)),
         // No commit yet: HEAD names nothing.
         Err(_) if !stop.is_stopped() && git::git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() => Ok(Stats::default()),
         Err(e) => Err(e),
@@ -434,7 +428,8 @@ pub fn parse_tips(out: &str) -> HashMap<String, RefTip> {
     let mut tips = HashMap::new();
     for line in out.lines() {
         let mut f = line.split('\x1f');
-        let (Some(sha), Some(committed), Some(tagged), Some(email), Some(author)) = (f.next(), f.next(), f.next(), f.next(), f.next()) else {
+        let (Some(sha), Some(committed), Some(tagged), Some(email), Some(author)) = (f.next(), f.next(), f.next(), f.next(), f.next())
+        else {
             continue;
         };
         let time = |t: &str| t.trim().parse::<i64>().ok();
@@ -466,7 +461,13 @@ pub fn refs_of(local: &[git::Ref], remote: usize, tags: &[git::Ref], tips: &Tips
     let mut refs = Refs { remote, tags: tags.len(), ..Refs::default() };
     for r in local {
         match tip(&r.target) {
-            Some(t) => refs.local.push(BranchTip { name: r.name.clone(), sha: r.target.clone(), time: t.time, author: t.author.clone(), email: t.email.clone() }),
+            Some(t) => refs.local.push(BranchTip {
+                name: r.name.clone(),
+                sha: r.target.clone(),
+                time: t.time,
+                author: t.author.clone(),
+                email: t.email.clone(),
+            }),
             None => refs.unread += 1,
         }
     }
@@ -649,7 +650,8 @@ impl Stats {
             Bucketing::Month => "month",
         };
         let n = self.buckets.len();
-        let over = format!("+{} and −{} lines over {n} {unit}{}", grouped(lines.added), grouped(lines.removed), if n == 1 { "" } else { "s" });
+        let over =
+            format!("+{} and −{} lines over {n} {unit}{}", grouped(lines.added), grouped(lines.removed), if n == 1 { "" } else { "s" });
         let most = lines.buckets.iter().enumerate().max_by_key(|(i, (a, r))| (a + r, std::cmp::Reverse(*i)));
         match most.filter(|(_, (a, r))| a + r > 0) {
             Some((i, (a, r))) => {
@@ -991,12 +993,21 @@ mod tests {
         assert_eq!((compact(412_000), compact(9_999), compact(12_300_000)), ("412k".to_owned(), "9,999".to_owned(), "12.3M".to_owned()));
         assert_eq!(figure_number(12_345_678), "12.3 M");
         let now = i64::from(days_from_civil(2025, 3, 31)) * DAY;
-        assert_eq!((day_age(now, days_from_civil(2025, 3, 28)), day_age(now, days_from_civil(2025, 1, 2))), ("3 days ago".to_owned(), "2 Jan 2025".to_owned()));
+        assert_eq!(
+            (day_age(now, days_from_civil(2025, 3, 28)), day_age(now, days_from_civil(2025, 1, 2))),
+            ("3 days ago".to_owned(), "2 Jan 2025".to_owned())
+        );
     }
 
     #[test]
     fn refs_summarise_branches_and_tags_from_the_snapshot_and_the_tips_read() {
-        let r = |name: &str, target: &str| git::Ref { name: name.to_owned(), target: target.to_owned(), is_head: false, upstream: None, track: git::Track::default() };
+        let r = |name: &str, target: &str| git::Ref {
+            name: name.to_owned(),
+            target: target.to_owned(),
+            is_head: false,
+            upstream: None,
+            track: git::Track::default(),
+        };
         let out = "aaa\x1f2000000\x1f\x1f<a@x>\x1fAnn\n\
                    bbb\x1f1000000\x1f\x1f<b@x>\x1fBo\n\
                    ccc\x1f1500000\x1f\x1f\x1f\n\

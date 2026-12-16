@@ -16,7 +16,7 @@ use nsh_core::prelude::*;
 use super::{Load, Store};
 use crate::git::{Snapshot, Stop};
 use crate::lines::{self, LineCache, Lines};
-use crate::stats::{self, Group, Measure, Range, Reach, Refs, RefTip, Stats};
+use crate::stats::{self, Group, Measure, Range, Reach, RefTip, Refs, Stats};
 use crate::ui::controls::glide;
 use crate::ui::theme::motion;
 
@@ -299,9 +299,9 @@ impl Store {
     fn update_refs(&self) {
         let insights = self.insights();
         let (built, missing) = self.snapshot.with_untracked(|s| {
-            insights.tips.with(|tips| {
-                (stats::refs_of(&s.local, s.remote.len(), &s.tags, tips), stats::missing_tips(&s.local, &s.tags, tips))
-            })
+            insights
+                .tips
+                .with(|tips| (stats::refs_of(&s.local, s.remote.len(), &s.tags, tips), stats::missing_tips(&s.local, &s.tags, tips)))
         });
         insights.refs.set(Some(Rc::new(built)));
         if missing.is_empty() || insights.tips_busy.with(|b| std::mem::replace(b, true)) {
