@@ -2133,6 +2133,8 @@ pub fn history() -> impl IntoElement {
         let dir = store.dir.with(|d| d.clone());
         #[cfg(debug_assertions)]
         entrance::probe::started(&dir, rows);
+        #[cfg(debug_assertions)]
+        crate::rail_probe::record("rows", format!("{rows} rows"));
         if rows == 0 {
             entrance.t.set(1.0);
             store.end_wave();
@@ -2202,8 +2204,17 @@ pub fn history() -> impl IntoElement {
     let veil = motion();
     let veiled = signal(untracked(|| shows.get() == Shows::Loading));
     let loading_since = stored(nsh_core::time::now());
+    // A read that finished while the rail slid, before the skeleton would
+    // show: it never showed, so there is nothing to fade out.
+    let hushed = stored(false);
+    effect(move || {
+        if store.quiet().get() {
+            hushed.replace(true);
+        }
+    });
     effect(move || {
         if shows.get() == Shows::Loading {
+            hushed.replace(false);
             loading_since.replace(nsh_core::time::now());
             veil.reset();
             veiled.set(true);
@@ -2212,7 +2223,7 @@ pub fn history() -> impl IntoElement {
         if !untracked(|| veiled.get()) {
             return;
         }
-        let revealed = nsh_core::time::now() - loading_since.get() >= Duration::from_millis(motion::REVEAL_DELAY as u64);
+        let revealed = !hushed.get() && nsh_core::time::now() - loading_since.get() >= Duration::from_millis(motion::REVEAL_DELAY as u64);
         if !revealed || reduce_motion() {
             veiled.set(false);
             return;
@@ -2262,7 +2273,7 @@ pub fn history() -> impl IntoElement {
                 }))
                 // Over the rows while it hands off to them.
                 .child(when(
-                    move || veiled.get(),
+                    move || veiled.get() && !store.quiet().get(),
                     move || {
                         view()
                             .absolute()

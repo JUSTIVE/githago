@@ -89,7 +89,7 @@ pub(super) fn skeleton_list() -> impl IntoElement {
 fn loaded(store: Store, list: impl IntoElement + 'static) -> impl IntoElement {
     view()
         .child(view().style_when(move || !store.loaded.get(), Styled::hidden).child(list))
-        .child(when(move || !store.loaded.get(), skeleton_list))
+        .child(when(move || !store.loaded.get() && !store.quiet().get(), skeleton_list))
 }
 
 /// Checks out a remote branch `name` (at `target`): if a local branch with
@@ -208,7 +208,7 @@ fn virtual_refs(
         .h(percentage(1.0))
         .min_h(px(0.0))
         .child(list)
-        .child(when(move || !store.loaded.get(), skeleton_list))
+        .child(when(move || !store.loaded.get() && !store.quiet().get(), skeleton_list))
         .child(when(move || store.loaded.get() && listing.len() == 0, move || empty_row(none)))
         .into_element()
 }

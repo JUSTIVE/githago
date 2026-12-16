@@ -218,7 +218,27 @@ pub fn window() -> impl IntoElement {
     });
     // The rail's fold, which the toolbar follows too.
     provide_context(rail::fold(prefs));
-    let shown = computed(move || ws.active.get());
+    // The repository pane follows the shown tab, one frame after the press,
+    // so the press's own commit carries only the rail's change and the fill
+    // starts at once (docs/design/rail-first-show.md §7.2, N). A closed tab's
+    // pane, and every pane under reduced motion, go at once: nothing slides.
+    let shown = signal(untracked(|| ws.active.get()));
+    effect(move || {
+        let id = ws.active.get();
+        untracked(|| {
+            let gone = shown.get_untracked().is_some_and(|s| ws.get(s).is_none());
+            if gone || reduce_motion() || shown.get_untracked() == id {
+                shown.set(id);
+            } else {
+                spawn(async move {
+                    next_frame().await;
+                    if ws.active.get_untracked() == id {
+                        shown.set(id);
+                    }
+                });
+            }
+        });
+    });
     let in_settings = move || prefs.shown.get();
     view()
         .relative()
@@ -236,6 +256,11 @@ pub fn window() -> impl IntoElement {
                     let id = shown.get();
                     untracked(|| match id.and_then(|id| ws.get(id)) {
                         Some(repo) => {
+                            #[cfg(debug_assertions)]
+                            crate::rail_probe::record(
+                                "pane",
+                                format!("repository pane made, loaded: {}", repo.store.loaded.get_untracked()),
+                            );
                             provide_context(repo.store);
                             let arrive = motion().entering(motion::fade());
                             view().flex_1().bind_motion(&arrive).child(repository()).into_element()

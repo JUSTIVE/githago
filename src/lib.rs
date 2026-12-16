@@ -14,6 +14,9 @@ pub mod lines;
 pub mod operation;
 mod palette;
 mod prefs;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod rail_probe;
 mod settings;
 mod shell;
 pub mod stats;

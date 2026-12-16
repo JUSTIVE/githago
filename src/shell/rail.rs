@@ -12,7 +12,7 @@ use nsh_base::{CommandItem, button, theme};
 use nsh_core::{element::desktop::title_bar, prelude::*};
 
 use crate::prefs::{Prefs, prefs};
-use crate::store::Store;
+use crate::store::{Store, slide};
 use crate::ui::controls::{
     PaletteGlyph, PaletteRow, PaletteRows, RailFold, Size, Variant, button as ui_button, field_error, flat_input, focus_ring, fold_toggle,
     glide, hint_if, icon_button, monogram, rail_item, recents_card, tilde,
@@ -91,6 +91,8 @@ pub fn toolbar_lead(fold: Option<RailFold>, pad: f32) -> f32 {
 }
 
 fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> impl IntoElement {
+    #[cfg(debug_assertions)]
+    crate::rail_probe::record("tab", format!("tab {id} made"));
     let name = store.dir.with(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     // While Settings is shown no tab is selected.
     let active = move || ws.active.get() == Some(id) && !prefs.shown.get();
@@ -141,7 +143,11 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
             .rounded(radius::md)
             .transition_colors()
             .duration(motion::INSTANT)
-            .hover(|s| s.bg(move || theme().secondary))
+            .hover(move |s| {
+                // The shown tab has no hover fill of its own: the selection's
+                // shows through (docs/design/rail-first-show.md §3).
+                s.bg(move || if active() { AdaptiveColor::TRANSPARENT } else { theme().secondary })
+            })
             .focus_visible(focus_ring)
             .child(
                 view().relative().flex_shrink_0().child(monogram(&name, size::SM)).child(
@@ -179,6 +185,8 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
                                 .text_color(move || theme().muted_foreground)
                                 // A tab not shown yet has not been read: no branch
                                 // until it is.
+                                .transition_opacity()
+                                .duration(fade)
                                 .opacity(move || if store.loaded.get() { 1.0_f32 } else { 0.0 })
                                 .child(icon(Icon::Branch, 12.0))
                                 .child(Type::Meta.apply(text(move || store.head_name())).truncate().min_w(px(0.0)))
@@ -212,27 +220,78 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
     )
 }
 
+/// Debug builds only: the fill's `y` on every frame from this aim until
+/// the slide's end and 100 ms more (`rail_probe`).
+#[cfg(debug_assertions)]
+fn sample(y: AnimatedValue, index: usize, to: f32) {
+    crate::rail_probe::record("target", format!("tab at {index}, to {to:.1}"));
+    spawn(async move {
+        loop {
+            next_frame().await;
+            let v = y.value().await;
+            crate::rail_probe::record("y", format!("{v:.2}"));
+            if !crate::rail_probe::within(f64::from(motion::BASE) + 100.0) {
+                break;
+            }
+        }
+    });
+}
+
 /// The shown tab's fill: one view behind the tabs, sliding to the tab
 /// shown (instant under reduced motion). It fades out while Settings is
 /// shown, whose rail row takes the selection.
 fn selection(ws: Workspace, prefs: Prefs) -> impl IntoElement {
+    #[cfg(debug_assertions)]
+    crate::rail_probe::record("mount", "selection made");
     let at = computed(move || {
         let active = ws.active.get()?;
         ws.repos.with(|r| r.iter().position(|r| r.id == active))
     });
     let pitch = || t::zf(TAB_H) + t::zf(TAB_GAP);
-    let y = animated_value(untracked(|| at.get()).map_or(0.0, |i| i as f32 * pitch()));
+    let y_start = |at: Option<usize>| at.map_or(0.0, |i| i as f32 * pitch());
+    let y = animated_value(untracked(|| y_start(at.get())));
     let at_zoom = stored(untracked(t::z));
+    // Where the fill was last aimed.
+    let aimed = stored(untracked(|| y_start(at.get())));
     effect(move || {
         let zoom = t::z();
         let Some(i) = at.get() else { return };
         let to = i as f32 * pitch();
+        let from = aimed.replace(to);
         // A zoom step moves the fill with the tabs, not along a glide.
         if reduce_motion() || (at_zoom.replace(zoom) - zoom).abs() > f32::EPSILON {
             y.set(to);
+            slide::done(slide::current());
+        } else if (to - from).abs() < 0.5 {
+            // The fill does not move (a tab closed, the next one in its
+            // place): no slide, nothing to wait for.
+            slide::done(slide::current());
         } else {
-            y.timing(to, motion::BASE, Easing::EaseInOut);
+            // The first read of a tab just shown waits for this end, or for
+            // the frame the fill is within a point of it: the rest moves
+            // less than a pixel. Counted from where the fill really starts
+            // to move, not from the press: the UI thread takes up the
+            // press's commit first (docs/design/rail-first-show.md §9).
+            let slid = slide::current();
+            let end = y.timing(to, motion::BASE, Easing::EaseInOut);
+            spawn(async move {
+                let _ = end.await;
+                slide::done(slid);
+            });
+            if slid != 0 {
+                spawn(async move {
+                    while slide::current() == slid {
+                        next_frame().await;
+                        if (to - y.value().await).abs() < 1.0 {
+                            break;
+                        }
+                    }
+                    slide::done(slid);
+                });
+            }
         }
+        #[cfg(debug_assertions)]
+        sample(y, i, to);
     });
     view()
         .absolute()

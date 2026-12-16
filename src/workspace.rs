@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use nsh_core::prelude::*;
 
-use crate::store::Store;
+use crate::store::{Store, slide};
 
 /// An open repository.
 #[derive(Clone, Copy)]
@@ -278,7 +278,23 @@ impl Workspace {
         self.show(id);
     }
 
+    /// The rail's fill is about to slide to another tab (the first read of
+    /// a tab shown now waits for its end, `store::slide`). None under
+    /// reduced motion, where the fill jumps.
+    fn slides() {
+        if reduce_motion() {
+            slide::none();
+        } else {
+            slide::begin();
+        }
+    }
+
     pub fn show(&self, id: u64) {
+        if self.active.get_untracked() != Some(id) {
+            Self::slides();
+        }
+        #[cfg(debug_assertions)]
+        crate::rail_probe::press(id, self.get(id).is_some_and(|r| r.store.loaded.get_untracked()));
         self.active.set(Some(id));
         if let Some(repo) = self.get(id) {
             // A tab's first showing reads it; back to a tab, what changed
@@ -444,6 +460,11 @@ impl Workspace {
         });
         if self.active.get_untracked() == Some(id) {
             let next = ids.get(at + 1).or_else(|| at.checked_sub(1).and_then(|i| ids.get(i))).copied();
+            // The tab after it takes its place in the rail: the fill stays,
+            // so there is no slide (the one before it is a step up).
+            if ids.get(at + 1).is_none() {
+                Self::slides();
+            }
             self.active.set(next);
             // The tab shown in its place may never have been shown: it
             // reads now (specs/LazyTabs.tla, `Close`).

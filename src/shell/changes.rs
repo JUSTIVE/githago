@@ -514,7 +514,7 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
         .child(
             view()
                 .style_when(move || !open.get(), Styled::hidden)
-                .child(when(move || !store.loaded.get(), skeleton_rows))
+                .child(when(move || !store.loaded.get() && !store.quiet().get(), skeleton_rows))
                 .child(dynamic(move || {
                     let shown = first_files(files, all);
                     let row = move |f, depth, at| {

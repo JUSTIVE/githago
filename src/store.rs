@@ -514,6 +514,8 @@ struct Weaving {
     inks: Memo<graph::Inks>,
     /// The snapshot's parts ([`Store::narrow`]).
     narrow: Narrow,
+    /// See [`Store::quiet`].
+    quiet: Signal<bool>,
 }
 
 /// The selected stash: its commit id (the stash pane, its diff), by id,
@@ -761,7 +763,7 @@ impl Store {
         let this = Self {
             dir: stored(dir),
             snapshot,
-            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting, inks, narrow }),
+            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting, inks, narrow, quiet: signal(false) }),
             rows,
             lanes,
             loading: signal(false),
@@ -1041,6 +1043,13 @@ impl Store {
     /// [`Store::refresh_as`]; with `focus`, the sidebar row to focus once
     /// this read is applied (an operation's own read, `Origin::Glide`).
     fn refresh_focusing(&self, origin: Origin, focus: Option<RowFocus>) {
+        self.refresh_focusing_held(origin, focus, false);
+    }
+
+    /// [`Store::refresh_focusing`]; with `hold`, the result is applied no
+    /// earlier than the end of the rail's slide, if one is running. The
+    /// read itself starts now.
+    fn refresh_focusing_held(&self, origin: Origin, focus: Option<RowFocus>, hold: bool) {
         let this = *self;
         let watcher = origin == Origin::Watcher;
         let dir = self.dir.with(|d| d.clone());
@@ -1065,11 +1074,23 @@ impl Store {
                     (snapshot, signature)
                 })
                 .await;
+                if hold && slide::running() && slide::heavy(&result) {
+                    // The pane keeps its skeleton while the read is held:
+                    // the slide outlasts `REVEAL_DELAY`, so hushing it
+                    // would leave a blank pane for most of the slide
+                    // (docs/design/rail-first-show.md §9, mid-size).
+                    #[cfg(debug_assertions)]
+                    crate::rail_probe::record("ready", "read done, held".to_owned());
+                    slide::ended().await;
+                }
                 let (apply, in_flight, shown_in_flight) =
                     this.loads.with(|l| (l.finish(generation, watcher), l.in_flight(), l.shown_in_flight > 0));
                 // A closed tab's read is dropped (specs/Watcher.tla, `Finish`).
                 let apply = apply && !this.is_closed();
+                #[cfg(debug_assertions)]
+                crate::rail_probe::record("land", format!("apply: {apply}, first: {hold}"));
                 batch(|| {
+                    this.quiet().set(false);
                     if apply {
                         match result {
                             Ok((Ok(snapshot), signature)) => {
@@ -1444,10 +1465,14 @@ impl Store {
     /// start; after that, a read shows what changed on disk meanwhile
     /// (specs/LazyTabs.tla, `Show`).
     pub fn shown(&self) {
-        if self.loads.with(|l| l.started == 0) {
+        let first = self.loads.with(|l| l.started == 0);
+        if first {
             self.refresh_hub();
         }
-        self.reread();
+        // The first read of a tab shown by a press lands once the rail's
+        // slide has ended, so its drain does not stop the slide (`slide`).
+        self.refresh_focusing_held(Origin::User, None, first);
+        self.wake_checks();
     }
 
     /// The history was scrolled near its end: once the last read filled
@@ -2837,6 +2862,14 @@ impl Store {
         self.with_listed(|c| c.get(index).cloned())
     }
 
+    /// The first read has finished, before the skeleton would have shown,
+    /// and waits for the rail's slide to end (`slide`): the panes show no
+    /// skeleton for it (docs/design/rail-first-show.md §5). Kept apart from
+    /// the fields: `Store` is passed by value and is at its size budget.
+    pub fn quiet(&self) -> Signal<bool> {
+        self.weaving.with(|w| w.quiet)
+    }
+
     /// The branch checked out, "detached" without one; nothing before the
     /// first read.
     pub fn head_name(&self) -> SharedString {
@@ -2848,6 +2881,131 @@ impl Store {
 
     pub fn change_count(&self) -> usize {
         self.snapshot.with(|s| s.staged.len() + s.unstaged.len())
+    }
+}
+
+/// Whether the rail's selection fill is sliding to a tab just shown, for
+/// the first read of that tab to wait for its end (docs/design/
+/// rail-first-show.md §7.2, H): a drain landing mid-slide would stop it.
+/// The engine thread's alone. The press begins a slide ([`begin`]), the
+/// rail ends it when the fill's animation does ([`done`]) or at once when
+/// the fill jumps; a slide whose end never comes is ended `SAFETY` after
+/// its time. The latest press decides.
+pub mod slide {
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use nsh_core::prelude::*;
+
+    /// How long past the slide's own time one may wait for its end.
+    const SAFETY: f32 = 500.0;
+
+    /// The weight (commits, refs, changed files) from which a first read's
+    /// landing is held for the slide. Below it the drain is a frame or two
+    /// (a three-commit repository lands in about 27 ms) and the pane shows
+    /// its rows as it did before the hold; crepe (2,000 commits, 2,700
+    /// refs) drains in one batch of about 530 ms.
+    pub const HEAVY: usize = 600;
+
+    /// Whether a first read is big enough to hold for the slide. A failed
+    /// read is cheap to show.
+    pub fn heavy<E>(result: &Result<(Result<crate::git::Snapshot, E>, impl Sized), impl Sized>) -> bool {
+        matches!(result, Ok((Ok(s), _)) if weight(s) >= HEAVY)
+    }
+
+    fn weight(s: &crate::git::Snapshot) -> usize {
+        s.commits.len() + s.local.len() + s.remote.len() + s.tags.len() + s.unstaged.len() + s.staged.len()
+    }
+
+    #[derive(Default)]
+    struct State {
+        /// The press whose slide is running (0: none).
+        running: u64,
+        /// The presses so far.
+        last: u64,
+        waiting: Vec<Waker>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    fn wake(state: &mut State) {
+        for w in state.waiting.drain(..) {
+            w.wake();
+        }
+    }
+
+    /// A slide starts: the press of a tab. Returns its number.
+    pub fn begin() -> u64 {
+        // Debug builds: `GITHAGO_RAIL_NOHOLD=1` turns the hold off, to
+        // measure the slide as it was (docs/design/rail-first-show.md §9).
+        #[cfg(debug_assertions)]
+        if std::env::var_os("GITHAGO_RAIL_NOHOLD").is_some_and(|v| v == "1") {
+            none();
+            return 0;
+        }
+        let n = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.last += 1;
+            s.running = s.last;
+            s.last
+        });
+        set_timeout(Duration::from_millis((crate::ui::theme::motion::BASE + SAFETY) as u64), move || done(n));
+        n
+    }
+
+    /// The slide of press `n` (or the latest, for 0) is over; an older
+    /// one ending after a later press began is not the later one's end.
+    pub fn done(n: u64) {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            if n == s.running || n == 0 {
+                s.running = 0;
+                wake(&mut s);
+            }
+        });
+    }
+
+    /// The press now sliding (0: none).
+    pub fn current() -> u64 {
+        STATE.with(|s| s.borrow().running)
+    }
+
+    /// No slide: reduced motion, a zoom step, launch.
+    pub fn none() {
+        done(0);
+    }
+
+    /// Whether a slide is running.
+    pub fn running() -> bool {
+        current() != 0
+    }
+
+    /// Ready once no slide is running (the latest press's).
+    pub fn ended() -> Ended {
+        Ended
+    }
+
+    pub struct Ended;
+
+    impl Future for Ended {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.running == 0 {
+                    Poll::Ready(())
+                } else {
+                    s.waiting.push(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+        }
     }
 }
 
