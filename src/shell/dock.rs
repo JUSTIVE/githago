@@ -91,6 +91,8 @@ fn place_over_diff(area: f32, sidebar: f32, column: f32, divider: f32, dock: f32
 pub struct Placement {
     width: Signal<Option<f32>>,
     pub place: Memo<Place>,
+    /// Whether the dock's span overlaps the diff's (see [`over_diff`]).
+    pub over_diff: Memo<bool>,
 }
 
 impl Placement {
@@ -98,15 +100,52 @@ impl Placement {
     /// middle (the file view's FILE HISTORY; 0 when nothing does).
     pub fn new(area: impl Fn() -> Option<f32> + 'static, pane: impl Fn() -> f32 + 'static, column: impl Fn() -> f32 + 'static) -> Self {
         let width = signal(None::<f32>);
-        let place = computed(move || match (area(), width.get()) {
-            (Some(a), Some(w)) => {
+        // The area, the column and the divider, read once for both memos.
+        let geometry = computed(move || area().map(|a| (a, column(), a - pane())));
+        let place = computed(move || match (geometry.get(), width.get()) {
+            (Some((a, column, divider)), Some(w)) => {
                 let sidebar = crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W);
-                place_over_diff(a, sidebar, column(), a - pane(), w, crate::ui::theme::zf(d::MARGIN))
+                place_over_diff(a, sidebar, column, divider, w, crate::ui::theme::zf(d::MARGIN))
             }
             _ => Place::Centre { over_pane: false, over_sidebar: false },
         });
-        Self { width, place }
+        let over = computed(move || match geometry.get() {
+            Some((a, column, divider)) => {
+                over_diff(place.get(), a, crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W) + column, divider, width.get())
+            }
+            None => true,
+        });
+        Self { width, place, over_diff: over }
     }
+}
+
+/// Whether the dock, `dock` wide (unknown until it has measured itself,
+/// then it counts as over), at `place` in an area `area` wide, overlaps the
+/// diff, which spans `start` to `end` from the area's leading edge.
+fn over_diff(place: Place, area: f32, start: f32, end: f32, dock: Option<f32>) -> bool {
+    let Some(w) = dock else { return true };
+    let (from, to) = match place {
+        Place::Centre { .. } => ((area - w) / 2.0, (area - w) / 2.0 + w),
+        Place::Between { left, right, .. } if left > 0.0 => {
+            let from = left + ((area - right - left) - w) / 2.0;
+            (from, from + w)
+        }
+        Place::Between { right, .. } => (area - right - w, area - right),
+    };
+    from < end && to > start
+}
+
+/// The room a diff leaves under its last line: the dock's clearance plus
+/// the diff's air while the dock stands over the diff, else none.
+pub fn diff_clearance() -> impl Fn() -> Points + Copy + 'static {
+    let over = use_context::<Placement>().map(|p| p.over_diff);
+    move || px(diff_room(over.is_some_and(|o| o.get()), crate::ui::theme::zf))
+}
+
+/// The diff's room under its last line: the clearance and the air, zoomed
+/// by `zf`, while the dock is `over` the diff, else none.
+fn diff_room(over: bool, zf: impl Fn(f32) -> f32) -> f32 {
+    if over { zf(d::CLEARANCE + d::DIFF_AIR) } else { 0.0 }
 }
 
 /// The room a side pane's list leaves under its last row: the dock's
@@ -474,7 +513,7 @@ fn actions(refresh: ElementRef) -> View {
 
 #[cfg(test)]
 mod tests {
-    use super::{Place, place, place_over_diff};
+    use super::{Place, diff_room, over_diff, place, place_over_diff};
     use crate::ui::theme::dock::MARGIN;
 
     const SIDEBAR: f32 = 236.0;
@@ -522,5 +561,37 @@ mod tests {
         let at = place(700.0, SIDEBAR, 400.0, 430.0);
         assert_eq!(at, Place::Centre { over_pane: true, over_sidebar: true });
         assert!(at.over_pane());
+    }
+
+    #[test]
+    fn the_dock_is_over_the_diff_in_todays_placements_and_while_unmeasured() {
+        let (area, pane) = (1256.0, 284.0);
+        let divider = area - pane;
+        let centred = place(area, SIDEBAR, divider, 430.0);
+        assert!(over_diff(centred, area, SIDEBAR, divider, Some(430.0)));
+        let col = place_over_diff(area, SIDEBAR, 256.0, divider, 430.0, MARGIN);
+        assert!(over_diff(col, area, SIDEBAR + 256.0, divider, Some(430.0)));
+        let end = place(900.0, SIDEBAR, 640.0, 430.0);
+        assert!(over_diff(end, 900.0, SIDEBAR, 640.0, Some(430.0)));
+        let all = place(700.0, SIDEBAR, 400.0, 430.0);
+        assert!(over_diff(all, 700.0, SIDEBAR, 400.0, Some(430.0)));
+        assert!(over_diff(centred, area, SIDEBAR, divider, None));
+    }
+
+    #[test]
+    fn a_dock_wholly_outside_the_diff_is_not_over_it() {
+        // Dock 100 wide at the far left, the diff from 300 to 800.
+        let left = Place::Between { left: 16.0, right: 1156.0, over_sidebar: false };
+        assert!(!over_diff(left, 1256.0, 300.0, 800.0, Some(100.0)));
+        // Justified to the end: it ends at 1256 - 16, the diff ends at 800.
+        let right = Place::Between { left: 0.0, right: 16.0, over_sidebar: false };
+        assert!(!over_diff(right, 1256.0, 100.0, 800.0, Some(100.0)));
+    }
+
+    #[test]
+    fn the_diff_leaves_no_room_when_the_dock_is_not_over_it() {
+        assert_eq!(diff_room(false, |v| v * 1.5), 0.0);
+        assert_eq!(diff_room(true, |v| v), 66.0);
+        assert_eq!(diff_room(true, |v| v * 1.5), 99.0);
     }
 }

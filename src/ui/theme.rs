@@ -434,6 +434,8 @@ pub mod dock {
     pub const MARGIN: f32 = 16.0;
     pub const H: f32 = BUTTON + 2.0 * PAD + 2.0;
     pub const CLEARANCE: f32 = H + MARGIN;
+    /// The air a diff leaves between its last line and the dock.
+    pub const DIFF_AIR: f32 = 8.0;
 }
 
 /// The command palette's card: its width (narrower windows take the

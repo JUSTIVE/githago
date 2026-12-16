@@ -227,6 +227,22 @@ everystate SidebarFocusWalk.tla                                            # the
 everystate -config SidebarFocusWalkAsWritten.cfg SidebarFocusWalk.tla      # mutation (a wait nothing cancels, the code before the fix): must exit 12 (NoSteal)
 everystate SidebarKeyRefs.tla                                              # the code (KeyRefs::bound_at on recycled virtual_list cells): passes
 everystate -config SidebarKeyRefsNoMade.cfg SidebarKeyRefs.tla             # mutation (take ignores which cell put the key): must exit 12
+everystate DiffInset.tla                                                   # the code (0.1.11 diff_clearance / Placement.over_diff), laid out: passes ClearWhenSettled, NoRoomWhenClear
+everystate -config DiffInsetTransient.cfg DiffInset.tla                    # the code before the row's on_layout catches up (one layout): must exit 12 (ClearAlways; not a finding)
+everystate -config DiffInsetSettings.cfg DiffInset.tla                     # the code against brief 2.3 (0 under Settings): must exit 12 (NoRoomWithoutDock; open finding, not visible)
+everystate -config DiffInsetSettingsOff.cfg DiffInset.tla                  # suggested fix (diff_clearance reads prefs.shown): passes
+everystate -config DiffInsetAlways.cfg DiffInset.tla                       # the code before (0.1.10's constant .pb(CLEARANCE)): must exit 12 (NoRoomWhenClear)
+everystate -config DiffInsetUnzoomed.cfg DiffInset.tla                     # mutation (room not through zf): must exit 12 (ClearWhenSettled)
+everystate -config DiffInsetWitness.cfg DiffInset.tla                      # witness (a laid-out dock clear of the diff is reachable): must exit 12 (NeverClear)
+everystate -config DiffZoomEndAsWritten.cfg DiffZoomEnd.tla                # the code before fix round 2 (y * zoom / old): must exit 12 (ZoomKeepsEnd)
+everystate -config DiffZoomEnd.cfg DiffZoomEnd.tla                         # suggested fix (an offset at the end stays at the new end): passes
+everystate -config DiffZoomEndNoInset.cfg DiffZoomEnd.tla                  # mutation (no inset): must exit 12 (EndClear)
+everystate -config DiffZoomProbe.cfg DiffZoomProbe.tla                     # fix round 2's end probe (since removed), inset binding already at the new zoom: must exit 12 (ZoomKeepsEnd)
+everystate -config DiffZoomProbeAssumed.cfg DiffZoomProbe.tla              # the probe under the ordering the fix round assumed (probe before inset and rows move): passes
+everystate -config DiffZoomProbeReport.cfg DiffZoomProbe.tla               # suggested fix (at_end from the last settled on_scroll report): passes
+everystate -config DiffZoomProbeReportNoInset.cfg DiffZoomProbe.tla        # mutation of the fix (no inset): must exit 12 (EndClear)
+everystate DiffZoomReport.tla                                              # the code (fix round 3: at_end kept from on_scroll, nsh's round order): passes
+everystate -config DiffZoomReportAnyOrder.cfg DiffZoomReport.tla           # mutation (the report may run before the zoom effect): must exit 12 (ZoomKeepsEnd)
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -304,6 +320,10 @@ mean something.
 | `ZoomPill` | `shell::zoom_indicator` (`step` / `mine`, `m.reset()`, the `INDICATOR_HOLD` set_timeout, the exit's `end.await` task, `shown`) (`src/shell/mod.rs`), `Prefs::zoom_to` bumping `zoomed` (`src/prefs.rs`) | while the newest step's hold runs the pill is on screen, never fading or gone (`ShownDuringHold`); once every hold, fade and animation is over it is unmounted (`GoneWhenQuiet`); not shown before a step (`NotAtLaunch`) | 2026-12-04, review of the UI zoom (uncommitted on `e1f2c7f`, worktree `githago-zoom`), `MaxSteps = 3`: `ZoomPill.cfg` (the code, with motion) passes (58 distinct states), `ZoomPillReduced.cfg` passes (15); mutations `ZoomPillUnchecked.cfg` (the hold's `step != mine` return dropped) and `ZoomPillFadeUnchecked.cfg` (the fade task's test dropped) exit 12 on `ShownDuringHold`. The `zoom-pill` scene's hold, the label's text and the timer's length are left out; a reset's `end` is allowed to resolve or not |
 | `ZoomSettle` | `shell::history`'s `settling` (effect on `t::z()`, set_timeout 150 ms) and `on_layout`'s `controls::glide` on a width jump (`src/shell/history.rs`); the same pattern as `settle` in `controls::choice` (100 ms) (`src/ui/controls.rs`) | a zoom step never glides the history's columns (`NoGlideOnZoom`) | 2026-12-04, review of the UI zoom, time in 16.7 ms frames, up to 5 steps (80 % to 150 %): the code exits 12 on `NoGlideOnZoom` in `ZoomSettleAsWritten.cfg` (keys every 2 frames, layouts within 2: the first step's timer fires at frame 9, the fifth step came at frame 8, its layout at 10 glides), `ZoomSettleAsWrittenTwoPresses.cfg` (a second press 7 frames after the first, its layout 2 frames later), `ZoomSettleAsWrittenSlow.cfg` (one press, layout 10 frames late) and `ZoomSettleChoiceAsWritten.cfg` (choice's 6-frame settle); fix A, a generation (`ZoomSettleGen.cfg`) passes (18415 distinct states) but `ZoomSettleGenSlow.cfg` exits 12; fix B, comparing the zoom in `on_layout` (`ZoomSettle.cfg`) passes with layouts up to 10 frames late (158291). Only zoom-caused layouts are modelled: a side pane opened inside the 150 ms (which the flag also keeps from gliding) is left out |
 | `ZoomAnchor` | `commit_list`'s effect on `t::z()` (`visible` from `on_viewable_items_change` at `item_visible_threshold: 1.0`, `scroll_to_index(top, 0 %, 0)` in set_timeout(ZERO)) (`src/shell/history.rs`); nsh's list keeping its first visible row on a size change (`core/list.rs` `set_estimated` / `keep_in_place`) | a zoom step keeps the commit at the top of the history at the top (`TopKept`) | 2026-12-04, review of the UI zoom, `Rows = 3`, `MaxSteps = 2`: `ZoomAnchorAsWritten.cfg` (the code) exits 12 (142 distinct states): the top row partly scrolled out, a step scrolls the first row in full view (the next one) to the top; `ZoomAnchor.cfg` (the first row in view with its cut, a suggested fix) passes (3204). Row heights and pixel offsets are abstracted to "cut or not"; the diff's, sidebar's and changes' scrollers (no re-anchor at all) are left out |
+| `DiffInset` | `dock::Placement::new` (`geometry`, `place`, `over_diff` memos), `dock::over_diff`, `dock::diff_clearance`, `dock()`'s layout and its pill's `on_layout` (`Placement.width`), repository()'s row `on_layout` (`room`), `when(!prefs.shown, dock)` (`src/shell/dock.rs`, `src/shell/mod.rs`); the `content_inset` bindings in `diff_pane` and the file view (`src/shell/diff.rs`, `src/shell/file_view.rs`) | once the area and the dock have laid out, the diff leaves room under its last line exactly while the dock, where it is drawn, stands over the diff (`ClearWhenSettled`, `NoRoomWhenClear`) | 2026-12-16, diff dock inset 0.1.11 (uncommitted on `8ac7e3d`), windows {16, 24, 40}, panes {4, 10, 30}, zoom {1, 2}, sidebar 4, column 4, margin 1, dock 6: `DiffInset.cfg` (the code) passes (864 distinct states); `DiffInsetAlways.cfg` (0.1.10's constant padding) exits 12 on `NoRoomWhenClear`; `DiffInsetUnzoomed.cfg` exits 12 on `ClearWhenSettled`; `DiffInsetWitness.cfg` exits 12 (a dock clear of the diff is reachable: a pane wide enough that the dock is centred over everything right of the diff); `DiffInsetTransient.cfg` exits 12 on `ClearAlways` for one layout (window widened, the dock measured, `room` not yet: not a finding); `DiffInsetSettings.cfg` exits 12 on `NoRoomWithoutDock` (brief 2.3), `DiffInsetSettingsOff.cfg` passes. Memos are taken to run in the turn their inputs change; the pane's width is taken as set at once; a diff of no width (side_pane's floor) is excluded; scrolling is `DiffZoomEnd`'s |
+| `DiffZoomEnd` | `diff_pane`'s effect on `theme::z()` (offset read at the step, `set_scroll_offset(y * zoom / old)` in set_timeout(ZERO)) (`src/shell/diff.rs`); nsh-base 0.9.0 `set_scroll_offset` clamping to `scroll_range_end` (rows + inset - viewport) | a ⌘+ / ⌘- taken at the end of a diff leaves the last line above the dock once it settles (brief section 9) | 2026-12-16, diff dock inset 0.1.11, 10 rows of 2, inset 6, dock reach 4, viewport 16, zoom {2, 4}: `DiffZoomEndAsWritten.cfg` (the code) exits 12 on `ZoomKeepsEnd` (at the end, ⌘+: the offset doubles but the end moves further, the last row lands under the dock / below the view; ⌘- clamps to the end and passes); `DiffZoomEnd.cfg` (keep an offset at the end at the new end) passes (248 distinct states); `DiffZoomEndNoInset.cfg` exits 12 on `EndClear`. Pre-existing in 0.1.10 (the same effect); the file view's diff has no zoom effect and is left out |
+| `DiffZoomProbe` | `diff_pane`'s effect on `theme::z()` as of fix round 2 (probe `set_scroll_offset(at + 1)`, read back, `set_scroll_offset(at)`, `zoom_target`, set_timeout(ZERO)) (`src/shell/diff.rs`); nsh-core 0.9.0 render effects before user effects and `Prop::__hold` (the `content_inset` binding over `diff_clearance()` -> `zf`); nsh-base 0.9.0 `follow_props` (rows re-measured), `set_scroll_offset` / `scroll_range_end` | a ⌘+ / ⌘- taken at the end of a diff leaves the last line above the dock once it settles (brief section 9) | 2026-12-16, re-review round 2 of the diff dock inset (0.1.11, uncommitted), same bounds as `DiffZoomEnd`, the order of nsh's `follow_props` and githago's zoom effect left open: `DiffZoomProbe.cfg` (the code) exits 12 on `ZoomKeepsEnd` (433 distinct states; zoom 2 -> 4 at y = 36: the inset binding is at 4 when the probe runs, the probe's end is 48, so 37 is not clamped, at_end is false, the target is 72 against a new end of 88); `DiffZoomProbeAssumed.cfg` passes (494); `DiffZoomProbeReport.cfg` passes (330); `DiffZoomProbeReportNoInset.cfg` exits 12 on `EndClear`. Leaves out the viewport changing with the zoom (toolbars), fractional offsets, and `drop_pending_jump` |
+| `DiffZoomReport` | `diff_pane`'s `at_end` (`stored`, set in the `on_scroll` wrapper from `DiffViewEvent::Scroll(offset, content, viewport)`) and its zoom effect on `theme::z()` (`zoom_target`, set_timeout(ZERO)) (`src/shell/diff.rs`); nsh-core 0.9.0 `complete_updates` / `run_effects` (render effects, then user effects; a write in a render effect queues its observers for the next round), `Prop::__hold`; nsh-base 0.9.0 `report_scroll` (user effect over inset, offset, viewport, rows), `follow_props`, `set_scroll_offset` | a ⌘+ / ⌘- taken at the end of a diff leaves the last line above the dock once it settles (`ZoomKeepsEnd`, brief section 9); the stored bool agrees with the view once settled (`AtEndTrue`) | 2026-12-16, re-review round 3 of the diff dock inset (0.1.11, uncommitted), `DiffZoomEnd`'s bounds: `DiffZoomReport.cfg` (the code, the zoom effect in the round before `report_scroll` and `follow_props` see the new inset and font) passes (660 distinct states); `DiffZoomReportAnyOrder.cfg` (the report may run first) exits 12 on `ZoomKeepsEnd`. Leaves out the viewport changing with the zoom (toolbars laid out after the timer), two zoom steps before the ZERO timer fires, and fractional offsets |
 
 All the configurations above were rerun in the rigor review of the safety
 batch (uncommitted on `d766067`), with the results each row gives. The
@@ -329,6 +349,45 @@ header). `Store::refresh` reads `Loads.limit` as it starts (`HistoryPage`);
 its generations are unchanged (`StoreRefresh`).
 
 ## Open findings
+
+- **DiffZoomEnd: ⌘+ at the end of a diff drops the last line under the
+  dock** (major against the 0.1.11 brief's section 9; pre-existing scroll
+  behaviour; `DiffZoomEndAsWritten.cfg`, exit 12 on `ZoomKeepsEnd`).
+  `diff_pane`'s zoom effect sets `y * zoom / old`; at the end the new end is
+  `(rows + inset) * zoom - viewport`, so the scaled offset falls short by
+  `(zoom / old - 1) * viewport`, about 80 pt for one 10 % step in an 800 pt
+  diff, more than the 8 pt of air. ⌘- is clamped to the end and is fine.
+  Fix: when the offset was at the end before the step, set the new end
+  (e.g. ask for a large offset, which `set_scroll_offset` clamps)
+  (`DiffZoomEnd.cfg` passes).
+  Re-review round 2: not fixed for ⌘+ (`DiffZoomProbe.cfg`, exit 12 on
+  `ZoomKeepsEnd`). The fix's end probe (`set_scroll_offset(at + 1)` read
+  back) is clamped by `scroll_range_end` as it is when the effect runs; the
+  DiffView's `content_inset` prop is a binding (render effect) that nsh runs
+  before user effects, so it is already at the new zoom, and nsh's
+  `follow_props` may have re-measured the rows too. On ⌘+ the end has grown,
+  `at + 1` is not clamped, `at_end` is false and the scaled offset is used,
+  as before. The probe is right only if it ran before both
+  (`DiffZoomProbeAssumed.cfg` passes). Fix: decide `at_end` from what was
+  reported at the old zoom, e.g. keep `offset + viewport >= content - 1`
+  from the last `on_scroll` (`DiffViewEvent::Scroll(offset, content,
+  viewport)`) in a `stored` and read it in the zoom effect
+  (`DiffZoomProbeReport.cfg` passes); no probe.
+  Fixed in fix round 3: `diff_pane` now keeps `at_end` from `on_scroll`
+  and the probe is gone (the code is `DiffZoomProbeReport`'s shape).
+  Re-review round 3: fixed. nsh-core's `complete_updates` runs the
+  round's render effects (the `content_inset` and `font_size` bindings)
+  and then its user effects (githago's zoom effect); the bindings' writes
+  queue `report_scroll` and `follow_props` for the next round, so the zoom
+  effect reads `at_end` and the offset as of the old zoom
+  (`DiffZoomReport.cfg` passes; `DiffZoomReportAnyOrder.cfg` exits 12).
+
+- **DiffInset: the inset stays under Settings** (minor, not visible;
+  `DiffInsetSettings.cfg`, exit 12 on `NoRoomWithoutDock`). Brief 2.3 says
+  `diff_clearance` answers 0 while `prefs.shown` (the dock unmounted);
+  `over_diff` does not read it. The repository view is `hidden` under
+  Settings, so no one sees it. Fix: `&& !prefs.shown.get()` in
+  `diff_clearance` (`DiffInsetSettingsOff.cfg` passes).
 
 - **SidebarFocusWalk: fixed in the code** (perf pass 0.1.8, fix round 3).
   `Walk::focus_key` puts the keyboard on the section's header when the row

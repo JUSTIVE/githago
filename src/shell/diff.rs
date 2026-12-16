@@ -1198,6 +1198,7 @@ fn notice(shown: Shown) -> impl IntoElement {
         .bottom(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
+        .pb(crate::shell::dock::diff_clearance())
         .items_center()
         .justify_center()
         .gap(zpx(12.0))
@@ -1343,7 +1344,37 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
     store.inspect().watch_scroll(move || dv.api::<DiffViewApi>().map(|api| api.scroll_offset().y.0));
     // Back to the same diff: the offset is set on the view's first layout
     // with its rows, before a frame is drawn: no hold, no timer.
-    let restore = restore_scroll(store, dv, if returned == Return::Still { store.inspect().scroll.with(|s| *s) } else { None });
+    let restore_at = restore_scroll(store, dv, if returned == Return::Still { store.inspect().scroll.with(|s| *s) } else { None });
+    // Whether the view was last reported scrolled to its end, at the zoom
+    // the zoom effect last saw. A report made between a zoom step and that
+    // effect (the new inset with the old rows, in either order of the two
+    // in one flush) is not taken: the effect reads the old zoom's answer.
+    let at_end = stored(false);
+    let zoomed_from = stored(untracked(crate::ui::theme::z));
+    // The last report's offset and content height: a report that changes
+    // only the viewport (the header grew with a zoom step, the window was
+    // resized) keeps a view that was at its end there.
+    let last = stored((0.0_f32, 0.0_f32));
+    let restore = move |e: &DiffViewEvent| {
+        if let DiffViewEvent::Scroll(offset, content, size) = e
+            && (untracked(crate::ui::theme::z) - zoomed_from.with(|z| *z)).abs() <= f32::EPSILON
+        {
+            let (y, h) = (offset.y.0, content.height.0);
+            let (was_y, was_h) = last.replace((y, h));
+            let ended = y + size.height.0 >= h - 1.0;
+            let only_viewport = (y - was_y).abs() < 0.5 && (h - was_h).abs() < 0.5;
+            if !ended && only_viewport && at_end.with(|e| *e) && y > 0.0 {
+                set_timeout(std::time::Duration::ZERO, move || {
+                    if let Some(api) = dv.api::<DiffViewApi>() {
+                        api.set_scroll_offset(Point::new(px(0.0), px(f32::MAX / 4.0)));
+                    }
+                });
+            } else {
+                at_end.replace(ended);
+            }
+        }
+        restore_at(e);
+    };
     // Back from the file view: the keyboard lands on the History button
     // (the pane was rebuilt: what had it before is gone).
     if store.inspect().refocus.replace(false) {
@@ -1371,7 +1402,6 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
     // A zoom step changes every line's height: the line at the top stays
     // at the top (the offset is read at the step, before the layout moves
     // it, and set on the next frame).
-    let zoomed_from = stored(untracked(crate::ui::theme::z));
     effect(move || {
         let zoom = crate::ui::theme::z();
         let old = zoomed_from.replace(zoom);
@@ -1379,7 +1409,14 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
             return;
         }
         let Some(api) = dv.api::<DiffViewApi>() else { return };
-        let y = api.scroll_offset().y.0 * zoom / old;
+        let at = api.scroll_offset().y.0;
+        // At the end, the end stays the target: the scaled offset would
+        // fall short of the new end by the viewport's growth, leaving the
+        // last row under the dock. Whether it sits at the end is what the
+        // view last reported, at the old zoom (a probe against the view's
+        // clamp would mix the new inset with the old rows).
+        let at_end = at_end.with(|e| *e);
+        let y = zoom_target(at, zoom, old, at_end);
         if y > 0.0 {
             set_timeout(std::time::Duration::ZERO, move || {
                 if let Some(api) = dv.api::<DiffViewApi>() {
@@ -1409,9 +1446,6 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                 .relative()
                 .flex_1()
                 .min_h(px(0.0))
-                // The diff ends above the floating dock, so its last
-                // lines can be read.
-                .pb(zpx(crate::ui::theme::dock::CLEARANCE))
                 .child(
                     diff_view()
                         .font_size(zpx_text(13.0))
@@ -1422,6 +1456,11 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                         .styles(move || if conflict() { conflict_diff_styles() } else { nsh_base::DiffViewStyles::default() })
                         .render_separator(move |sep: &DiffSeparator| separator(shown, sep.gap, sep.header.clone()))
                         .on_line_selection_change(move |r: &Option<DiffLineRange>| lines.set(r.map(pick_of)))
+                        // Room under the last line for the floating dock.
+                        .content_inset({
+                            let clear = crate::shell::dock::diff_clearance();
+                            move || EdgeInsets { bottom: clear(), ..EdgeInsets::default() }
+                        })
                         .on_scroll(restore)
                         .component_ref(&dv)
                         .flex_1()
@@ -1455,12 +1494,27 @@ fn image_versions(store: Store) -> View {
         };
         image_version(name, src, caption, missing)
     };
-    view().flex_row().flex_1().gap(zpx(16.0)).p(zpx(16.0)).h_full().child(version(true, "Before")).child(version(false, "After"))
+    view()
+        .flex_row()
+        .flex_1()
+        .gap(zpx(16.0))
+        .p(zpx(16.0))
+        .pb(crate::shell::dock::diff_clearance())
+        .h_full()
+        .child(version(true, "Before"))
+        .child(version(false, "After"))
+}
+
+/// Where a zoom step from `old` to `zoom` sends a diff scrolled to `at`:
+/// the same line at the top, or, from the end, a far offset the view
+/// clamps to the new end.
+fn zoom_target(at: f32, zoom: f32, old: f32, at_end: bool) -> f32 {
+    if at_end && at > 0.0 { f32::MAX / 4.0 } else { at * zoom / old }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DOTS_W, FOLDER_MIN, Folder};
+    use super::{DOTS_W, FOLDER_MIN, Folder, zoom_target};
 
     #[test]
     fn a_folder_that_fits_is_whole_and_the_hint_follows_the_cut() {
@@ -1494,5 +1548,12 @@ mod tests {
                 assert_eq!(at, Folder::Gone);
             }
         }
+    }
+
+    #[test]
+    fn a_zoom_step_from_the_end_goes_to_the_new_end() {
+        assert_eq!(zoom_target(100.0, 1.1, 1.0, false), 110.0);
+        assert!(zoom_target(100.0, 1.1, 1.0, true) > 1.0e9);
+        assert_eq!(zoom_target(0.0, 1.1, 1.0, true), 0.0);
     }
 }

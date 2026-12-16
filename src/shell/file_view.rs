@@ -221,8 +221,6 @@ fn history_body(store: Store, quiet: bool, back: ElementRef) -> impl IntoElement
         .relative()
         .flex_1()
         .min_h(px(0.0))
-        // The diff ends above the floating dock.
-        .pb(zpx(crate::ui::theme::dock::CLEARANCE))
         // The diff the user was already reading does not fade in again.
         .when(!quiet, |v| v.bind_motion(&arrive))
         .child(
@@ -232,12 +230,16 @@ fn history_body(store: Store, quiet: bool, back: ElementRef) -> impl IntoElement
                 .patch(patch)
                 .layout(move || crate::shell::diff::layout(store))
                 .render_separator(move |sep: &nsh_base::DiffSeparator| separator(sep))
+                .content_inset({
+                    let clear = crate::shell::dock::diff_clearance();
+                    move || EdgeInsets { bottom: clear(), ..EdgeInsets::default() }
+                })
                 .on_scroll(restore)
                 .component_ref(&dv)
                 .flex_1()
                 .style_when(move || patch().is_none(), Styled::hidden),
         )
-        .child(notice(message, false))
+        .child(notice(message, false).pb(crate::shell::dock::diff_clearance()))
 }
 
 /// Twelve skeleton lines of a blame: gutter bars of 48 and 72 and code
