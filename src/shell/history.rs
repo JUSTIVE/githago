@@ -897,7 +897,6 @@ fn chips_view(
     commit_id: &str,
     chips: &[crate::git::Decoration],
     lane: usize,
-    selected: impl Fn() -> bool + Copy + 'static,
     open: impl Fn() -> bool + 'static,
     rest: impl Fn() -> bool + 'static,
     room: impl Fn() -> f32 + 'static,
@@ -917,7 +916,7 @@ fn chips_view(
             let k = kind(d.kind);
             let name = d.name.clone();
             let head = d.head;
-            let chip = ref_chip_interactive(k, &d.name, lane, head, d.remote_too, selected, move || {
+            let chip = ref_chip_interactive(k, &d.name, lane, head, d.remote_too, move || {
                 if !head && matches!(k, ChipKind::Local | ChipKind::Remote) {
                     checkout_chip(store, cid.clone(), k, name.clone());
                 }
@@ -952,7 +951,7 @@ fn chips_view(
                 .iter()
                 .map(|d| RefLabel { kind: kind(d.kind), name: d.name.clone(), head: d.head, remote_too: d.remote_too })
                 .collect::<Vec<_>>();
-            ref_stack(&labels, lane, selected, open, rest, room, area, move |k, name| {
+            ref_stack(&labels, lane, open, rest, room, area, move |k, name| {
                 checkout_chip(store, cid.clone(), k, name);
             })
         }
@@ -1143,7 +1142,6 @@ fn commit_row(
                         id,
                         c,
                         *lane,
-                        selected,
                         move || selected() && list_focused.get(),
                         move || list.rest.get(),
                         move || fit.get().refs + fit.get().graph,

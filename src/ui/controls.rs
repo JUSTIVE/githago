@@ -1989,12 +1989,11 @@ mod chip {
 /// A ref's name on its commit's lane: a 20 pt chip tinted with the lane's
 /// hue, a 12 pt glyph in the hue, the name in `foreground`, 12 pt medium.
 /// HEAD's branch is tinted twice as strong, with a check. `remote_too`
-/// adds a muted cloud (its remote branch points here as well). On a
-/// `selected` row the chip takes the `background` fill, so its shape holds
-/// on the selection's tint. Only the name gives way when space is short,
+/// adds a muted cloud (its remote branch points here as well). A selected
+/// row keeps its chips' lane tint. Only the name gives way when space is short,
 /// down to [`size::CHIP_NAME_MIN`] (a shorter name stays whole).
-pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool, selected: impl Fn() -> bool + 'static) -> View {
-    chip_body(kind, name, lane, head, remote_too, selected, || t::zf(chip::NAME_MAX))
+pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool) -> View {
+    chip_body(kind, name, lane, head, remote_too, || t::zf(chip::NAME_MAX))
         .min_w(px(0.0))
         .max_w(percentage(1.0))
         .flex_shrink(1.0)
@@ -2008,10 +2007,9 @@ pub fn ref_chip_interactive(
     lane: usize,
     head: bool,
     remote_too: bool,
-    selected: impl Fn() -> bool + 'static,
     on_double_click: impl Fn() + 'static,
 ) -> View {
-    ref_chip(kind, name, lane, head, remote_too, selected).on_press(move |e: &PressEvent| {
+    ref_chip(kind, name, lane, head, remote_too).on_press(move |e: &PressEvent| {
         if e.clicks == 2 {
             on_double_click();
         }
@@ -2020,15 +2018,7 @@ pub fn ref_chip_interactive(
 
 /// A [`ref_chip`]'s look, its name shown up to `name_max()` wide and not
 /// at all at 0 (the glyph alone).
-fn chip_body(
-    kind: RefKind,
-    name: &str,
-    lane: usize,
-    head: bool,
-    remote_too: bool,
-    selected: impl Fn() -> bool + 'static,
-    name_max: impl Fn() -> f32 + Copy + 'static,
-) -> View {
+fn chip_body(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool, name_max: impl Fn() -> f32 + Copy + 'static) -> View {
     use chip::{GAP, GLYPH, PAD};
     let glyph = match kind {
         _ if head => Icon::Check,
@@ -2047,15 +2037,7 @@ fn chip_body(
         .px(zpx(PAD))
         .overflow_hidden()
         .rounded(radius::sm)
-        .bg(move || {
-            if selected() {
-                theme().background
-            } else if stash {
-                theme().secondary
-            } else {
-                t::lane_tint(lane, head)
-            }
-        })
+        .bg(move || if stash { theme().secondary } else { t::lane_tint(lane, head) })
         .child(icon(glyph, GLYPH).flex_shrink_0().text_color(move || if stash { theme().muted_foreground } else { t::lane(lane) }))
         .child(
             text(name.to_owned())
@@ -2144,7 +2126,6 @@ const STACK_POPOVER_MAX: usize = 12;
 pub fn ref_stack(
     labels: &[RefLabel],
     lane: usize,
-    selected: impl Fn() -> bool + Copy + 'static,
     open: impl Fn() -> bool + 'static,
     rest: impl Fn() -> bool + 'static,
     room: impl Fn() -> f32 + 'static,
@@ -2218,7 +2199,7 @@ pub fn ref_stack(
     let top_name = top.name.clone();
     let top_head = top.head;
     let top_checkout = on_checkout.clone();
-    let mut top_card = chip_body(top.kind, &top.name, lane, top.head, top.remote_too, selected, || t::zf(chip::NAME_MAX))
+    let mut top_card = chip_body(top.kind, &top.name, lane, top.head, top.remote_too, || t::zf(chip::NAME_MAX))
         .min_w(px(0.0))
         .max_w(percentage(1.0))
         .flex_shrink(1.0)
@@ -2274,18 +2255,10 @@ pub fn ref_stack(
             let head = l.head;
             let remote_too = l.remote_too;
             let cb = popover_checkout.clone();
-            let chip = chip_body(
-                kind,
-                &l.name,
-                lane,
-                head,
-                remote_too,
-                || false,
-                move || {
-                    let bare = 2.0 * chip::PAD + chip::GLYPH + chip::GAP + if remote_too { chip::GAP + chip::GLYPH } else { 0.0 };
-                    (room.get() - t::zf(14.0) - t::zf(bare)).max(t::zf(32.0))
-                },
-            )
+            let chip = chip_body(kind, &l.name, lane, head, remote_too, move || {
+                let bare = 2.0 * chip::PAD + chip::GLYPH + chip::GAP + if remote_too { chip::GAP + chip::GLYPH } else { 0.0 };
+                (room.get() - t::zf(14.0) - t::zf(bare)).max(t::zf(32.0))
+            })
             .max_w(percentage(1.0))
             .tooltip(hint(l.name.clone()))
             .on_press(move |e: &PressEvent| {
