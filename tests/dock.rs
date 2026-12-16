@@ -59,6 +59,7 @@ fn bounds(screen: &Screen, selector: &str) -> Option<Bounds<Points>> {
 fn the_dock_holds_the_actions_over_the_content() -> Result<(), String> {
     let (base, mine) = repo();
     githago::use_settings_file(base.join("support/settings.json"));
+    githago::use_scale(1.0);
     githago::open_repository(&mine);
     let environment = Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() };
     let mut app = Headless::start(EngineConfig {

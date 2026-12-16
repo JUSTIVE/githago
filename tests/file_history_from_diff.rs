@@ -45,6 +45,7 @@ static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn history_from_a_diff_keeps_the_commit_and_back_returns_to_it() -> Result<(), String> {
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = repo("back");
+    githago::use_scale(1.0);
     githago::open_repository(&dir);
     let environment = Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() };
     let mut app = Headless::start(EngineConfig {
@@ -98,6 +99,7 @@ fn history_from_a_diff_keeps_the_commit_and_back_returns_to_it() -> Result<(), S
 }
 
 fn start(dir: &Path) -> Result<Headless, String> {
+    githago::use_scale(1.0);
     githago::open_repository(dir);
     let environment = Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() };
     Headless::start(EngineConfig {
@@ -208,6 +210,7 @@ fn a_long_folder_in_a_narrow_header_leaves_no_gap() -> Result<(), String> {
     std::fs::write(dir.join(deep).join("Analytics.tsx"), "x\n").unwrap();
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "--quiet", "-m", "deep"]);
+    githago::use_scale(1.0);
     githago::open_repository(&dir);
     let environment = Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() };
     let mut app = Headless::start(EngineConfig {

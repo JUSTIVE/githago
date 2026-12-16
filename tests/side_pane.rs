@@ -79,6 +79,7 @@ fn the_side_pane_resizes_by_its_divider() -> Result<(), String> {
     let (base, dir) = scratch();
     let file = base.join("support/settings.json");
     githago::use_settings_file(&file);
+    githago::use_scale(1.0);
     githago::open_repository(&dir);
     let mut app = start()?;
     app.wait_for_within("First of alpha", WAIT)?;
@@ -146,6 +147,7 @@ fn the_side_pane_resizes_by_its_divider() -> Result<(), String> {
     drop(app);
 
     // The next launch reads it back.
+    githago::use_scale(1.0);
     githago::open_repository(&dir);
     let mut app = start()?;
     app.wait_for_within("First of alpha", WAIT)?;

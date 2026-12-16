@@ -51,6 +51,7 @@ enum Mode {
 #[test]
 fn the_focus_follows_a_rows_own_action() -> Result<(), String> {
     let dir = repo();
+    githago::use_scale(1.0);
     githago::open_repository(&dir);
     // The simulator gives a view its own keys (the rows' ⌘⌫) as Linux
     // does; on macOS it hands them to the keymap only.

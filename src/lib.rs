@@ -58,6 +58,12 @@ static REPOSITORIES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec:
 /// remembered tabs, the first argument and the working directory, and
 /// without saving the tabs. Each call adds a tab; the first is shown.
 /// Call before the app starts (tests do).
+/// Draws the 100 % step at `scale` in place of githago's 90 %: for tests
+/// that measure sizes as `ui::theme` writes them. Call before the app starts.
+pub fn use_scale(scale: f32) {
+    ui::theme::set_base(scale);
+}
+
 pub fn open_repository(dir: impl Into<PathBuf>) {
     REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(dir.into());
 }

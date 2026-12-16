@@ -46,6 +46,7 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 const WAIT: Duration = Duration::from_secs(10);
 
 fn start(dir: &Path) -> Result<Headless, String> {
+    githago::use_scale(1.0);
     githago::open_repository(dir);
     // The simulator gives a view its own keys as Linux does.
     let environment = Environment { os: Os::Linux, idiom: Idiom::Desktop, ..Environment::default() };

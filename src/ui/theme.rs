@@ -633,6 +633,9 @@ pub mod zoom {
     /// ⌘0, and a settings file without a zoom or with one off the steps
     /// that is not finite.
     pub const DEFAULT: f32 = 1.0;
+    /// The scale every step is taken from: "100 %" draws the sizes in this
+    /// file at 90 %, githago's compact density (the steps keep their names).
+    pub const BASE: f32 = 0.9;
     /// Where [`DEFAULT`] is among [`STEPS`].
     const DEFAULT_INDEX: usize = 4;
     /// How long the percentage stays after the last step, in ms, before it
@@ -694,10 +697,27 @@ pub fn install_zoom(zoom: Memo<f32>) {
     ZOOM.with(|z| z.set(Some(zoom)));
 }
 
-/// The window's zoom now (1.0 for 100 %), tracked: a closure that reads it
+/// The window's scale now (`zoom::BASE` at 100 %), tracked: a closure that reads it
 /// runs again when the zoom steps. 1.0 before the root installs it.
 pub fn z() -> f32 {
-    ZOOM.with(std::cell::Cell::get).map_or(1.0, |m| m.get())
+    base() * ZOOM.with(std::cell::Cell::get).map_or(1.0, |m| m.get())
+}
+
+/// The scale "100 %" draws at: [`zoom::BASE`], unless a test asked for
+/// the sizes as written ([`crate::use_scale`]).
+static BASE_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn base() -> f32 {
+    match BASE_SCALE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => zoom::BASE,
+        bits => f32::from_bits(bits),
+    }
+}
+
+/// Draws "100 %" at `scale` from now on (tests that measure the sizes in
+/// this file use 1.0).
+pub fn set_base(scale: f32) {
+    BASE_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `points` at the window's zoom, on the half point (tracked).
