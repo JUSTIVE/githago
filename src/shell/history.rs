@@ -1607,8 +1607,10 @@ fn commit_list(
     scrolled: Stored<ListScroll>,
 ) -> impl IntoElement {
     let focused = signal(false);
-    // A new list starts at the top and reports nothing until it moves.
-    scrolled.replace(ListScroll::default());
+    // A new list starts at the top and reports nothing until it moves. The
+    // wheel count carries on, so an old list's hold timer never matches.
+    let wheels = scrolled.with(|s| s.wheels);
+    scrolled.replace(ListScroll { wheels, ..ListScroll::default() });
     // Whether the list is at rest (no scroll for `SCROLL_REST`), and how
     // many moves it has had, so only the last one's timer acts.
     let rest = signal(true);
@@ -1652,7 +1654,10 @@ fn commit_list(
                 return;
             }
             if let Some(now) = store.row_of(&id).filter(|&now| now != top) {
-                set_timeout(Duration::ZERO, move || list.scroll_to_index(now as u32, percentage(0.0), px(0.0), false));
+                set_timeout(Duration::ZERO, move || {
+                    let_go(scrolled);
+                    list.scroll_to_index(now as u32, percentage(0.0), px(0.0), false);
+                });
             }
         });
     });
@@ -1662,6 +1667,9 @@ fn commit_list(
         // scrolls smoothly to the center of the viewport.
         let instant = store.focus().instant.replace(false);
         let Some(row) = store.row_of(&id) else { return };
+        // The list moves on its own now: a strip wheel's hold must not
+        // roll it back (its report may never name the strip's target).
+        let_go(scrolled);
         if !instant {
             list.scroll_to_index(row as u32, percentage(0.5), px(0.0), !reduce_motion());
             return;
@@ -1800,6 +1808,19 @@ fn commit_list(
             // Near the end of a history (or results) cut at its page:
             // the next page.
             .on_load_more(move || store.load_more())
+            // A wheel the list takes itself while a strip's target is in
+            // flight moves that target along, before any report: in one
+            // frame the two would otherwise coalesce and lose a step. A
+            // scroll view listening only observes the wheel.
+            .on_wheel(move |e: &WheelEvent| {
+                let by = e.delta.points(px(untracked(|| t::zf(t::ROW_H)))).y.0;
+                scrolled.try_with(|s| {
+                    if s.holding {
+                        let top = if s.content > 0.0 { (s.content - s.viewport).max(0.0) } else { f32::MAX };
+                        s.offset = (s.offset + by).clamp(0.0, top);
+                    }
+                });
+            })
             // A ref stack's column folds while the list moves, so it
             // never rides its row out of the list, and opens again
             // `SCROLL_REST` after the last move.
@@ -1807,13 +1828,21 @@ fn commit_list(
                 scrolled.try_with(|s| {
                     // While a strip's wheel is in flight its target stands,
                     // until the list reports having reached it.
+                    // A report off the way from where the hold began to its
+                    // target is another scroll (a trackpad, momentum, a
+                    // key): it is the truth, and ends the hold.
                     let reported = e.offset.y.0;
                     let landed = s.holding && (reported - s.offset).abs() < 0.5;
-                    let offset = if s.holding && !landed { s.offset } else { reported };
+                    let (lo, hi) = (s.start.min(s.offset) - 0.5, s.start.max(s.offset) + 0.5);
+                    let foreign = s.holding && !(lo..=hi).contains(&reported);
+                    let holding = s.holding && !landed && !foreign;
+                    let offset = if holding { s.offset } else { reported };
                     *s = ListScroll {
                         offset,
                         reported,
-                        holding: s.holding && !landed,
+                        holding,
+                        // A pending hold timer must not act on a later hold.
+                        wheels: s.wheels + u64::from(foreign),
                         content: e.content_size.height.0,
                         viewport: e.size.height.0,
                         rows: store.with_listed_untracked(<[crate::git::Commit]>::len),
@@ -1940,7 +1969,16 @@ impl ColumnEdges {
         let held = super::scene::col_hot().then_some(Edge::Graph);
         #[cfg(not(debug_assertions))]
         let held = None;
-        Self { lanes: store.lanes, prefs, cols, hovered: signal(held), dragging: signal(None), start: stored(0.0), hover_strip: stored(false), drag_strip: stored(false) }
+        Self {
+            lanes: store.lanes,
+            prefs,
+            cols,
+            hovered: signal(held),
+            dragging: signal(None),
+            start: stored(0.0),
+            hover_strip: stored(false),
+            drag_strip: stored(false),
+        }
     }
 
     fn hot(self, edge: Edge) -> bool {
@@ -1975,14 +2013,18 @@ impl ColumnEdges {
         let from = self.start.get();
         let author_default = self.author_default();
         self.cols.update(|c| match edge {
-            Edge::Refs => c.refs = history_cols::clamp(from + dx, history_cols::REFS_MIN, history_cols::REFS_MAX, history_cols::REFS_DEFAULT),
+            Edge::Refs => {
+                c.refs = history_cols::clamp(from + dx, history_cols::REFS_MIN, history_cols::REFS_MAX, history_cols::REFS_DEFAULT)
+            }
             Edge::Graph => {
                 c.graph = Some(history_cols::clamp(from + dx, history_cols::GRAPH_MIN, history_cols::GRAPH_MAX, history_cols::GRAPH_MIN));
             }
             Edge::Author => {
                 c.author = Some(history_cols::clamp(from - dx, history_cols::AUTHOR_MIN, history_cols::AUTHOR_MAX, author_default));
             }
-            Edge::Date => c.date = history_cols::clamp(from - dx, history_cols::DATE_MIN, history_cols::DATE_MAX, history_cols::DATE_DEFAULT),
+            Edge::Date => {
+                c.date = history_cols::clamp(from - dx, history_cols::DATE_MIN, history_cols::DATE_MAX, history_cols::DATE_DEFAULT)
+            }
             Edge::Id => c.id = history_cols::clamp(from - dx, history_cols::ID_MIN, history_cols::ID_MAX, history_cols::ID_DEFAULT),
         });
     }
@@ -2029,22 +2071,22 @@ impl ColumnEdges {
             self.hover_strip.replace(strip);
             self.hovered.set(Some(edge));
         })
-            .on_mouse_leave(move |_: &MouseEvent| {
-                if self.hovered.get_untracked() == Some(edge) {
-                    self.hovered.set(None);
-                }
-            })
-            .on_press(move |e: &PressEvent| {
-                if e.clicks == 2 {
-                    self.reset(edge);
-                }
-            })
-            .claim_touches(TouchClaim::on_start())
-            .keep_touches(true)
-            .on_responder_grant(move |_: &ResponderEvent| self.grab(edge, strip))
-            .on_responder_move(move |e: &ResponderEvent| self.drag(edge, e.gesture.delta.x.0 / untracked(t::z)))
-            .on_responder_release(move |_: &ResponderEvent| self.drop(edge))
-            .on_responder_terminate(move |_: &ResponderEvent| self.drop(edge))
+        .on_mouse_leave(move |_: &MouseEvent| {
+            if self.hovered.get_untracked() == Some(edge) {
+                self.hovered.set(None);
+            }
+        })
+        .on_press(move |e: &PressEvent| {
+            if e.clicks == 2 {
+                self.reset(edge);
+            }
+        })
+        .claim_touches(TouchClaim::on_start())
+        .keep_touches(true)
+        .on_responder_grant(move |_: &ResponderEvent| self.grab(edge, strip))
+        .on_responder_move(move |e: &ResponderEvent| self.drag(edge, e.gesture.delta.x.0 / untracked(t::z)))
+        .on_responder_release(move |_: &ResponderEvent| self.drop(edge))
+        .on_responder_terminate(move |_: &ResponderEvent| self.drop(edge))
     }
 }
 
@@ -2063,11 +2105,26 @@ struct ListScroll {
     /// A strip wheel's target is in flight: the list's own reports do not
     /// move `offset`, which would roll the target back.
     holding: bool,
+    /// Where the list was when the hold began: reports between it and the
+    /// target are the strip's own scrolls on their way.
+    start: f32,
     /// The last offset the list reported, held or not: where the list is
     /// when the hold lets go (something else may have moved it meanwhile).
     reported: f32,
     /// Counts the strip wheels, so only the last one's timer lets go.
     wheels: u64,
+}
+
+/// Ends a strip wheel's hold before the list is moved some other way, so
+/// the next strip wheel starts from where that leaves it.
+fn let_go(scrolled: Stored<ListScroll>) {
+    scrolled.try_with(|s| {
+        if s.holding {
+            s.holding = false;
+            s.wheels += 1;
+            s.offset = s.reported;
+        }
+    });
 }
 
 /// How long after a strip's last wheel the list's reports are not trusted
@@ -2092,28 +2149,31 @@ fn grip_frame(edge: Edge) -> View {
 /// the body. Double-clicking resets the column to its default width.
 fn col_resize_handle(edges: ColumnEdges, edge: Edge) -> View {
     let reduced = reduce_motion();
-    edges
-        .wire(grip_frame(edge).items_center().justify_center().test_id(edge.header_id()), edge, false)
-        .child(
-            view()
-                .w(zpx(2.0))
-                .h(zpx(14.0))
-                .rounded_full()
-                .test_id(edge.pill_id())
-                .transition_colors()
-                .duration(if reduced { 0.0 } else { motion::INSTANT })
-                .bg(move || if edges.hot(edge) { theme().primary } else { theme().border }),
-        )
+    edges.wire(grip_frame(edge).items_center().justify_center().test_id(edge.header_id()), edge, false).child(
+        view()
+            .w(zpx(2.0))
+            .h(zpx(14.0))
+            .rounded_full()
+            .test_id(edge.pill_id())
+            .transition_colors()
+            .duration(if reduced { 0.0 } else { motion::INSTANT })
+            .bg(move || if edges.hot(edge) { theme().primary } else { theme().border }),
+    )
 }
 
 /// The invisible twin of a header grip down the body: the same 8 pt strip
 /// at the same boundary, the whole height of the list. It draws nothing;
 /// its edge's header grip lights while the pointer is on it. A wheel over
 /// it scrolls the list, which is not under it in the view tree.
-fn col_resize_strip(edges: ColumnEdges, edge: Edge, list: ElementRef, scrolled: Stored<ListScroll>, rows: impl Fn() -> usize + Copy + 'static) -> View {
-    edges
-        .wire(grip_frame(edge).test_id(edge.body_id()).focusable(false).accessibility_elements_hidden(true), edge, true)
-        .on_wheel(move |e: &WheelEvent| {
+fn col_resize_strip(
+    edges: ColumnEdges,
+    edge: Edge,
+    list: ElementRef,
+    scrolled: Stored<ListScroll>,
+    rows: impl Fn() -> usize + Copy + 'static,
+) -> View {
+    edges.wire(grip_frame(edge).test_id(edge.body_id()).focusable(false).accessibility_elements_hidden(true), edge, true).on_wheel(
+        move |e: &WheelEvent| {
             let by = e.delta.points(px(untracked(|| t::zf(t::ROW_H)))).y.0;
             let s = scrolled.get();
             // The bottom is only known while `content` is current.
@@ -2125,7 +2185,8 @@ fn col_resize_strip(edges: ColumnEdges, edge: Edge, list: ElementRef, scrolled: 
                 // The next wheel starts from this target, and the list's
                 // reports hold off until the last one has landed.
                 let wheels = s.wheels + 1;
-                scrolled.replace(ListScroll { offset: to, holding: true, wheels, ..s });
+                let start = if s.holding { s.start } else { s.reported };
+                scrolled.replace(ListScroll { offset: to, holding: true, start, wheels, ..s });
                 set_timeout(WHEEL_HOLD, move || {
                     scrolled.try_with(|s| {
                         if s.wheels == wheels {
@@ -2135,7 +2196,8 @@ fn col_resize_strip(edges: ColumnEdges, edge: Edge, list: ElementRef, scrolled: 
                     });
                 });
             }
-        })
+        },
+    )
 }
 
 /// A column of the header and of the body's strips: one place for the
@@ -2454,9 +2516,10 @@ pub fn history() -> impl IntoElement {
                 // The column edges, over the rows (and the dock's place),
                 // for the commits only (a failed first read leaves none; a later
                 // failed one leaves the commits, and the strips).
-                .child(when(move || shows.get() == Shows::Commits, move || {
-                    column_edges(edges, fit, list, scrolled, move || store.with_listed_untracked(<[crate::git::Commit]>::len))
-                }))
+                .child(when(
+                    move || shows.get() == Shows::Commits,
+                    move || column_edges(edges, fit, list, scrolled, move || store.with_listed_untracked(<[crate::git::Commit]>::len)),
+                ))
                 // Over the rows while it hands off to them.
                 .child(when(
                     move || veiled.get() && !store.quiet().get(),

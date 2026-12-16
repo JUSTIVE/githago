@@ -382,6 +382,50 @@ fn a_burst_of_wheels_over_a_strip_scrolls_as_far_as_beside() -> Result<(), Strin
     Ok(())
 }
 
+/// A8d: wheels over a strip and beside it, mixed inside one hold, add up:
+/// a scroll the list makes on its own ends the strip's hold, so the next
+/// strip wheel starts from where the list is, not from the old target.
+#[test]
+fn wheels_over_a_strip_and_beside_it_in_one_hold_add_up() -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let base = base("mixed");
+    let dir = repository(&base);
+    let mut run = start(&dir, &base, Some(0.67), true)?;
+    run.shown()?;
+    let y = |run: &Run| run.bounds("text:Commit 55").map(|b| b.origin.y.0);
+    let start = y(&run)?;
+    let step = |run: &mut Run, on: &str| -> Result<(), String> {
+        run.app.wheel(on, Point { x: Points(0.0), y: Points(20.0) })?;
+        run.app.run_for(Duration::from_millis(30))
+    };
+    for _ in 0..3 {
+        step(&mut run, "text:Commit 50")?;
+    }
+    run.app.run_for(Duration::from_millis(600))?;
+    let beside = start - y(&run)?;
+    run.app.wheel("text:Commit 50", Point { x: Points(0.0), y: Points(-200.0) })?;
+    run.app.run_for(Duration::from_millis(600))?;
+    assert!((y(&run)? - start).abs() <= 0.5, "back to the top");
+    for edge in EDGES {
+        let strip = format!("id:col-body-edge-{edge}");
+        step(&mut run, &strip)?;
+        step(&mut run, "text:Commit 50")?;
+        step(&mut run, &strip)?;
+        run.app.run_for(Duration::from_millis(600))?;
+        // The same three in one frame: the list's own wheel lands between
+        // the strip's two targets before it reports anything.
+        for on in [strip.as_str(), "text:Commit 50", strip.as_str()] {
+            run.app.wheel(on, Point { x: Points(0.0), y: Points(20.0) })?;
+        }
+        run.app.run_for(Duration::from_millis(600))?;
+        let mixed = start - y(&run)?;
+        assert!((mixed - 2.0 * beside).abs() <= 0.5, "{edge}: {mixed} against {beside}");
+        run.app.wheel("text:Commit 50", Point { x: Points(0.0), y: Points(-200.0) })?;
+        run.app.run_for(Duration::from_millis(600))?;
+    }
+    Ok(())
+}
+
 /// A8c: the list remounts (a search with no match, cleared); a wheel over a
 /// strip moves it from where the new list is, not by the old list's offset.
 #[test]
@@ -398,7 +442,9 @@ fn a_wheel_over_a_strip_after_a_remount_starts_from_where_the_list_is() -> Resul
     }
     run.app.press_key("mod+f")?;
     run.app.run_for(Duration::from_millis(500))?;
-    run.app.type_text("role:searchbox[Search commits] >> nth=0", "zzzz-no-such-thing").or_else(|_| run.app.type_text("label:Search commits", "zzzz-no-such-thing"))?;
+    run.app
+        .type_text("role:searchbox[Search commits] >> nth=0", "zzzz-no-such-thing")
+        .or_else(|_| run.app.type_text("label:Search commits", "zzzz-no-such-thing"))?;
     run.app.wait_for_within("No commits match", WAIT)?;
     run.app.press_key("escape")?;
     run.app.run_for(Duration::from_secs(1))?;
@@ -556,7 +602,9 @@ fn there_are_no_strips_without_commits() -> Result<(), String> {
     assert!(!none(&run)?, "the strips show with commits");
     run.app.press_key("mod+f")?;
     run.app.run_for(Duration::from_millis(500))?;
-    run.app.type_text("role:searchbox[Search commits] >> nth=0", "zzzz-no-such-thing").or_else(|_| run.app.type_text("label:Search commits", "zzzz-no-such-thing"))?;
+    run.app
+        .type_text("role:searchbox[Search commits] >> nth=0", "zzzz-no-such-thing")
+        .or_else(|_| run.app.type_text("label:Search commits", "zzzz-no-such-thing"))?;
     run.app.wait_for_within("No commits match", WAIT)?;
     assert!(none(&run)?, "no match");
     drop(run);
