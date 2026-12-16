@@ -60,9 +60,18 @@ fn the_palette_runs_commands_shows_tabs_and_checks_out_branches() -> Result<(), 
     app.wait_for_within("label:Search History", WAIT)?;
     app.press_key("enter")?;
     app.wait_for_gone("label:Command palette", WAIT)?;
-    app.wait_for_within("label:Search messages and shas", WAIT)?;
+    app.wait_for_within("label:Search commits", WAIT)?;
     app.press("label:Close search")?;
-    app.wait_for_gone("label:Search messages and shas", WAIT)?;
+    app.wait_for_gone("label:Search commits", WAIT)?;
+
+    // A sha the history lacks: one HISTORY row, no `Go to` row.
+    open(&mut app)?;
+    app.type_text(FIELD, "e4b91c0")?;
+    app.wait_for_within("label:Search history for “e4b91c0”", WAIT)?;
+    assert!(!app.screen().shows("Go to e4b91c0"), "{:?}", app.screen().texts());
+    app.press_key("escape")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("label:Command palette", WAIT)?;
 
     // A disabled command is listed, and ↩ on it does nothing.
     open(&mut app)?;

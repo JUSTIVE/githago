@@ -9,7 +9,6 @@ use nsh_core::prelude::*;
 
 use crate::actions::CommitAction;
 use crate::commands::{self, Command, Item};
-use crate::find::Scope;
 use crate::palette::{self, Entry, Heading, Kind};
 use crate::prefs::{Prefs, prefs};
 use crate::ui::controls::{PaletteGlyph, PaletteRow, PaletteRows, palette as palette_card};
@@ -68,7 +67,7 @@ enum Act {
     },
     Commit(String),
     /// Search the history for the query (the HISTORY row), or a sha.
-    Search(Scope, String),
+    Search(String),
 }
 
 /// An entry and what its row shows.
@@ -216,20 +215,17 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
 /// The rows a query shows: the groups' items (a RECENT item's id is its
 /// entry's, prefixed `recent:` so ids stay unique), the HISTORY row last,
 /// and each row's side table entry with its lit ranges; and whether
-/// nothing matched (only the `goto:` and `history:` rows show, under the
-/// empty line).
+/// nothing matched (only the `history:` row shows, under the empty line).
 fn rows_for(query: &str, built: &Built, recents: &[String]) -> (Vec<CommandItem>, PaletteRows, Vec<(SharedString, Act)>, bool) {
     let mut items = Vec::new();
     let mut table = std::collections::HashMap::new();
     let mut acts = Vec::new();
     let groups = palette::results(query, &built.entries, recents);
     let no_hits = groups.iter().all(|g| g.hits.is_empty());
-    let mut commit_hit = false;
     for g in &groups {
         let heading: SharedString = g.heading.eyebrow().into();
         for hit in &g.hits {
             let e = &built.entries[hit.entry];
-            commit_hit |= e.kind == Some(Kind::Commit);
             let id: SharedString = if g.heading == Heading::Recent { format!("recent:{}", e.id).into() } else { e.id.clone().into() };
             let mut item = CommandItem::new(id.clone(), e.label.clone()).group(heading.clone()).disabled(!built.enabled[hit.entry]);
             if let Some(keys) = built.shortcuts[hit.entry] {
@@ -242,14 +238,6 @@ fn rows_for(query: &str, built: &Built, recents: &[String]) -> (Vec<CommandItem>
     }
     let q = query.trim();
     if !q.is_empty() {
-        // A sha the loaded history does not have: the search finds it.
-        if palette::is_sha(q) && !commit_hit {
-            let id: SharedString = "goto:".into();
-            items.push(CommandItem::new(id.clone(), format!("Go to {q}")).group("COMMITS"));
-            table
-                .insert(id.clone(), PaletteRow { glyph: PaletteGlyph::Icon(Icon::Commit), verb: "Search".into(), ..PaletteRow::default() });
-            acts.push((id, Act::Search(Scope::Sha, q.to_owned())));
-        }
         let id: SharedString = "history:".into();
         let has_repo = built.acts.iter().any(|a| matches!(a, Act::Commit(_) | Act::Branch { .. }));
         items.push(CommandItem::new(id.clone(), format!("Search history for “{q}”")).group("HISTORY").disabled(!has_repo));
@@ -262,7 +250,7 @@ fn rows_for(query: &str, built: &Built, recents: &[String]) -> (Vec<CommandItem>
                 ..PaletteRow::default()
             },
         );
-        acts.push((id, Act::Search(Scope::Message, q.to_owned())));
+        acts.push((id, Act::Search(q.to_owned())));
     }
     (items, PaletteRows(std::rc::Rc::new(table)), acts, no_hits && !query.trim().is_empty())
 }
@@ -302,11 +290,11 @@ fn run(ws: Workspace, prefs: Prefs, act: Act) {
             store.select_and_reveal(&id);
             store.focus().history.set(true);
         }
-        Act::Search(scope, text) => {
+        Act::Search(text) => {
             let Some(store) = store else { return };
             prefs.leave();
             store.leave_file();
-            store.search_for(scope, text);
+            store.search_for(text);
         }
     }
 }

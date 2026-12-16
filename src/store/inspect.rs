@@ -5,7 +5,7 @@
 use nsh_core::prelude::*;
 
 use super::{Load, Store};
-use crate::find::{self, Blame, FileCommit, Scope};
+use crate::find::{self, Blame, FileCommit};
 use crate::git::{self, Commit, CommitDetail, DiffSource, Stop};
 use crate::ui::controls::glide;
 use crate::ui::theme::motion;
@@ -749,8 +749,7 @@ impl Store {
 
     /// A blame run's commit pressed: the file view closes and the history
     /// selects it. A commit the history has not loaded is looked for over
-    /// up to five more pages, then found by the history search in Sha
-    /// scope.
+    /// up to five more pages, then found by the history search.
     pub fn select_in_history(&self, id: String) {
         glide(motion::BASE);
         self.leave_file();
@@ -760,7 +759,7 @@ impl Store {
             return;
         }
         if self.search().shown.with_untracked(Option::is_some) {
-            self.search_for(Scope::Sha, id);
+            self.search_for(id);
             return;
         }
         self.inspect().seek.replace(Some((id, SEEK_PAGES)));
@@ -784,7 +783,7 @@ impl Store {
             self.load_more();
         } else {
             inspect.seek.replace(None);
-            self.search_for(Scope::Sha, id);
+            self.search_for(id);
         }
     }
 }

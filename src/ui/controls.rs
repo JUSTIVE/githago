@@ -3420,10 +3420,14 @@ fn no_matches(message: impl Fn() -> SharedString + 'static) -> View {
 /// The search band's field (`flat_input`'s look, MD 28): a leading 14 pt
 /// search glyph (muted, `foreground` while focused), and a clear button
 /// at its end while it holds text. `value` and `on_change` make it
-/// controlled; `field` is put on its input.
-pub fn search_field(
+/// controlled; `field` is put on its input. `hint` is the screen-reader
+/// hint on its input: what the field looks in, when its short name does
+/// not say it all (the history search's `Finds commits by message, sha,
+/// author or path`).
+pub fn search_field_hinted(
     placeholder: impl Fn() -> SharedString + 'static,
     name: impl Fn() -> SharedString + 'static,
+    hint: impl Fn() -> Option<SharedString> + 'static,
     value: impl Fn() -> String + Copy + 'static,
     on_change: impl Fn(String) + Copy + 'static,
     field: ElementRef,
@@ -3435,6 +3439,7 @@ pub fn search_field(
         .on_change(move |t: &str| on_change(t.to_owned()))
         .placeholder(move || placeholder().to_string())
         .optional_label(move || Some(name()))
+        .optional_hint(hint)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().primary))
         .submit_behavior(SubmitBehavior::Submit)

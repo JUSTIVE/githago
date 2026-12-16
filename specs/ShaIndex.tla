@@ -17,10 +17,14 @@
 \* began (`BuildDone`). It can fail (`BuildFail`: not kept, its waiters
 \* get the error). A run then reads the message hits live (`MsgRead`)
 \* and lands, applied only if it is the newest generation (`Land`).
+\* (0.1.17, docs/design/search-without-scopes.md: the text walks all read
+\* over the index's own tips, so `MsgRead` stands for every one of them,
+\* the message, author and path walks; a full 40-digit id found in the
+\* index skips them and lands at once, `ExactLand`.)
 \*
 \* The promise (SettledFresh): once nothing is loading or searching, the
 \* results shown were scanned from an index of the repository as it is,
-\* and read its messages as it is; a sha the repository holds is found,
+\* and read its messages over that index's tips; a sha the repository holds is found,
 \* and a message hit is never dropped for being missing from the index.
 \*
 \* Constants:
@@ -204,10 +208,19 @@ BuildFail(b) ==
     /\ err' = (err \/ \E r \in running : r.ph = "wait" /\ r.b = b /\ r.g = gen)
     /\ UNCHANGED <<repo, changes, dirty, loadRead, snap, open, shaTips, epoch, readyVer, nb, gen, shown, staleErr>>
 
-\* sha_hits: the message rev-list (and the author filter), git as it is.
+\* The text walks (src/find.rs `walk`: message, author, path): each one
+\* `rev-list --stdin` over the index's own tips (`Tips::of_scope`), so what
+\* it reads is the index's state, not git as it is now.
 MsgRead(r) ==
     /\ r \in running /\ r.ph = "msg"
-    /\ running' = (running \ {r}) \cup {[r EXCEPT !.ph = "land", !.msg = repo]}
+    /\ running' = (running \ {r}) \cup {[r EXCEPT !.ph = "land", !.msg = r.idx]}
+    /\ UNCHANGED <<repo, changes, dirty, loadRead, snap, open, shaTips, epoch, slot, slotB, readyVer, builds, nb, gen, shown, err, staleErr>>
+
+\* A full id found in the index (`find::search`'s exact id): no walk runs,
+\* the run lands with what the index holds.
+ExactLand(r) ==
+    /\ r \in running /\ r.ph = "msg"
+    /\ running' = (running \ {r}) \cup {[r EXCEPT !.ph = "land", !.msg = r.idx]}
     /\ UNCHANGED <<repo, changes, dirty, loadRead, snap, open, shaTips, epoch, slot, slotB, readyVer, builds, nb, gen, shown, err, staleErr>>
 
 \* Store::land: applied only if the newest.
@@ -221,7 +234,7 @@ Land(r) ==
 
 Next ==
     \/ Change \/ LoadRead \/ LoadApply \/ Type \/ Close
-    \/ \E r \in running : Ensure(r) \/ MsgRead(r) \/ Land(r)
+    \/ \E r \in running : Ensure(r) \/ MsgRead(r) \/ ExactLand(r) \/ Land(r)
     \/ \E b \in BuildIds : BuildRead(b) \/ BuildDone(b) \/ BuildFail(b)
 
 Spec == Init /\ [][Next]_vars

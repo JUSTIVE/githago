@@ -11,7 +11,7 @@ use nsh_core::prelude::*;
 
 use crate::actions::CommitAction;
 use crate::entrance;
-use crate::find::{self, Author, Branches, Scope};
+use crate::find::{self, Author, Branches};
 use crate::git::{Change, DiffSource, RefKind};
 use crate::graph::{self, Row, Seg};
 use crate::prefs::Prefs;
@@ -19,7 +19,7 @@ use crate::settings::{AuthorDisplay, HistoryColumns, history_cols};
 use crate::store::{Store, commits_text, store};
 use crate::ui::controls::{
     self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, hint, hint_bound,
-    icon_button, matched_text, ref_chip_interactive, ref_stack, row_button, search_field, skeleton, skeleton_bar,
+    icon_button, matched_text, ref_chip_interactive, ref_stack, row_button, search_field_hinted, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::row_fit::{GAP, MARK_GAP};
@@ -352,6 +352,7 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
     let more = store.narrow().more.get();
     let remote = store.narrow().remote_names.get();
     let sha = lit_sha(store);
+    let author_q = lit(store).map(|q| q.to_lowercase());
     store.with_listed(|commits| {
         let c = commits.get(index)?;
         if let Some(s) = &c.stash {
@@ -377,6 +378,9 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
         let mut label = format!("{}, {}, {date}, commit {}", c.summary, c.author, c.short_id());
         if let Some(q) = sha.as_ref().filter(|q| find::id_window(&c.id, q).is_some()) {
             label.push_str(&format!(", sha contains {q}"));
+        }
+        if author_q.as_ref().is_some_and(|q| format!("{} <{}>", c.author, c.email).to_lowercase().contains(q.as_str())) {
+            label.push_str(", author matches");
         }
         if row.is_merge() {
             label.push_str(", merge");
@@ -1484,23 +1488,17 @@ fn stash_summary(info: Memo<Option<RowInfo>>, selected: impl Fn() -> bool + Copy
         )
 }
 
-/// What a Message search lights in a summary: the query's text.
+/// What a search lights in a summary: the query's text.
 fn lit(store: Store) -> Option<String> {
-    store.search().shown.with(|r| {
-        r.as_ref().filter(|r| r.query.scope == Scope::Message && !r.query.text().is_empty()).map(|r| r.query.text().to_owned())
-    })
+    store.search().shown.with(|r| r.as_ref().filter(|r| !r.query.text().is_empty()).map(|r| r.query.text().to_owned()))
 }
 
-/// What the shown results' sha query looks for in an id (lower case), in
-/// the default scope and the Sha scope.
+/// What the shown results' sha query looks for in an id (lower case).
 fn lit_sha(store: Store) -> Option<String> {
-    store
-        .search()
-        .shown
-        .with(|r| r.as_ref().filter(|r| r.query.sha_query()).map(|r| r.query.text().to_ascii_lowercase()))
+    store.search().shown.with(|r| r.as_ref().filter(|r| r.query.sha_query()).map(|r| r.query.text().to_ascii_lowercase()))
 }
 
-/// The row's summary: with its first match lit while a Message search
+/// The row's summary: with its first match lit while a search
 /// shows (same weight, so nothing reflows).
 fn summary_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
     let query = computed(move || lit(store));
@@ -2229,7 +2227,7 @@ pub fn history() -> impl IntoElement {
         .flex_1()
         .min_w(px(0.0))
         .bg(move || theme().background)
-        .child(when(move || search.open.get(), move || search_band(store, width)))
+        .child(when(move || search.open.get(), move || search_band(store)))
         .child(column_header(store, prefs, cols, fit))
         .child(
             view()
@@ -2337,14 +2335,11 @@ fn frequent_authors(store: Store) -> Vec<(String, usize)> {
     list
 }
 
-/// The history's width below which the scope chip shows its short label.
-const SCOPE_CHIP_NARROW: f32 = 380.0;
-
 /// The search band at the top of the history (docs/design/finding-things.md,
-/// section 2): row 1 the scope chip, the field and Close; row 2 the branch
-/// and author chips and the count. 12 pt spine, no rule, the list's own
+/// section 2; docs/design/search-without-scopes.md): row 1 the field and
+/// Close; row 2 the branch and author chips and the count. 12 pt spine, no rule, the list's own
 /// fill; it glides the history down as it opens, its content fading in.
-fn search_band(store: Store, width: Signal<Option<f32>>) -> impl IntoElement {
+fn search_band(store: Store) -> impl IntoElement {
     use nsh_core::element::desktop::MenuItem;
     let search = store.search();
     let field = element_ref();
@@ -2397,27 +2392,8 @@ fn search_band(store: Store, width: Signal<Option<f32>>) -> impl IntoElement {
         }
     });
     let loaded = move || !store.loaded.get();
-    let (scope_at, branch_at, author_at) = (element_ref(), element_ref(), element_ref());
-    let (scope_open, branch_open, author_open) = (signal(false), signal(false), signal(false));
-    // A history narrower than this shows the short label, to keep the
-    // field's room and the close button inside the pane.
-    let narrow = computed(move || width.get().is_some_and(|w| w < t::zf(SCOPE_CHIP_NARROW)));
-    let scope_chip = filter_chip(
-        move || SharedString::from(if narrow.get() { search.scope.get().short_name() } else { search.scope.get().name() }),
-        move || SharedString::from(format!("Search in: {}", search.scope.get().name())),
-        || false,
-        scope_open,
-        loaded,
-        move || {
-            let now = search.scope.get_untracked();
-            let items = Scope::ALL
-                .iter()
-                .map(|&s| MenuItem::new(s.name()).checked(s == now).on_select(move || store.set_search_scope(s)))
-                .collect();
-            chip_menu(scope_at, scope_open, items);
-        },
-    )
-    .element_ref(&scope_at);
+    let (branch_at, author_at) = (element_ref(), element_ref());
+    let (branch_open, author_open) = (signal(false), signal(false));
     let branch_label = move || match search.branches.get() {
         Branches::Current => SharedString::from(format!("Current branch ({})", store.head_name())),
         b => SharedString::from(b.name()),
@@ -2464,11 +2440,6 @@ fn search_band(store: Store, width: Signal<Option<f32>>) -> impl IntoElement {
                         .on_select(move || store.set_search_author(Some(Author::named(pick.as_str())))),
                 );
             }
-            items.push(MenuItem::separator());
-            items.push(MenuItem::new("Type a name…").on_select(move || {
-                store.set_search_scope(Scope::Author);
-                search.focus.update(|n| *n += 1);
-            }));
             chip_menu(author_at, author_open, items);
         },
     )
@@ -2500,10 +2471,7 @@ fn search_band(store: Store, width: Signal<Option<f32>>) -> impl IntoElement {
             (None, _) => String::new(),
         }))
     };
-    let invalid = move || {
-        let q = search.query();
-        q.invalid().map(str::to_owned).or_else(|| search.error.get().map(|e| e.to_string()))
-    };
+    let failure = move || search.error.get().map(|e| e.to_string());
     let arrive = motion().entering(motion::fade());
     view()
         .px(zpx(12.0))
@@ -2520,10 +2488,10 @@ fn search_band(store: Store, width: Signal<Option<f32>>) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(zpx(8.0))
-                .child(scope_chip)
-                .child(search_field(
-                    move || SharedString::from(if narrow.get() { search.scope.get().short_placeholder() } else { search.scope.get().placeholder() }),
-                    move || SharedString::from(search.scope.get().field_name()),
+                .child(search_field_hinted(
+                    || SharedString::from("Search commits"),
+                    || SharedString::from("Search commits"),
+                    || Some(SharedString::from("Finds commits by message, sha, author or path")),
                     move || search.query.get(),
                     move |t| store.set_search_text(t),
                     field,
@@ -2541,7 +2509,7 @@ fn search_band(store: Store, width: Signal<Option<f32>>) -> impl IntoElement {
                 .child(view().flex_1())
                 .child(Type::Meta.apply(text(count)).tabular_nums().flex_shrink_0().number_of_lines(1)),
         )
-        .child(field_error(invalid))
+        .child(field_error(failure))
 }
 
 /// How long a search runs before the count says `Searching…`.

@@ -1,6 +1,6 @@
 //! The history search, headless (docs/design/finding-things.md, A16 and
-//! C5; specs/HistorySearch.tla): by message, author, sha prefix and path,
-//! each with its count; typing on while an older search is held lands only
+//! C5; specs/HistorySearch.tla): by message, author, id and path in one
+//! field, each with its count; typing on while an older search is held lands only
 //! the last query's results; a refresh while filtered keeps the filter;
 //! Escape clears the query, then closes the band.
 
@@ -52,18 +52,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 const WAIT: Duration = Duration::from_secs(10);
-const FIELD: &str = "label:/^Search (messages and shas|authors|shas|paths)$/";
-
-fn scope(app: &mut Headless, from: &str, to: &str) -> Result<(), String> {
-    app.press(&format!("label:Search in: {from}"))?;
-    for _ in 0..50 {
-        if app.menu().is_some() {
-            return app.choose_menu_item(to);
-        }
-        app.wait(Duration::from_millis(50))?;
-    }
-    Err("the scope menu did not open".into())
-}
+const FIELD: &str = "label:Search commits";
 
 fn retype(app: &mut Headless, text: &str) -> Result<(), String> {
     app.clear(FIELD)?;
@@ -83,11 +72,26 @@ fn search_by_message_author_sha_and_path() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     app.wait_for_within("Write docs", WAIT)?;
 
-    // ⌘F opens the band with the field.
+    // ⌘F opens the band with the field: no scope chip, one placeholder.
     app.press_key("mod+f")?;
-    app.wait_for_within("label:Search messages and shas", WAIT)?;
-    assert!(app.screen().matches("label:Search in: Message or sha")?);
+    app.wait_for_within("label:Search commits", WAIT)?;
+    assert!(!app.screen().matches("label:/^Search in: /")?, "the scope chip is gone");
     assert!(app.screen().matches("label:Branches: All branches")?);
+
+    // The author chip's menu lists the authors, with no `Type a name…`.
+    app.press("label:Author: Anyone")?;
+    let mut entries = None;
+    for _ in 0..50 {
+        entries = app.menu();
+        if entries.is_some() {
+            break;
+        }
+        app.wait(Duration::from_millis(50))?;
+    }
+    let entries = entries.ok_or("the author menu did not open")?;
+    assert!(entries.iter().any(|e| e.label == "Anyone"), "{entries:?}");
+    assert!(entries.iter().all(|e| !e.label.contains("Type a name")), "{entries:?}");
+    app.close_menu()?;
 
     // Message, ignoring case: two commits, the others gone from the list.
     app.type_text(FIELD, "FIX")?;
@@ -98,55 +102,52 @@ fn search_by_message_author_sha_and_path() -> Result<(), String> {
     // Escape clears the query: the full history is back, the band stays.
     app.press_key("escape")?;
     app.wait_for_within("Write docs", WAIT)?;
-    assert!(app.screen().matches("label:Search messages and shas")?);
+    assert!(app.screen().matches("label:Search commits")?);
 
-    // The default scope finds a commit by part of its id too, from the
-    // middle, in any case: the id column shows `…` and the match.
+    // Part of an id, from the middle, in any case: the id column shows `…`
+    // and the match.
     let id = git(&dir, &["rev-parse", "HEAD~2"]).trim().to_owned();
     retype(&mut app, &id[15..22].to_ascii_uppercase())?;
     app.wait_for_within("text:1 commit", WAIT)?;
     app.wait_until("the commit found by its id", WAIT, |s| s.shows("Fix cache bug") && !s.shows("Write docs"))?;
     assert!(app.screen().shows(&format!("…{}", &id[16..22])), "{:?}", app.screen().texts());
     assert!(app.screen().matches("label:/sha contains /")?);
-    // Nothing matches an id nor a message.
+    // A pasted whole id is that commit alone, at once.
+    let whole = git(&dir, &["rev-parse", "HEAD~3"]).trim().to_owned();
+    retype(&mut app, &whole)?;
+    app.wait_for_within("text:1 commit", WAIT)?;
+    app.wait_until("the first commit only", WAIT, |s| s.shows("Add readme") && !s.shows("Write docs"))?;
+    // Nothing matches an id, a message, an author nor a path.
     retype(&mut app, "0123456789abcdef")?;
     app.wait_for_within("text:No commits match", WAIT)?;
-    app.wait_for_within("text:Nothing in messages or shas matches “0123456789abcdef” on any branch.", WAIT)?;
+    app.wait_for_within("text:Nothing matches “0123456789abcdef” on any branch.", WAIT)?;
     app.press_key("escape")?;
     app.wait_for_within("Write docs", WAIT)?;
 
-    // Author.
-    scope(&mut app, "Message or sha", "Author")?;
-    app.wait_for_within("label:Search authors", WAIT)?;
+    // Author, in the same field: Bob's commits only, no group header.
     retype(&mut app, "bob")?;
     app.wait_for_within("text:2 commits", WAIT)?;
     app.wait_until("Bob's commits only", WAIT, |s| s.shows("Write docs") && !s.shows("Add readme"))?;
+    assert!(app.screen().matches("label:/author matches/")?);
 
-    // Part of a sha, from the middle.
-    let sha = git(&dir, &["rev-parse", "HEAD~3"]).trim()[20..27].to_owned();
-    scope(&mut app, "Author", "Sha")?;
-    retype(&mut app, &sha)?;
-    app.wait_for_within("text:1 commit", WAIT)?;
-    app.wait_until("the first commit only", WAIT, |s| s.shows("Add readme") && !s.shows("Write docs"))?;
-    // Not a sha: said under the band, nothing runs.
-    retype(&mut app, "abc")?;
-    app.wait_for_within("text:A sha is 4 to 40 characters 0–9 and a–f", WAIT)?;
-
-    // A path, ignoring case.
-    scope(&mut app, "Sha", "Path")?;
+    // A path, ignoring case: the commits that changed it.
     retype(&mut app, "SRC/cache.rs")?;
     app.wait_for_within("text:2 commits", WAIT)?;
     app.wait_until("the cache commits", WAIT, |s| s.shows("Fix cache again") && s.shows("Fix cache bug") && !s.shows("Add readme"))?;
+    // Not a path in the repository: only the other halves answer, no error.
+    retype(&mut app, "../x")?;
+    app.wait_for_within("text:No commits match", WAIT)?;
+    assert!(!app.screen().shows("Search failed"));
 
-    // Nothing matches: the empty state names the query.
+    // Nothing matches: the empty state names the query, not a scope.
     retype(&mut app, "no/such/file")?;
     app.wait_for_within("text:No commits match", WAIT)?;
-    app.wait_for_within("text:Nothing at that path matches “no/such/file” on any branch.", WAIT)?;
+    app.wait_for_within("text:Nothing matches “no/such/file” on any branch.", WAIT)?;
 
     // Escape twice: the query, then the band; the full history is back.
     app.press_key("escape")?;
     app.press_key("escape")?;
-    app.wait_for_gone("label:Search paths", WAIT)?;
+    app.wait_for_gone("label:Search commits", WAIT)?;
     app.wait_for_within("Write docs", WAIT)?;
 
     drop(app);
