@@ -21,6 +21,9 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<githago::App>()),
         platform::AppOptions {
+            // nsh's storage (the window's place) beside the settings, not in
+            // the `default` folder every app without an id shares.
+            data_dir: std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join("Library/Application Support/githago")),
             title: "githago".to_owned(),
             size: githago::launch_size().unwrap_or((1440, 900)),
             appearance: githago::launch_appearance(),
