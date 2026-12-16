@@ -1,0 +1,6 @@
+{
+  "name": "githago",
+  "id": "dev.githago.app",
+  "rust": ".",
+  "root": "App"
+}

@@ -2,3 +2,4 @@ target/
 .omc/
 /target-*/
 /.claude/worktrees/
+/.nsh/

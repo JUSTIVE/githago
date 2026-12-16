@@ -1,6 +1,10 @@
 #!/bin/sh
 # Screenshots githago's window in a given state, without touching the
-# saved tabs. Builds the debug binary first.
+# saved tabs, through nsh's macOS test host (`nsh test --target macos`;
+# `brew install longbridge/tap/nsh`): its screenshot draws the window in
+# process when the window server has no picture of it, so it works with the
+# screen locked, and the window never takes the keyboard. SHOT_LEGACY=1
+# runs the debug binary and `screencapture` instead (an unlocked screen).
 #
 #   scripts/shot.sh <repository> <out.png> [scene] [light|dark]
 #
@@ -14,6 +18,40 @@
 set -eu
 repo=$1 out=$2 scene=${3:-history} appearance=${4:-dark}
 here=$(cd "$(dirname "$0")/.." && pwd)
+size=${SHOT_SIZE:-1440x900}
+w=${size%x*} h=${size#*x}
+case $out in /*) ;; *) out="$PWD/$out" ;; esac
+case $repo in /*) ;; *) repo="$PWD/$repo" ;; esac
+
+if [ -z "${SHOT_LEGACY:-}" ]; then
+  command -v nsh >/dev/null || { echo "nsh is not installed: brew install longbridge/tap/nsh (or SHOT_LEGACY=1)" >&2; exit 1; }
+  # A test file of one step list, beside the app (`open("../..")` is the
+  # root `nsh.json` names). The scene and the repository go by environment,
+  # which the host passes to the app.
+  dir="$here/.nsh/shots"
+  mkdir -p "$dir"
+  test="$dir/shot-$$.test.tsx"
+  log="$dir/shot-$$.log"
+  trap 'rm -f "$test" "$log"' EXIT
+  cat >"$test" <<TSX
+import { open, test } from "nsh/test";
+
+test("shot", async () => {
+  const app = await open("../..");
+  await app.setViewport($w, $h);
+  await app.wait(${SHOT_WAIT:-6000});
+  await app.screenshot("$out");
+});
+TSX
+  if ! (cd "$here" && GITHAGO_REPO=$repo GITHAGO_EPHEMERAL=1 GITHAGO_SCENE=$scene GITHAGO_APPEARANCE=$appearance \
+    nsh test --target macos "$test" >"$log" 2>&1); then
+    cat "$log" >&2
+    exit 1
+  fi
+  sips -Z 1600 "$out" >/dev/null
+  exit 0
+fi
+
 cargo build --quiet --manifest-path "$here/Cargo.toml"
 GITHAGO_EPHEMERAL=1 GITHAGO_SCENE=$scene GITHAGO_APPEARANCE=$appearance \
   "${CARGO_TARGET_DIR:-$here/target}/debug/githago" "$repo" >/dev/null 2>&1 &
@@ -22,11 +60,7 @@ trap 'kill $pid 2>/dev/null' EXIT
 sleep 6
 id=$(swift "$here/scripts/window-id.swift" "$pid")
 if [ -z "$id" ]; then echo "githago's window did not appear" >&2; exit 1; fi
-size=${SHOT_SIZE:-1440x900}
-w=${size%x*} h=${size#*x}
 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to set {position, size} of window 1 to {{40, 40}, {$w, $h}}" >/dev/null 2>&1 \
   && sleep 2 || echo "could not size the window (System Events): left as it opened" >&2
 screencapture -x -o -l "$id" "$out"
 sips -Z 1600 "$out" >/dev/null
-kill $pid
-echo "$out"

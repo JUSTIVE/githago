@@ -140,7 +140,11 @@ pub fn follow_settings() {
     let first = stored(true);
     effect(move || {
         let chosen = prefs.get(|s| s.appearance);
-        if !(first.replace(false) && fixed) {
+        if first.replace(false) && fixed {
+            // Set here too: a host that runs the root without `main` (nsh's
+            // test host, scripts/shot.sh) opened the window in the system's.
+            set_color_scheme(crate::launch_appearance());
+        } else {
             set_color_scheme(platform_appearance(chosen));
         }
     });

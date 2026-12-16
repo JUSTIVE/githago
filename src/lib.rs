@@ -116,6 +116,14 @@ impl Launch {
     /// Reads the settings and the tabs to open (git for the argument's
     /// top level, workspace.json read and written): blocking work.
     fn read() -> Self {
+        // Under an nsh host (`nsh test --target macos`, scripts/shot.sh),
+        // which runs the root without `main`'s arguments.
+        if let Some(dir) = std::env::var_os("GITHAGO_REPO") {
+            let mut given = REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if given.is_empty() {
+                given.push(PathBuf::from(dir));
+            }
+        }
         let testing = !REPOSITORIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
             || WORKSPACE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
         let settings_file = settings_file(testing);
