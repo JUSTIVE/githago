@@ -52,7 +52,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 const WAIT: Duration = Duration::from_secs(10);
-const FIELD: &str = "label:/^Search (messages|authors|shas|paths)$/";
+const FIELD: &str = "label:/^Search (messages and shas|authors|shas|paths)$/";
 
 fn scope(app: &mut Headless, from: &str, to: &str) -> Result<(), String> {
     app.press(&format!("label:Search in: {from}"))?;
@@ -85,8 +85,8 @@ fn search_by_message_author_sha_and_path() -> Result<(), String> {
 
     // ⌘F opens the band with the field.
     app.press_key("mod+f")?;
-    app.wait_for_within("label:Search messages", WAIT)?;
-    assert!(app.screen().matches("label:Search in: Message")?);
+    app.wait_for_within("label:Search messages and shas", WAIT)?;
+    assert!(app.screen().matches("label:Search in: Message or sha")?);
     assert!(app.screen().matches("label:Branches: All branches")?);
 
     // Message, ignoring case: two commits, the others gone from the list.
@@ -98,23 +98,38 @@ fn search_by_message_author_sha_and_path() -> Result<(), String> {
     // Escape clears the query: the full history is back, the band stays.
     app.press_key("escape")?;
     app.wait_for_within("Write docs", WAIT)?;
-    assert!(app.screen().matches("label:Search messages")?);
+    assert!(app.screen().matches("label:Search messages and shas")?);
+
+    // The default scope finds a commit by part of its id too, from the
+    // middle, in any case: the id column shows `…` and the match.
+    let id = git(&dir, &["rev-parse", "HEAD~2"]).trim().to_owned();
+    retype(&mut app, &id[15..22].to_ascii_uppercase())?;
+    app.wait_for_within("text:1 commit", WAIT)?;
+    app.wait_until("the commit found by its id", WAIT, |s| s.shows("Fix cache bug") && !s.shows("Write docs"))?;
+    assert!(app.screen().shows(&format!("…{}", &id[16..22])), "{:?}", app.screen().texts());
+    assert!(app.screen().matches("label:/sha contains /")?);
+    // Nothing matches an id nor a message.
+    retype(&mut app, "0123456789abcdef")?;
+    app.wait_for_within("text:No commits match", WAIT)?;
+    app.wait_for_within("text:Nothing in messages or shas matches “0123456789abcdef” on any branch.", WAIT)?;
+    app.press_key("escape")?;
+    app.wait_for_within("Write docs", WAIT)?;
 
     // Author.
-    scope(&mut app, "Message", "Author")?;
+    scope(&mut app, "Message or sha", "Author")?;
     app.wait_for_within("label:Search authors", WAIT)?;
     retype(&mut app, "bob")?;
     app.wait_for_within("text:2 commits", WAIT)?;
     app.wait_until("Bob's commits only", WAIT, |s| s.shows("Write docs") && !s.shows("Add readme"))?;
 
-    // A sha prefix.
-    let sha = git(&dir, &["rev-parse", "HEAD~3"]).trim()[..7].to_owned();
+    // Part of a sha, from the middle.
+    let sha = git(&dir, &["rev-parse", "HEAD~3"]).trim()[20..27].to_owned();
     scope(&mut app, "Author", "Sha")?;
     retype(&mut app, &sha)?;
     app.wait_for_within("text:1 commit", WAIT)?;
     app.wait_until("the first commit only", WAIT, |s| s.shows("Add readme") && !s.shows("Write docs"))?;
     // Not a sha: said under the band, nothing runs.
-    retype(&mut app, "xyz")?;
+    retype(&mut app, "abc")?;
     app.wait_for_within("text:A sha is 4 to 40 characters 0–9 and a–f", WAIT)?;
 
     // A path, ignoring case.

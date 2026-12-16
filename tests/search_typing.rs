@@ -50,7 +50,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 const WAIT: Duration = Duration::from_secs(10);
-const FIELD: &str = "label:/^Search (messages|authors|shas|paths)$/";
+const FIELD: &str = "label:/^Search (messages and shas|authors|shas|paths)$/";
 
 #[allow(dead_code)]
 fn scope(app: &mut Headless, from: &str, to: &str) -> Result<(), String> {
@@ -82,7 +82,7 @@ fn typing_on_lands_only_the_last_query_and_a_refresh_keeps_the_filter() -> Resul
     .map_err(|e| e.to_string())?;
     app.wait_for_within("Write docs", WAIT)?;
     app.press_key("mod+f")?;
-    app.wait_for_within("label:Search messages", WAIT)?;
+    app.wait_for_within("label:Search messages and shas", WAIT)?;
 
     // The first query's search is held once it has read; the user types
     // on, and the newer search lands.

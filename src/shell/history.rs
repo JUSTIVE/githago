@@ -351,6 +351,7 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
     // build again, and no row clones the remote branches.
     let more = store.narrow().more.get();
     let remote = store.narrow().remote_names.get();
+    let sha = lit_sha(store);
     store.with_listed(|commits| {
         let c = commits.get(index)?;
         if let Some(s) = &c.stash {
@@ -374,6 +375,9 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
             .map(|r| r.strip_prefix("HEAD -> ").or_else(|| r.strip_prefix("tag: ")).unwrap_or(r))
             .collect::<Vec<_>>();
         let mut label = format!("{}, {}, {date}, commit {}", c.summary, c.author, c.short_id());
+        if let Some(q) = sha.as_ref().filter(|q| find::id_window(&c.id, q).is_some()) {
+            label.push_str(&format!(", sha contains {q}"));
+        }
         if row.is_merge() {
             label.push_str(", merge");
         }
@@ -1480,19 +1484,26 @@ fn stash_summary(info: Memo<Option<RowInfo>>, selected: impl Fn() -> bool + Copy
         )
 }
 
-/// What a search lights: the query in a Message search (`Some(text)`),
-/// the sha prefix in a Sha search.
-fn lit(store: Store, scope: Scope) -> Option<String> {
+/// What a Message search lights in a summary: the query's text.
+fn lit(store: Store) -> Option<String> {
+    store.search().shown.with(|r| {
+        r.as_ref().filter(|r| r.query.scope == Scope::Message && !r.query.text().is_empty()).map(|r| r.query.text().to_owned())
+    })
+}
+
+/// What the shown results' sha query looks for in an id (lower case), in
+/// the default scope and the Sha scope.
+fn lit_sha(store: Store) -> Option<String> {
     store
         .search()
         .shown
-        .with(|r| r.as_ref().filter(|r| r.query.scope == scope && !r.query.text().is_empty()).map(|r| r.query.text().to_owned()))
+        .with(|r| r.as_ref().filter(|r| r.query.sha_query()).map(|r| r.query.text().to_ascii_lowercase()))
 }
 
 /// The row's summary: with its first match lit while a Message search
 /// shows (same weight, so nothing reflows).
 fn summary_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
-    let query = computed(move || lit(store, Scope::Message));
+    let query = computed(move || lit(store));
     dynamic(move || match query.get() {
         None => untracked(|| {
             Type::Body
@@ -1510,22 +1521,22 @@ fn summary_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
     })
 }
 
-/// The row's short id: its matched prefix in `foreground` while a Sha
-/// search shows.
+/// The row's short id: while a sha query shows, the part of the id that
+/// matched in `foreground` (see [`find::id_window`]), still seven cells.
 fn short_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
-    let prefix = computed(move || lit(store, Scope::Sha));
-    dynamic(move || match prefix.get() {
+    let needle = computed(move || lit_sha(store));
+    dynamic(move || match needle.get() {
         None => untracked(|| {
             Type::Mono.apply(text(move || info.with(|i| i.as_ref().map(|i| i.short.clone()).unwrap_or_default()))).text_right()
         })
         .into_element(),
-        Some(p) => dynamic(move || {
-            let short = info.with(|i| i.as_ref().map(|i| i.short.to_string()).unwrap_or_default());
-            let n = p.len().min(short.len());
-            let lit = short.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase()[..n]);
-            let range = 0..n;
-            let ranges: &[std::ops::Range<usize>] = if lit { std::slice::from_ref(&range) } else { &[] };
-            matched_text(&short, ranges, Type::Mono).text_right().into_element()
+        Some(q) => dynamic(move || {
+            let (id, short) = info.with(|i| i.as_ref().map(|i| (i.id.to_string(), i.short.to_string())).unwrap_or_default());
+            let (shown, ranges) = match find::id_window(&id, &q) {
+                Some((shown, range)) => (shown, vec![range]),
+                None => (short, Vec::new()),
+            };
+            matched_text(&shown, &ranges, Type::Mono).text_right().into_element()
         }),
     })
 }
@@ -2216,7 +2227,7 @@ pub fn history() -> impl IntoElement {
         .flex_1()
         .min_w(px(0.0))
         .bg(move || theme().background)
-        .child(when(move || search.open.get(), move || search_band(store)))
+        .child(when(move || search.open.get(), move || search_band(store, width)))
         .child(column_header(store, prefs, cols, fit))
         .child(
             view()
@@ -2324,11 +2335,14 @@ fn frequent_authors(store: Store) -> Vec<(String, usize)> {
     list
 }
 
+/// The history's width below which the scope chip shows its short label.
+const SCOPE_CHIP_NARROW: f32 = 380.0;
+
 /// The search band at the top of the history (docs/design/finding-things.md,
 /// section 2): row 1 the scope chip, the field and Close; row 2 the branch
 /// and author chips and the count. 12 pt spine, no rule, the list's own
 /// fill; it glides the history down as it opens, its content fading in.
-fn search_band(store: Store) -> impl IntoElement {
+fn search_band(store: Store, width: Signal<Option<f32>>) -> impl IntoElement {
     use nsh_core::element::desktop::MenuItem;
     let search = store.search();
     let field = element_ref();
@@ -2383,8 +2397,11 @@ fn search_band(store: Store) -> impl IntoElement {
     let loaded = move || !store.loaded.get();
     let (scope_at, branch_at, author_at) = (element_ref(), element_ref(), element_ref());
     let (scope_open, branch_open, author_open) = (signal(false), signal(false), signal(false));
+    // A history narrower than this shows the short label, to keep the
+    // field's room and the close button inside the pane.
+    let narrow = computed(move || width.get().is_some_and(|w| w < t::zf(SCOPE_CHIP_NARROW)));
     let scope_chip = filter_chip(
-        move || SharedString::from(search.scope.get().name()),
+        move || SharedString::from(if narrow.get() { search.scope.get().short_name() } else { search.scope.get().name() }),
         move || SharedString::from(format!("Search in: {}", search.scope.get().name())),
         || false,
         scope_open,
@@ -2503,7 +2520,7 @@ fn search_band(store: Store) -> impl IntoElement {
                 .gap(zpx(8.0))
                 .child(scope_chip)
                 .child(search_field(
-                    move || SharedString::from(search.scope.get().placeholder()),
+                    move || SharedString::from(if narrow.get() { search.scope.get().short_placeholder() } else { search.scope.get().placeholder() }),
                     move || SharedString::from(search.scope.get().field_name()),
                     move || search.query.get(),
                     move |t| store.set_search_text(t),

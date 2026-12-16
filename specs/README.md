@@ -78,6 +78,14 @@ everystate -config HistorySearchNoKill.cfg HistorySearch.tla                # mu
 everystate HistoryKeyStep.tla                                               # the code (the step keeps its list; a rerun reads as many rows as shown): passes
 everystate -config HistoryKeyStepAsWritten.cfg HistoryKeyStep.tla          # the code before (a waiting key step keeps only a row count): must exit 12 (StepInOwnList)
 everystate -config HistoryKeyStepRerunCut.cfg HistoryKeyStep.tla           # the code before (a rerun reads the first page only): must exit 12 (ResultsNotCut)
+everystate ShaIndex.tla                                                     # the code since round 2 (the build walks the snapshot's tips; the fingerprint tells every walked state apart): passes
+everystate -config ShaIndexForward.cfg ShaIndex.tla                         # the code with no change going back and every HEAD seen: passes
+everystate -config ShaIndexAsWritten.cfg ShaIndex.tla                       # the code before round 2 (live build, partial fingerprint), now a mutation: must exit 12 (ReadyFresh)
+everystate -config ShaIndexAsWrittenPrint.cfg ShaIndex.tla                  # the code, no change going back (a HEAD on an unlisted commit): must exit 12 (open finding, ReadyFresh)
+everystate -config ShaIndexAsWrittenShown.cfg ShaIndex.tla                  # the same, what the user sees: must exit 12 (open finding, SettledFresh)
+everystate -config ShaIndexAsWrittenAba.cfg ShaIndex.tla                    # the code, every HEAD seen, a change going back: must exit 12 (open finding, ReadyFresh)
+everystate -config ShaIndexNoEpoch.cfg ShaIndex.tla                         # mutation (a build is kept after a retarget): must exit 12 (ReadyFresh)
+everystate -config ShaIndexKeepFailed.cfg ShaIndex.tla                      # mutation (a failed build stays in the slot): must exit 12 (NoStaleError)
 everystate -config FileViewRefresh.cfg FileViewRefresh.tla                  # the code (an applied read that moves HEAD or the file's change reads the list again): passes
 everystate -config FileViewRefreshAsWritten.cfg FileViewRefresh.tla         # the code before (FILE HISTORY read once, at open_file): must exit 12 (ListsDisk)
 everystate -config FileViewRefreshAsWrittenWip.cfg FileViewRefresh.tla      # the code before, the work in progress committed: must exit 12 (WipCommittedSelectsIt)
@@ -347,8 +355,41 @@ read out, so its actions still match. `Workspace::save` now runs off the
 engine thread in `SettingsSave`'s Serial pattern (see that model's
 header). `Store::refresh` reads `Loads.limit` as it starts (`HistoryPage`);
 its generations are unchanged (`StoreRefresh`).
+| `ShaIndex` | `find::Shas` (`ensure`, `retarget`), `read_index`, `sha_hits` (`src/find.rs`); `prefetch_shas`, `run_search_reading`, `land`, `rerun_search`, `ref_tips` (`src/store/search.rs`); `refresh_focusing`'s apply calling `rerun_search` (`src/store.rs`) | once nothing is loading or searching, a sha query's results were scanned from an index of the repository as it is and read its messages as it is (`SettledFresh`); a ready index is never of another repository state once settled (`ReadyFresh`); a failed build is never handed to a later keystroke (`NoStaleError`) | 2026-12-16, rigor review of searching messages and shas (uncommitted on `d4c418e`). The repository in states {1, 2, 3}, `MaxGen = 4`, `MaxBuilds = 3`, `MaxChanges = 3`: `ShaIndex.cfg` (suggested fix) passes (346544 distinct states); `ShaIndexForward.cfg` (the code, changes only forward, every HEAD seen by `ref_tips`) passes (64987); `ShaIndexAsWritten.cfg` and `ShaIndexAsWrittenPrint.cfg` (the code) exit 12 on `ReadyFresh`, `ShaIndexAsWrittenShown.cfg` on `SettledFresh` (a checkout between two branches whose tips are past the history's loaded rows: `ref_tips` is unchanged, `retarget` keeps the old index, the rerun scans it); `ShaIndexAsWrittenAba.cfg` exits 12 on `ReadyFresh` (a build reads git between a commit and its reset; the one read applied is of the reset, `retarget` sees the old tips and keeps the build); mutations `ShaIndexNoEpoch.cfg` (no epoch check) exit 12 on `ReadyFresh`, `ShaIndexKeepFailed.cfg` on `NoStaleError`. One branch scope, one slot; the prefetch is folded into a run's `Ensure`; a stopped run is dropped at once (its generation keeps it off, see `HistorySearch`); paging over `Results.ids`, the author filter and `count` are left out. `HistorySearch`, `HistoryKeyStep`, `HistoryPage` rerun unchanged with the same results (2106, 1133, 1255 distinct states; every mutation 12): builds are not runs and a run's generation guard is unchanged |
 
 ## Open findings
+
+- **Sha search, default scope: a partial first page and the whole list
+  disagree on order** (major; round 2 of the rigor review, not a model: a
+  scratch unit test on real git). `sha_first` merges the first n message hits
+  of `rev-list --topo-order --max-count=n --branches --remotes --tags HEAD`
+  with the index (`rev-list --topo-order --stdin` over `Tips::of_scope`),
+  assuming the two walks list the same commits in the same order. They do
+  not: `--remotes` also starts from `refs/remotes/origin/HEAD`, which
+  `parse_refs` drops from `snapshot.remote`, so `origin/main`'s commit enters
+  the live walk before `origin/aaa` and the index walk after it; with equal
+  committer dates the topo orders differ. Clone with `origin/aaa` and
+  `origin/main` (two "decaf" commits each, one committer second), no local
+  branch, HEAD detached at the base, query `decaf`, n = 2: the first page is
+  m2, m1 (`more`, no ids), `sha_ids` lands [a2, a1, m2, m1] (count 4), the
+  next page from offset 2 is m2, m1 again: rows m2, m1, m2, m1, a2 and a1
+  never shown. Fix: run the message walk over the same tips as the index
+  (`rev-list --topo-order --stdin` with `Tips::of_scope` and the grep
+  arguments), so the walks cannot disagree; this also removes the live-refs
+  vs snapshot gap.
+- **Sha search: a failed `sha_ids` leaves the list waiting** (minor). The
+  first page landed with `more` and no ids; if `sha_ids` fails (git's error)
+  its result is dropped (`if let Ok(Ok(ids))`), so `count` is never set,
+  `want_page` stays set and the list's end never loads, with no error shown.
+  Fix: on `Err` (not `Stopped.`) for the newest shown generation, set
+  `error` or clear `more`.
+
+Fixed in round 2 (the code now matches `ShaIndex.cfg`: `Tips::key` hashes
+`head_id` read by `rev-parse --verify --quiet HEAD`, `read_index` walks the
+stored tips): the index of another HEAD (`ShaIndexAsWrittenShown.cfg`) and the
+build kept across a commit and its reset (`ShaIndexAsWrittenAba.cfg`). The
+`AsWritten*` configs are now mutations reverting those fixes; the model's
+comments still name `ref_tips`, now `Tips::key`.
 
 - **DiffZoomEnd: ⌘+ at the end of a diff drops the last line under the
   dock** (major against the 0.1.11 brief's section 9; pre-existing scroll

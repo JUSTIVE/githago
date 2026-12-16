@@ -3,7 +3,10 @@
 //! following renames, and its blame. Plain Rust with no nsh in it: the
 //! store runs these off the engine thread.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use crate::git::{self, Commit, FileChange, Stop};
 
@@ -23,27 +26,45 @@ impl Scope {
     /// Its name on the scope chip and in its menu.
     pub fn name(self) -> &'static str {
         match self {
-            Scope::Message => "Message",
+            Scope::Message => "Message or sha",
             Scope::Author => "Author",
             Scope::Sha => "Sha",
             Scope::Path => "Path",
         }
     }
 
+    /// Its name on the scope chip when the history is narrow (the chip's
+    /// accessible name stays [`Scope::name`]).
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Scope::Message => "Message",
+            other => other.name(),
+        }
+    }
+
     /// The field's placeholder.
     pub fn placeholder(self) -> &'static str {
         match self {
-            Scope::Message => "Search messages",
+            Scope::Message => "Search messages and shas",
             Scope::Author => "Search authors",
-            Scope::Sha => "Commit sha, 4 or more characters",
+            Scope::Sha => "Part of a sha, 4 or more characters",
             Scope::Path => "Path, like src/store.rs",
+        }
+    }
+
+    /// The placeholder when the history is narrow: the default scope's
+    /// drops its shas, so the whole of it still fits.
+    pub fn short_placeholder(self) -> &'static str {
+        match self {
+            Scope::Message => "Search messages",
+            other => other.placeholder(),
         }
     }
 
     /// What screen readers call the field.
     pub fn field_name(self) -> &'static str {
         match self {
-            Scope::Message => "Search messages",
+            Scope::Message => "Search messages and shas",
             Scope::Author => "Search authors",
             Scope::Sha => "Search shas",
             Scope::Path => "Search paths",
@@ -62,7 +83,7 @@ impl Scope {
 }
 
 /// Which branches the search walks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Branches {
     /// The history's own set: every branch, remote branch and tag, and HEAD.
     #[default]
@@ -135,6 +156,9 @@ impl Author {
     }
 }
 
+/// The fewest hex digits the default scope also looks for in ids.
+pub const MESSAGE_SHA_MIN: usize = 5;
+
 /// Why a Sha query cannot be searched yet.
 pub const SHA_HINT: &str = "A sha is 4 to 40 characters 0–9 and a–f";
 
@@ -166,10 +190,30 @@ impl Query {
         (self.scope == Scope::Sha && !self.text().is_empty() && !crate::palette::is_sha(self.text())).then_some(SHA_HINT)
     }
 
+    /// The query looks for part of a commit id too: in the Sha scope 4 to
+    /// 40 hex digits, in the default scope 5 to 40 (a 4-digit hex word
+    /// is more often a word than an id: `cafe`, `face`).
+    pub fn sha_query(&self) -> bool {
+        let n = self.text().len();
+        match self.scope {
+            Scope::Sha => crate::palette::is_sha(self.text()),
+            Scope::Message => n >= MESSAGE_SHA_MIN && crate::palette::is_sha(self.text()),
+            Scope::Author | Scope::Path => false,
+        }
+    }
+
     /// `git log`'s arguments past the format: the filters (each in its
     /// `=` form or after `--`, so the query is never read as an option),
     /// then the revisions, then the path.
     pub fn args(&self) -> Vec<String> {
+        let mut args = self.filters();
+        args.extend(self.branches.revs().iter().map(|s| (*s).to_owned()));
+        args.extend(self.after_revs());
+        args
+    }
+
+    /// The text and author filters of [`Query::args`], before the revisions.
+    fn filters(&self) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         let text = self.text();
         if !text.is_empty() || self.author.is_some() {
@@ -185,10 +229,14 @@ impl Query {
         if let Some(author) = &self.author {
             args.push(format!("--author={}", author.pattern));
         }
-        args.extend(self.branches.revs().iter().map(|s| (*s).to_owned()));
-        args.push("--".to_owned());
-        if self.scope == Scope::Path && !text.is_empty() {
-            args.push(format!(":(literal,icase){text}"));
+        args
+    }
+
+    /// `--` and the path filter, after the revisions.
+    fn after_revs(&self) -> Vec<String> {
+        let mut args = vec!["--".to_owned()];
+        if self.scope == Scope::Path && !self.text().is_empty() {
+            args.push(format!(":(literal,icase){}", self.text()));
         }
         args
     }
@@ -201,8 +249,11 @@ impl Query {
         let by = self.author.as_ref().map(|a| format!(" by {}", a.name)).unwrap_or_default();
         if text.is_empty() {
             format!("No commits{by} {}.", self.branches.where_())
+        } else if self.scope == Scope::Sha {
+            format!("No sha contains “{quoted}”{by} {}.", self.branches.where_())
         } else {
-            format!("Nothing {} matches “{quoted}”{by} {}.", self.scope.where_(), self.branches.where_())
+            let what = if self.sha_query() { "in messages or shas" } else { self.scope.where_() };
+            format!("Nothing {what} matches “{quoted}”{by} {}.", self.branches.where_())
         }
     }
 }
@@ -212,20 +263,50 @@ impl Query {
 pub struct Page {
     pub commits: Vec<Commit>,
     pub more: bool,
+    /// A sha query knows every id it lists after its first read: how many,
+    /// and which (kept with the shown results, so a next page runs no
+    /// search again).
+    pub total: Option<usize>,
+    pub ids: Option<Arc<Vec<String>>>,
 }
 
 /// A page of `query`'s commits in history order: `n` after the first
-/// `skip`. A Sha query lists the commits whose id starts with it. The git
-/// it runs ends when `stop` is stopped.
+/// `skip`. A sha query (see [`Query::sha_query`]) lists the commits whose
+/// id holds it, anywhere, with those whose message holds it in the default
+/// scope; `known` is the id list of an earlier page of the same query. The
+/// git it runs ends when `stop` is stopped.
 ///
 /// # Errors
 ///
 /// git's reason, or `Stopped.`.
-pub fn search(root: &Path, query: &Query, skip: usize, n: usize, stop: &Stop) -> Result<Page, String> {
-    if query.scope == Scope::Sha && !query.text().is_empty() {
-        let ids = shas(root, query.text(), stop)?;
-        let commits: Vec<Commit> = ids.iter().skip(skip).take(n).filter_map(|id| commit(root, id, stop).ok()).collect();
-        return Ok(Page { more: ids.len() > skip + n, commits });
+pub fn search(
+    root: &Path,
+    query: &Query,
+    skip: usize,
+    n: usize,
+    stop: &Stop,
+    shas: &Shas,
+    known: Option<&Arc<Vec<String>>>,
+) -> Result<Page, String> {
+    if query.sha_query() {
+        if known.is_none() && skip == 0 {
+            let (ids, complete) = sha_first(root, query, n, stop, shas)?;
+            let commits = log_ids(root, &ids.iter().take(n).map(String::as_str).collect::<Vec<_>>(), stop)?;
+            if !complete {
+                // The rest of the message walk is still to come
+                // ([`sha_ids`]): this page is final, the list is not.
+                return Ok(Page { more: true, commits, total: None, ids: None });
+            }
+            let ids = Arc::new(ids);
+            return Ok(Page { more: ids.len() > n, commits, total: Some(ids.len()), ids: Some(ids) });
+        }
+        let ids = match known {
+            Some(ids) => ids.clone(),
+            None => Arc::new(sha_hits(root, query, stop, shas)?),
+        };
+        let page: Vec<&str> = ids.iter().skip(skip).take(n).map(String::as_str).collect();
+        let commits = log_ids(root, &page, stop)?;
+        return Ok(Page { more: ids.len() > skip + n, commits, total: Some(ids.len()), ids: Some(ids) });
     }
     let (skip, n) = (format!("--skip={skip}"), format!("--max-count={n}"));
     let mut args: Vec<String> = vec!["log".into(), "--topo-order".into(), skip, n.clone(), git::LOG_FORMAT.into()];
@@ -233,18 +314,19 @@ pub fn search(root: &Path, query: &Query, skip: usize, n: usize, stop: &Stop) ->
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let commits = git::parse_log(&git::git_stoppable(root, &args, stop)?);
     let wanted: usize = n.trim_start_matches("--max-count=").parse().unwrap_or(0);
-    Ok(Page { more: commits.len() >= wanted, commits })
+    Ok(Page { more: commits.len() >= wanted, commits, total: None, ids: None })
 }
 
 /// How many commits `query` lists in all (`rev-list --count` with the
-/// same filters).
+/// same filters). A sha query's count comes with its first page
+/// ([`Page::total`]); asked here it runs that search again.
 ///
 /// # Errors
 ///
 /// git's reason, or `Stopped.`.
-pub fn count(root: &Path, query: &Query, stop: &Stop) -> Result<usize, String> {
-    if query.scope == Scope::Sha && !query.text().is_empty() {
-        return shas(root, query.text(), stop).map(|ids| ids.len());
+pub fn count(root: &Path, query: &Query, stop: &Stop, shas: &Shas) -> Result<usize, String> {
+    if query.sha_query() {
+        return sha_ids(root, query, stop, shas).map(|ids| ids.len());
     }
     let mut args: Vec<String> = vec!["rev-list".into(), "--count".into()];
     args.extend(query.args());
@@ -252,26 +334,296 @@ pub fn count(root: &Path, query: &Query, stop: &Stop) -> Result<usize, String> {
     git::git_stoppable(root, &args, stop)?.trim().parse().map_err(|e| format!("{e}"))
 }
 
-/// The commits whose id starts with `prefix` (4 to 40 hex digits).
-fn shas(root: &Path, prefix: &str, stop: &Stop) -> Result<Vec<String>, String> {
-    if !crate::palette::is_sha(prefix) {
-        return Ok(Vec::new());
+/// The ids of the index that hold the query's text (any case) and pass the
+/// author filter (one git process, only with an author).
+fn id_candidates<'a>(root: &Path, query: &Query, stop: &Stop, index: &'a [String]) -> Result<HashSet<&'a str>, String> {
+    let needle = query.text().to_ascii_lowercase();
+    let mut wanted: HashSet<&str> = index.iter().map(String::as_str).filter(|id| id.contains(&needle)).collect();
+    if let (Some(author), false) = (&query.author, wanted.is_empty()) {
+        let mut args: Vec<String> = ["rev-list", "--no-walk=unsorted", "--regexp-ignore-case", "--fixed-strings"].map(str::to_owned).into();
+        args.push(format!("--author={}", author.pattern));
+        args.extend(wanted.iter().map(|id| (*id).to_owned()));
+        args.push("--".to_owned());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let kept = git::git_stoppable(root, &args, stop)?;
+        let kept: HashSet<&str> = kept.lines().map(str::trim).collect();
+        wanted.retain(|id| kept.contains(id));
     }
-    let prefix = prefix.to_ascii_lowercase();
-    let objects = git::git_stoppable(root, &["rev-parse", &format!("--disambiguate={prefix}")], stop).unwrap_or_default();
-    let mut ids = Vec::new();
-    for id in objects.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let kind = git::git_stoppable(root, &["cat-file", "-t", id], stop)?;
-        if kind.trim() == "commit" {
-            ids.push(id.to_owned());
-        }
-    }
-    Ok(ids)
+    Ok(wanted)
 }
 
-fn commit(root: &Path, id: &str, stop: &Stop) -> Result<Commit, String> {
-    let out = git::git_stoppable(root, &["log", "--no-walk", git::LOG_FORMAT, id, "--"], stop)?;
-    git::parse_log(&out).into_iter().next().ok_or_else(|| format!("no commit {id}"))
+/// The ids a sha query lists, in history order: those of the index that
+/// hold the text, and in the default scope those whose message does too,
+/// each once. Reads every message hit: see [`sha_first`] for a page.
+fn sha_hits(root: &Path, query: &Query, stop: &Stop, shas: &Shas) -> Result<Vec<String>, String> {
+    let (index, tips) = shas.ensure_at(root, query.branches, stop)?;
+    let mut ids = id_candidates(root, query, stop, &index)?;
+    let found;
+    if query.scope == Scope::Message {
+        found = message_walk(root, query, &tips, None, stop)?;
+        ids.extend(found.iter().map(String::as_str));
+    }
+    Ok(index.iter().filter(|id| ids.contains(id.as_str())).cloned().collect())
+}
+
+/// A sha query's whole id list (what [`Page::ids`] holds), for the count
+/// and the next pages after a first page that was not complete.
+///
+/// # Errors
+///
+/// git's reason, or `Stopped.`.
+pub fn sha_ids(root: &Path, query: &Query, stop: &Stop, shas: &Shas) -> Result<Arc<Vec<String>>, String> {
+    sha_hits(root, query, stop, shas).map(Arc::new)
+}
+
+/// The start of a sha query's list, in history order, and whether it is the
+/// whole list. The default scope reads only the first `n` message hits
+/// (`--max-count`, as the parent searched a page): the index and the
+/// message walk are the same revisions in the same `--topo-order`, so the
+/// merged list is final up to the last message hit read, and that holds at
+/// least `n` ids. With fewer message hits than `n` the walk ended and the
+/// list is whole.
+fn sha_first(root: &Path, query: &Query, n: usize, stop: &Stop, shas: &Shas) -> Result<(Vec<String>, bool), String> {
+    if query.scope != Scope::Message {
+        return Ok((sha_hits(root, query, stop, shas)?, true));
+    }
+    let n = n.max(1);
+    let (index, tips) = shas.ensure_at(root, query.branches, stop)?;
+    let mut ids = id_candidates(root, query, stop, &index)?;
+    let found = message_walk(root, query, &tips, Some(n), stop)?;
+    let messages: Vec<&str> = found.iter().map(String::as_str).collect();
+    ids.extend(messages.iter().copied());
+    let last = if messages.len() >= n { messages.last().copied() } else { None };
+    let mut merged = Vec::new();
+    let complete = last.is_none();
+    for id in index.iter().filter(|id| ids.contains(id.as_str())) {
+        merged.push(id.clone());
+        if last == Some(id.as_str()) {
+            break;
+        }
+    }
+    // A last message hit the index lacks cannot bound the list.
+    if last.is_some_and(|l| merged.last().is_none_or(|x| x != l)) {
+        return Ok((sha_hits(root, query, stop, shas)?, true));
+    }
+    Ok((merged, complete))
+}
+
+/// The ids whose message (and author) match, `rev-list --topo-order` over
+/// the index's own tips (`--stdin`), not the live refs: the same revisions
+/// the index walks, so both lists agree on order and on what they hold.
+fn message_walk(root: &Path, query: &Query, tips: &str, max: Option<usize>, stop: &Stop) -> Result<Vec<String>, String> {
+    if tips.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<String> = vec!["rev-list".into(), "--topo-order".into(), "--stdin".into()];
+    args.extend(max.map(|n| format!("--max-count={n}")));
+    args.extend(query.filters());
+    args.extend(query.after_revs());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut out = Vec::new();
+    git::git_stream(root, &args, tips.to_owned(), stop, |chunk| out.extend_from_slice(chunk))?;
+    Ok(String::from_utf8_lossy(&out).lines().map(|l| l.trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect())
+}
+
+/// The commits `ids`, in that order (`log --no-walk=unsorted`).
+fn log_ids(root: &Path, ids: &[&str], stop: &Stop) -> Result<Vec<Commit>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = vec!["log", "--no-walk=unsorted", git::LOG_FORMAT];
+    args.extend(ids);
+    args.push("--");
+    Ok(git::parse_log(&git::git_stoppable(root, &args, stop)?))
+}
+
+/// The ids of every commit a branch scope walks, in history order, kept
+/// for a sha search (docs/design/search-messages-and-shas.md, section 5):
+/// one `rev-list` per branch scope and ref tips, shared by every run that
+/// needs it. A build is its own: a newer keystroke does not stop it, and a
+/// run waiting on one is simply superseded; a failed build is not kept.
+#[derive(Clone, Default)]
+pub struct Shas(Arc<Mutex<ShaState>>);
+
+#[derive(Default)]
+struct ShaState {
+    /// Bumped when the ref tips change: a build of an older one is not kept.
+    epoch: u64,
+    /// A fingerprint of `tips`.
+    key: u64,
+    /// The tips the index walks: the snapshot's own, never read live, so an
+    /// index is exactly the tips it is keyed by.
+    tips: Arc<Tips>,
+    slots: HashMap<Branches, Slot>,
+}
+
+/// Where the refs the search walks point, and HEAD, as one snapshot read
+/// them.
+#[derive(Default)]
+struct Tips {
+    local: Vec<String>,
+    remote: Vec<String>,
+    tags: Vec<String>,
+    head: Option<String>,
+}
+
+impl Tips {
+    fn of(snapshot: &git::Snapshot) -> Self {
+        let ids = |refs: &[git::Ref]| refs.iter().map(|r| r.target.clone()).collect();
+        Self { local: ids(&snapshot.local), remote: ids(&snapshot.remote), tags: ids(&snapshot.tags), head: snapshot.head_id.clone() }
+    }
+
+    /// The fingerprint: every ref's name and target, and HEAD's id.
+    fn key(snapshot: &git::Snapshot) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for r in snapshot.local.iter().chain(&snapshot.remote).chain(&snapshot.tags) {
+            (&r.name, &r.target).hash(&mut h);
+        }
+        snapshot.head_id.hash(&mut h);
+        h.finish()
+    }
+
+    /// The ids `branches` walks (`Branches::revs`, as ids), one per line.
+    fn of_scope(&self, branches: Branches) -> String {
+        let groups: &[&[String]] = match branches {
+            Branches::All => &[&self.local, &self.remote, &self.tags],
+            Branches::Local => &[&self.local, &self.tags],
+            Branches::Current => &[],
+        };
+        let head = self.head.as_slice();
+        groups.iter().copied().chain([head]).flatten().fold(String::new(), |mut out, id| {
+            out.push_str(id);
+            out.push('\n');
+            out
+        })
+    }
+}
+
+enum Slot {
+    Building(Arc<Build>),
+    Ready(Arc<Vec<String>>),
+}
+
+#[derive(Default)]
+struct Build {
+    done: Mutex<Option<Result<Arc<Vec<String>>, String>>>,
+    finished: Condvar,
+}
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Shas {
+    /// The ref tips are now the snapshot's: what was indexed of other tips
+    /// is dropped, to be built again when next asked for.
+    pub fn retarget(&self, snapshot: &git::Snapshot) {
+        let key = Tips::key(snapshot);
+        let mut s = locked(&self.0);
+        if s.key != key || s.epoch == 0 {
+            s.key = key;
+            s.tips = Arc::new(Tips::of(snapshot));
+            s.epoch += 1;
+            s.slots.clear();
+        }
+    }
+
+    /// The ids `branches` walks: from the index, or built now (one
+    /// `rev-list --topo-order`, here on the calling thread) when none is,
+    /// or waited for while another caller builds it. The wait ends with
+    /// `Stopped.` when `stop` is stopped; the build itself never does.
+    ///
+    /// # Errors
+    ///
+    /// git's reason (the build's, not kept), or `Stopped.`.
+    pub fn ensure(&self, root: &Path, branches: Branches, stop: &Stop) -> Result<Arc<Vec<String>>, String> {
+        self.ensure_at(root, branches, stop).map(|(ids, _)| ids)
+    }
+
+    /// [`Shas::ensure`] and the tips it is of (`Tips::of_scope`, one id per
+    /// line), for a walk over the same revisions.
+    ///
+    /// # Errors
+    ///
+    /// As [`Shas::ensure`].
+    pub fn ensure_at(&self, root: &Path, branches: Branches, stop: &Stop) -> Result<(Arc<Vec<String>>, String), String> {
+        let (build, epoch, tips) = {
+            let mut s = locked(&self.0);
+            let (epoch, tips) = (s.epoch, s.tips.clone());
+            match s.slots.get(&branches) {
+                Some(Slot::Ready(ids)) => return Ok((ids.clone(), tips.of_scope(branches))),
+                Some(Slot::Building(b)) => (b.clone(), None, tips),
+                None => {
+                    let b = Arc::new(Build::default());
+                    s.slots.insert(branches, Slot::Building(b.clone()));
+                    (b, Some(epoch), tips)
+                }
+            }
+        };
+        let Some(epoch) = epoch else {
+            let mut done = locked(&build.done);
+            loop {
+                if let Some(result) = done.clone() {
+                    return result.map(|ids| (ids, tips.of_scope(branches)));
+                }
+                if stop.is_stopped() {
+                    return Err("Stopped.".to_owned());
+                }
+                done = build.finished.wait_timeout(done, Duration::from_millis(20)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            }
+        };
+        let result = read_index(root, &tips.of_scope(branches));
+        {
+            let mut s = locked(&self.0);
+            if s.epoch == epoch {
+                match &result {
+                    Ok(ids) => {
+                        s.slots.insert(branches, Slot::Ready(ids.clone()));
+                    }
+                    Err(_) => {
+                        s.slots.remove(&branches);
+                    }
+                }
+            }
+        }
+        *locked(&build.done) = Some(result.clone());
+        build.finished.notify_all();
+        result.map(|ids| (ids, tips.of_scope(branches)))
+    }
+}
+
+/// The ids reachable from `tips` (one per line), in `--topo-order`.
+fn read_index(root: &Path, tips: &str) -> Result<Arc<Vec<String>>, String> {
+    if tips.is_empty() {
+        return Ok(Arc::default());
+    }
+    let mut out = Vec::new();
+    git::git_stream(root, &["rev-list", "--topo-order", "--stdin"], tips.to_owned(), &Stop::default(), |chunk| out.extend_from_slice(chunk))?;
+    Ok(Arc::new(String::from_utf8_lossy(&out).lines().map(|l| l.trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect()))
+}
+
+/// What a row's id column shows for a sha query `needle` in the commit
+/// `id`, and the byte range of it to light, or `None` when the id does not
+/// hold it. A match that ends within the first seven characters lights
+/// them in the short id; one that ends later shows `…` and the six
+/// characters ending at the match's end, so the column is seven cells
+/// either way.
+pub fn id_window(id: &str, needle: &str) -> Option<(String, std::ops::Range<usize>)> {
+    let needle = needle.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let start = id.to_ascii_lowercase().find(&needle)?;
+    let end = start + needle.len();
+    if end <= 7 {
+        return Some((id[..7.min(id.len())].to_owned(), start..end));
+    }
+    let from = end - 6;
+    let ellipsis = "…";
+    let shown = format!("{ellipsis}{}", &id[from..end]);
+    let lit = ellipsis.len() + start.max(from) - from..shown.len();
+    Some((shown, lit))
 }
 
 /// A commit that touched a file, and the file's path in it.
@@ -634,6 +986,210 @@ mod tests {
         assert_eq!(q.nothing(), "Nothing in messages matches “cache” on the current branch.");
         let long = Query { text: "x".repeat(50), ..Query::default() };
         assert!(long.nothing().contains(&format!("{}…", "x".repeat(40))));
+    }
+
+    #[test]
+    fn what_counts_as_a_sha_query() {
+        let q = |scope, text: &str| Query { scope, text: text.into(), ..Query::default() };
+        assert!(!q(Scope::Message, "cafe").sha_query(), "4 hex characters are a word in the default scope");
+        assert!(q(Scope::Message, "cafe1").sha_query());
+        assert!(q(Scope::Message, " ADDED ").sha_query());
+        assert!(!q(Scope::Message, "cache").sha_query());
+        assert!(!q(Scope::Message, &"a".repeat(41)).sha_query());
+        assert!(q(Scope::Sha, "cafe").sha_query());
+        assert!(!q(Scope::Sha, "abc").sha_query());
+        assert!(!q(Scope::Author, "added").sha_query());
+        assert!(!q(Scope::Path, "added").sha_query());
+    }
+
+    #[test]
+    fn the_empty_hint_of_a_sha_query_says_shas() {
+        let q = Query { text: "0123456789abcdef".into(), ..Query::default() };
+        assert_eq!(q.nothing(), "Nothing in messages or shas matches “0123456789abcdef” on any branch.");
+        let q = Query { scope: Scope::Sha, text: "abcd".into(), branches: Branches::Current, ..Query::default() };
+        assert_eq!(q.nothing(), "No sha contains “abcd” on the current branch.");
+    }
+
+    #[test]
+    fn the_id_column_shows_the_match_in_seven_cells() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        // Within the first seven: the short id, the match lit.
+        assert_eq!(id_window(id, "0123456"), Some(("0123456".to_owned(), 0..7)));
+        assert_eq!(id_window(id, "234"), Some(("0123456".to_owned(), 2..5)));
+        // Past it: `…` and the six characters ending at the match's end.
+        let (shown, lit) = id_window(id, "ABCDEF0").unwrap();
+        assert_eq!(shown, "…bcdef0");
+        assert_eq!(&shown[lit], "bcdef0");
+        let (shown, lit) = id_window(id, "def0").unwrap();
+        assert_eq!(shown, "…bcdef0");
+        assert_eq!(&shown[lit], "def0");
+        // A long query lights all six.
+        let (shown, lit) = id_window(id, "456789abcdef01").unwrap();
+        assert_eq!(shown, "…cdef01");
+        assert_eq!(&shown[lit], "cdef01");
+        assert_eq!(id_window(id, "ffff"), None);
+        assert_eq!(id_window(id, ""), None);
+    }
+
+    /// The message walk and the index walk list the same commits in the same
+    /// order, though `refs/remotes/origin/HEAD` (a symref the snapshot
+    /// leaves out) would start the live walk at `origin/main` first.
+    #[test]
+    fn a_first_page_of_message_hits_is_the_start_of_the_whole_list() {
+        let dir = std::env::temp_dir().join(format!("githago-find-tied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .env("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
+                .env("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "--quiet", "-b", "main"]);
+        git(&["config", "user.name", "Ann"]);
+        git(&["config", "user.email", "ann@e"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        for branch in ["aaa", "main"] {
+            git(&["checkout", "--quiet", "--detach", &base]);
+            for n in 1..=2 {
+                git(&["commit", "--quiet", "--allow-empty", "-m", &format!("decaf {branch} {n}")]);
+            }
+            let tip = git(&["rev-parse", "HEAD"]);
+            git(&["update-ref", &format!("refs/remotes/origin/{branch}"), &tip]);
+        }
+        git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        git(&["checkout", "--quiet", "--detach", &base]);
+        git(&["branch", "-D", "main"]);
+        let (stop, shas) = (Stop::default(), Shas::default());
+        shas.retarget(&git::Snapshot::load(&dir).unwrap());
+        let q = Query { text: "decaf".into(), ..Query::default() };
+        let all = sha_ids(&dir, &q, &stop, &shas).unwrap();
+        assert_eq!(all.len(), 4, "{all:?}");
+        let first = search(&dir, &q, 0, 2, &stop, &shas, None).unwrap();
+        let shown: Vec<&str> = first.commits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(shown, all[..2].iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(first.more);
+        let again = search(&dir, &q, 2, 2, &stop, &shas, Some(&all)).unwrap();
+        let rest: Vec<&str> = again.commits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(rest, all[2..].iter().map(String::as_str).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sha_query_finds_ids_by_any_part_and_messages_in_one_list() {
+        let dir = std::env::temp_dir().join(format!("githago-find-sha-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "--quiet", "-b", "main"]);
+        git(&["config", "user.name", "Ann"]);
+        git(&["config", "user.email", "ann@e"]);
+        for (n, message) in ["one", "added a file", "three", "four"].iter().enumerate() {
+            std::fs::write(dir.join("f.txt"), format!("{n}\n")).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "-m", message]);
+        }
+        let ids: Vec<String> = git(&["rev-list", "--topo-order", "HEAD"]).lines().map(str::to_owned).collect();
+        let (stop, shas) = (Stop::default(), Shas::default());
+        shas.retarget(&git::Snapshot::load(&dir).unwrap());
+        let find = |scope, text: &str, skip, n, known: Option<&Arc<Vec<String>>>| {
+            let q = Query { scope, text: text.into(), ..Query::default() };
+            search(&dir, &q, skip, n, &stop, &shas, known).unwrap()
+        };
+        // From the middle of an id, in any case.
+        let middle = ids[2][15..22].to_ascii_uppercase();
+        let page = find(Scope::Message, &middle, 0, 10, None);
+        assert_eq!(page.commits.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [ids[2].as_str()]);
+        assert_eq!(page.total, Some(1));
+        let page = find(Scope::Sha, &ids[1][10..16], 0, 10, None);
+        assert_eq!(page.commits.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [ids[1].as_str()]);
+        // A hex word lists its message hit.
+        let word_page = find(Scope::Message, "added", 0, 10, None);
+        assert_eq!(word_page.commits.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["added a file"]);
+
+        // The process budget: the index is built once; a run then starts at
+        // most three git processes, and a next page runs no search.
+        let before = crate::git::probe::runs_in(&dir);
+        let again = find(Scope::Message, &ids[3][20..26], 0, 1, None);
+        let runs = crate::git::probe::runs_in(&dir) - before;
+        assert!(runs <= 3, "{runs} git processes");
+        assert_eq!(again.commits.len(), 1);
+        let before = crate::git::probe::runs_in(&dir);
+        let paged = find(Scope::Message, &ids[3][20..26], 1, 1, again.ids.as_ref());
+        assert_eq!(crate::git::probe::runs_in(&dir) - before, 0, "no log for an empty page");
+        assert!(paged.commits.is_empty() && !paged.more);
+
+        // More message hits than a page: the first page is final but not
+        // the list, which `sha_ids` reads whole; new commits retarget.
+        for message in ["added again", "added more"] {
+            std::fs::write(dir.join("f.txt"), message).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "-m", message]);
+        }
+        shas.retarget(&git::Snapshot::load(&dir).unwrap());
+        let first = find(Scope::Message, "added", 0, 2, None);
+        assert_eq!(first.commits.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["added more", "added again"]);
+        assert!(first.more && first.ids.is_none() && first.total.is_none());
+        let q = Query { text: "added".into(), ..Query::default() };
+        let all = sha_ids(&dir, &q, &stop, &shas).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[..2], first.commits.iter().map(|c| c.id.clone()).collect::<Vec<_>>()[..]);
+        let rest = find(Scope::Message, "added", 2, 2, Some(&all));
+        assert_eq!(rest.commits.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["added a file"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_index_follows_head_even_past_the_listed_rows() {
+        let dir = std::env::temp_dir().join(format!("githago-find-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "--quiet", "-b", "main"]);
+        git(&["config", "user.name", "Ann"]);
+        git(&["config", "user.email", "ann@e"]);
+        let commit = |m: &str| {
+            std::fs::write(dir.join("f.txt"), m).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "-m", m]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let a = commit("a");
+        git(&["switch", "--quiet", "-c", "b"]);
+        let b = commit("b");
+        git(&["switch", "--quiet", "main"]);
+        for n in 0..4 {
+            commit(&format!("newer {n}"));
+        }
+        let shas = Shas::default();
+        let index = |branch: &str| {
+            git(&["switch", "--quiet", branch]);
+            // Only the newest row is listed: neither tip is among the rows.
+            shas.retarget(&git::Snapshot::load_upto(&dir, 1).unwrap());
+            shas.ensure(&dir, Branches::Current, &Stop::default()).unwrap()
+        };
+        let main = index("main");
+        assert_eq!(main.len(), 5);
+        assert!(!main.contains(&b));
+        let on_b = index("b");
+        assert_eq!(on_b.first(), Some(&b));
+        assert!(on_b.contains(&a));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

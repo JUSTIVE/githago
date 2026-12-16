@@ -334,6 +334,9 @@ pub struct Snapshot {
     pub name: String,
     /// The checked-out branch, or `None` when HEAD is detached.
     pub head: Option<String>,
+    /// The commit HEAD points at (also when detached), read on its own:
+    /// the history listed may not reach it. `None` before the first commit.
+    pub head_id: Option<String>,
     pub commits: Vec<Commit>,
     /// The history was cut at the limit it was read with: older commits
     /// may follow (the history loads them when scrolled near its end).
@@ -429,8 +432,9 @@ impl Snapshot {
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let n = limit.max(1).to_string();
         let at = root.as_path();
-        let (head, commits, status, refs, stashes, worktrees) = std::thread::scope(|s| {
+        let (head, head_id, commits, status, refs, stashes, worktrees) = std::thread::scope(|s| {
             let head = s.spawn(|| git(at, &["symbolic-ref", "--quiet", "--short", "HEAD"]));
+            let head_id = s.spawn(|| git(at, &["rev-parse", "--verify", "--quiet", "HEAD"]));
             let log = s.spawn(|| {
                 git(at, &["log", "--branches", "--remotes", "--tags", "HEAD", "--topo-order", "-n", &n, LOG_FORMAT])
                     .map(|out| parse_log(&out))
@@ -454,9 +458,10 @@ impl Snapshot {
             });
             let stashes = s.spawn(|| git(at, &["stash", "list", STASH_FORMAT]).map(|out| parse_stashes(&out)));
             let worktrees = s.spawn(|| git(at, &["worktree", "list", "--porcelain"]).map(|out| parse_worktrees(&out)));
-            (joined(head), joined(log), joined(status), joined(refs), joined(stashes), joined(worktrees))
+            (joined(head), joined(head_id), joined(log), joined(status), joined(refs), joined(stashes), joined(worktrees))
         });
         let head = head.ok().map(|s| s.trim().to_owned());
+        let head_id = head_id.ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         // A repository with no commits has no history yet; that is not an error.
         let commits = commits.unwrap_or_default();
         let (staged, unstaged, files) = status?;
@@ -471,6 +476,7 @@ impl Snapshot {
             common_dir,
             name,
             head,
+            head_id,
             commits,
             more,
             unstaged,

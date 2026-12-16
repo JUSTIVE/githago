@@ -3,6 +3,7 @@
 //! git it stops, and the results it shows. Searching writes nothing, so it
 //! never takes the busy gate.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use nsh_core::prelude::*;
@@ -29,6 +30,9 @@ pub struct Results {
     pub commits: Vec<Commit>,
     /// Older matches may follow (a page more as the list nears its end).
     pub more: bool,
+    /// A sha query's whole id list, in history order: its next pages read
+    /// from it and run no search again.
+    pub ids: Option<Arc<Vec<String>>>,
 }
 
 /// The runs' bookkeeping (specs/HistorySearch.tla's `gen`, `running`).
@@ -47,6 +51,9 @@ struct Run {
     paging: bool,
     /// A count that landed before its page: (generation, count).
     count: Option<(u64, usize)>,
+    /// The list reached its end while a sha search's id list was still
+    /// being read: the next page is asked for as it lands.
+    want_page: bool,
 }
 
 /// The search band's state.
@@ -76,6 +83,9 @@ pub struct Search {
     /// The field has the keyboard (⌘F there closes the band).
     pub field_focused: Stored<bool>,
     run: Stored<Run>,
+    /// The ids each branch scope walks, for a sha search (dropped with the
+    /// tab).
+    shas: Stored<find::Shas>,
 }
 
 impl Search {
@@ -93,6 +103,7 @@ impl Search {
             focus: signal(0),
             field_focused: stored(false),
             run: stored(Run::default()),
+            shas: stored(find::Shas::default()),
         }
     }
 
@@ -119,6 +130,7 @@ impl Search {
             r.generation += 1;
             r.paging = false;
             r.count = None;
+            r.want_page = false;
             if let Some(old) = r.stop.replace(stop.clone()) {
                 old.stop();
             }
@@ -144,8 +156,31 @@ impl Store {
         if !s.open.get_untracked() {
             glide(motion::BASE);
             s.open.set(true);
+            self.prefetch_shas();
         }
         s.focus.update(|n| *n += 1);
+    }
+
+    /// The sha indexes, aimed at the repository as the snapshot shows it
+    /// (a build walks exactly those tips).
+    fn shas(&self) -> find::Shas {
+        let shas = self.search().shas.with(|x| x.clone());
+        self.snapshot.with_untracked(|snap| shas.retarget(snap));
+        shas
+    }
+
+    /// Starts reading the ids of the band's branch scope in the background
+    /// (off the engine thread, nothing on screen), so a sha query finds
+    /// them ready.
+    fn prefetch_shas(&self) {
+        let s = self.search();
+        let (shas, branches, root) = (self.shas(), s.branches.get_untracked(), self.root());
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(async move {
+                let _ = blocking(move || shas.ensure(&root, branches, &Stop::default())).await;
+            })
+        });
     }
 
     /// Opens the band searching `text` in `scope` at once (the palette's
@@ -235,6 +270,7 @@ impl Store {
 
     pub fn set_search_branches(&self, branches: Branches) {
         self.search().branches.set(branches);
+        self.prefetch_shas();
         self.run_search();
     }
 
@@ -290,25 +326,73 @@ impl Store {
         let owner = self.owner.with(|o| *o);
         let (page_root, page_query, page_stop) = (root.clone(), query.clone(), stop.clone());
         let (count_query, count_stop) = (query.clone(), stop.clone());
+        let shas = self.shas();
+        let page_shas = shas.clone();
+        let (ids_root, ids_query, ids_shas) = (root.clone(), query.clone(), shas.clone());
         owner.run(|| {
             spawn(async move {
                 let result = blocking(move || {
-                    let page = find::search(&page_root, &page_query, 0, rows, &page_stop);
+                    let page = find::search(&page_root, &page_query, 0, rows, &page_stop, &page_shas, None);
                     #[cfg(debug_assertions)]
                     search_hold::after_read();
                     page
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
+                // A sha query's first page may be the start of its list.
+                let partial = result.as_ref().is_ok_and(|p| p.ids.is_none() && p.total.is_none());
                 this.land(generation, query, result, &stop);
+                let shown = this.search().shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.generation == generation));
+                if partial && shown && this.search().is_newest(generation) {
+                    let ids_stop = stop.clone();
+                    owner.run(|| {
+                        spawn(async move {
+                            let ids = blocking(move || find::sha_ids(&ids_root, &ids_query, &ids_stop, &ids_shas)).await;
+                            if let Ok(Ok(ids)) = ids {
+                                this.land_ids(generation, ids);
+                            }
+                        })
+                    });
+                }
             });
+            // A sha query's count comes with its list.
+            if count_query.sha_query() {
+                return;
+            }
             spawn(async move {
-                let counted = blocking(move || find::count(&root, &count_query, &count_stop)).await;
+                let counted = blocking(move || find::count(&root, &count_query, &count_stop, &shas)).await;
                 if let Ok(Ok(n)) = counted {
                     this.land_count(generation, n);
                 }
             });
         });
+    }
+
+    /// A sha query's whole id list came back after its first page: the
+    /// count is known, and the next pages read from it.
+    fn land_ids(&self, generation: u64, ids: Arc<Vec<String>>) {
+        let s = self.search();
+        if self.is_closed() || !s.is_newest(generation) {
+            return;
+        }
+        let n = ids.len();
+        let shown = s.shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.generation == generation));
+        if !shown {
+            return;
+        }
+        batch(|| {
+            s.shown.update(|r| {
+                if let Some(r) = r {
+                    r.more = n > r.commits.len();
+                    r.ids = Some(ids);
+                }
+            });
+            s.count.set(Some(n));
+        });
+        announce_for_accessibility(commits_text(n, false));
+        if s.run.with(|r| std::mem::take(&mut r.want_page)) {
+            self.search_page();
+        }
     }
 
     /// A run's first page came back: applied only if it is the newest
@@ -320,10 +404,10 @@ impl Store {
         }
         match result {
             Ok(page) => {
-                let count = s.run.with(|r| r.count.take().filter(|(g, _)| *g == generation).map(|(_, n)| n));
+                let count = page.total.or_else(|| s.run.with(|r| r.count.take().filter(|(g, _)| *g == generation).map(|(_, n)| n)));
                 let n = count.unwrap_or(page.commits.len());
                 batch(|| {
-                    s.shown.set(Some(Results { generation, query, commits: page.commits, more: page.more }));
+                    s.shown.set(Some(Results { generation, query, commits: page.commits, more: page.more, ids: page.ids }));
                     s.count.set(count);
                     s.searching.set(false);
                     s.error.set(None);
@@ -362,19 +446,26 @@ impl Store {
     /// `PageOfSameQuery`).
     pub(super) fn search_page(&self) {
         let s = self.search();
-        let Some((generation, query, len)) =
-            s.shown.with_untracked(|r| r.as_ref().filter(|r| r.more).map(|r| (r.generation, r.query.clone(), r.commits.len())))
-        else {
+        let Some((generation, query, len, ids)) = s.shown.with_untracked(|r| {
+            r.as_ref().filter(|r| r.more).map(|r| (r.generation, r.query.clone(), r.commits.len(), r.ids.clone()))
+        }) else {
             return;
         };
         let Some(stop) = s.run.with(|r| (r.generation == generation && !r.paging).then(|| r.stop.clone()).flatten()) else { return };
+        // A sha search's first page came before its id list: the next page
+        // is asked for as the list lands ([`Store::land_ids`]).
+        if ids.is_none() && query.sha_query() {
+            s.run.with(|r| r.want_page = true);
+            return;
+        }
         s.run.with(|r| r.paging = true);
         let root = self.root();
+        let shas = self.shas();
         let this = *self;
         let owner = self.owner.with(|o| *o);
         owner.run(|| {
             spawn(async move {
-                let page = blocking(move || find::search(&root, &query, len, git::HISTORY_PAGE, &stop)).await;
+                let page = blocking(move || find::search(&root, &query, len, git::HISTORY_PAGE, &stop, &shas, ids.as_ref())).await;
                 let s = this.search();
                 if this.is_closed() || !s.is_newest(generation) {
                     return;
@@ -403,6 +494,11 @@ impl Store {
     /// reads keep their limit.
     pub(super) fn rerun_search(&self) {
         let s = self.search();
+        // The ids indexed of other ref tips are dropped.
+        self.shas();
+        if s.open.get_untracked() {
+            self.prefetch_shas();
+        }
         let query = s.query_now();
         if s.open.get_untracked() && query.active() {
             let shown = s.shown.with_untracked(|r| r.as_ref().filter(|r| r.query == query).map_or(0, |r| r.commits.len()));

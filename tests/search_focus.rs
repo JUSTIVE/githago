@@ -50,7 +50,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 const WAIT: Duration = Duration::from_secs(10);
-const FIELD: &str = "label:/^Search (messages|authors|shas|paths)$/";
+const FIELD: &str = "label:/^Search (messages and shas|authors|shas|paths)$/";
 
 #[test]
 fn command_f_focuses_the_search_field() -> Result<(), String> {
