@@ -806,6 +806,7 @@ fn wip_row(store: Store, head: Memo<Option<(usize, usize, bool)>>, fit: Fit, ent
         .label(label)
         .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
         .focusable(false)
+        .cursor_pointer()
         .on_press(move || store.select(None))
         .transition_colors()
         .duration(motion::FAST)
@@ -1094,6 +1095,7 @@ fn commit_row(
         .label(label)
         .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
         .focusable(false)
+        .cursor_pointer()
         .on_press(move || {
             if is_wip.get_untracked() {
                 return;
@@ -1869,6 +1871,7 @@ fn col_resize_handle(
         .cursor(Cursor::ColResize)
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .cursor_pointer()
         .on_press(move |e: &PressEvent| {
             if e.clicks == 2 {
                 on_reset();
@@ -2073,6 +2076,7 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
                         .justify_center()
                         .role(AccessibilityRole::Button)
                         .label("Cycle author display mode")
+                        .cursor_pointer()
                         .on_press(move || {
                             prefs.update(|s| s.author_display = s.author_display.next());
                         })

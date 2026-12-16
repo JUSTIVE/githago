@@ -159,6 +159,7 @@ pub fn icon_button_bound(
 ) -> nsh_base::ButtonElement {
     icon_frame(SharedString::default(), IconSize::Sm)
         .accessibility_label(move || Some(label()))
+        .cursor_pointer()
         .on_press(on_press)
         .child(icon(glyph, size::GLYPH_SM))
 }
@@ -170,7 +171,7 @@ pub fn icon_button_sized(
     sz: IconSize,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    icon_frame(label.into(), sz).on_press(on_press).child(icon(glyph, sz.glyph()))
+    icon_frame(label.into(), sz).cursor_pointer().on_press(on_press).child(icon(glyph, sz.glyph()))
 }
 
 /// A toolbar action: an MD icon button with a tooltip of its label (and
@@ -238,6 +239,7 @@ pub fn dock_action(
     let fill = move || if running() { t::dock_running() } else { t::dock_running().opacity(0.0) };
     base_button()
         .accessibility_label(move || Some(name()))
+        .cursor_pointer()
         .on_press(on_press)
         .disabled(move || disabled() || running())
         .flex_row()
@@ -387,6 +389,7 @@ pub fn busy_icon_button(
         }
     });
     icon_frame(label.into(), sz)
+        .cursor_pointer()
         .on_press(on_press)
         .accessibility_label(move || Some(SharedString::from(if busy() { busy_label } else { label })))
         .child(
@@ -451,6 +454,7 @@ pub fn glyph_button(
     let primary = variant == Variant::Primary;
     let xs = sz == Size::Xs;
     base_button()
+        .cursor_pointer()
         .on_press(on_press)
         .flex_row()
         .items_center()
@@ -531,6 +535,7 @@ pub fn row_button(
         .role(AccessibilityRole::Button)
         .label(label)
         .focusable(false)
+        .cursor_pointer()
         .on_press(on_press)
         .bg(move || theme().secondary)
         .text_color(move || theme().foreground)
@@ -670,6 +675,7 @@ pub fn segment_compact(
     // The glyph alone says little: hovering names it.
     with_hint(
         base_button()
+            .cursor_pointer()
             .on_press(on_press)
             .selected(selected)
             .accessibility_label(label)
@@ -723,6 +729,7 @@ pub fn segment_button(
         .child(
             base_button()
                 .element_ref(&at)
+                .cursor_pointer()
                 .on_press(on_press)
                 .disabled(move || why_not().is_some())
                 .accessibility_label(move || Some(said()))
@@ -749,6 +756,7 @@ pub fn segment_button(
 /// chosen one on a `secondary` fill that washes in.
 pub fn word_segment(label: &'static str, selected: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> impl IntoElement {
     base_button()
+        .cursor_pointer()
         .on_press(on_press)
         .selected(selected)
         .accessibility_label(label)
@@ -871,6 +879,7 @@ fn chevron_turning(open: impl Fn() -> bool + Copy + 'static, duration: f32) -> V
 pub fn section_header(title: &'static str, count: impl Fn() -> usize + Copy + 'static, open: Signal<bool>, chevron_first: bool) -> View {
     let name = sentence(title);
     view()
+        .cursor_pointer()
         .on_press(move || {
             open.update(|o| *o = !*o);
         })
@@ -1216,6 +1225,7 @@ fn row_of_sidebar(
     let selected = move || selected.get();
     let meta = meta.map(|(name, meta)| (name, computed(meta)));
     let row = base_button()
+        .cursor_pointer()
         .on_press(on_press)
         .selected(selected)
         .flex_row()
@@ -1319,6 +1329,7 @@ pub fn file_row_at(
         })
     };
     base_button()
+        .cursor_pointer()
         .on_press(on_open)
         .accessibility_label(move || Some(path.get()))
         .selected(selected)
@@ -1395,6 +1406,7 @@ pub fn folder_row_bound(
         })
     };
     view()
+        .cursor_pointer()
         .on_press(move || {
             glide(motion::BASE);
             on_toggle();
@@ -1465,6 +1477,7 @@ pub fn item_row(
         .rounded(radius::md)
         .role(role)
         .accessibility_label(title.clone())
+        .cursor_pointer()
         .on_press(on_press)
         .transition_colors()
         .duration(motion::INSTANT)
@@ -1529,6 +1542,7 @@ pub fn person_row_detail(
         .px(zpx(8.0))
         .rounded(radius::md)
         .accessibility_label(spoken)
+        .cursor_pointer()
         .on_press(on_press)
         .transition_colors()
         .duration(motion::INSTANT)
@@ -1590,6 +1604,7 @@ pub fn path_row(
             .px(zpx(8.0))
             .rounded(radius::md)
             .accessibility_label(spoken)
+            .cursor_pointer()
             .on_press(on_press)
             .transition_colors()
             .duration(motion::INSTANT)
@@ -1658,6 +1673,7 @@ pub fn branch_row(
         .px(zpx(8.0))
         .rounded(radius::md)
         .accessibility_label(spoken)
+        .cursor_pointer()
         .on_press(on_press)
         .transition_colors()
         .duration(motion::INSTANT)
@@ -1749,6 +1765,7 @@ pub fn check_row(status: Status, name: &str, state: &str, url: Option<String>) -
         // A check with no page is a line to read, not a control.
         None => line().role(AccessibilityRole::Text).label(spoken).into_element(),
         Some(url) => base_button()
+            .cursor_pointer()
             .on_press(move || drop(open_url(url.clone())))
             .role(AccessibilityRole::Link)
             .accessibility_label(spoken)
@@ -1839,6 +1856,7 @@ pub fn flat_input(placeholder: &'static str) -> nsh_base::Input {
 pub fn checkbox(label: &'static str, checked: impl Fn() -> bool + Copy + 'static, on_change: impl Fn(bool) + 'static) -> impl IntoElement {
     base_checkbox()
         .checked(checked)
+        .cursor_pointer()
         .on_change(move |v: &bool| on_change(*v))
         .accessibility_label(label)
         .flex_row()
@@ -2009,7 +2027,7 @@ pub fn ref_chip_interactive(
     remote_too: bool,
     on_double_click: impl Fn() + 'static,
 ) -> View {
-    ref_chip(kind, name, lane, head, remote_too).on_press(move |e: &PressEvent| {
+    ref_chip(kind, name, lane, head, remote_too).cursor_pointer().on_press(move |e: &PressEvent| {
         if e.clicks == 2 {
             on_double_click();
         }
@@ -2203,6 +2221,7 @@ pub fn ref_stack(
         .min_w(px(0.0))
         .max_w(percentage(1.0))
         .flex_shrink(1.0)
+        .cursor_pointer()
         .on_press(move |e: &PressEvent| {
             if e.clicks == 2 && !top_head && matches!(top_kind, RefKind::Local | RefKind::Remote) {
                 top_checkout(top_kind, top_name.clone());
@@ -2261,6 +2280,7 @@ pub fn ref_stack(
             })
             .max_w(percentage(1.0))
             .tooltip(hint(l.name.clone()))
+            .cursor_pointer()
             .on_press(move |e: &PressEvent| {
                 if e.clicks == 2 && !head && matches!(kind, RefKind::Local | RefKind::Remote) {
                     cb(kind, name.clone());
@@ -2520,6 +2540,7 @@ pub fn page_list(
         let me = refs[i];
         view()
             .element_ref(&me)
+            .cursor_pointer()
             .on_press(move || on_change(i))
             .role(AccessibilityRole::Tab)
             .label(name)
@@ -2660,6 +2681,7 @@ pub fn choice(
         let me = refs[i];
         view()
             .element_ref(&me)
+            .cursor_pointer()
             .on_press(move || on_change(i))
             .accessibility_state(move || {
                 let on = chosen();
@@ -2743,6 +2765,7 @@ pub fn swatch(accent: t::Accent, selected: impl Fn() -> bool + Copy + 'static, o
     });
     nsh_base::radio()
         .checked(selected)
+        .cursor_pointer()
         .on_change(move |_: &bool| on_choose())
         .accessibility_label(accent.name())
         .hit_slop(EdgeInsets::all(px(4.0)))
@@ -2772,6 +2795,7 @@ pub fn switch(
 ) -> impl IntoElement {
     nsh_base::switch()
         .checked(on)
+        .cursor_pointer()
         .on_change(move |v: &bool| on_change(*v))
         .accessibility_label(label)
         .flex_row()
@@ -2824,6 +2848,7 @@ pub fn radio(
     });
     nsh_base::radio()
         .checked(checked)
+        .cursor_pointer()
         .on_change(move |_: &bool| on_choose())
         .accessibility_label(label)
         .group()
@@ -2887,6 +2912,7 @@ pub fn command_line(command: &'static str) -> View {
     };
     let copy = icon_frame("Copy command".into(), IconSize::Sm)
         .accessibility_label(move || Some(label()))
+        .cursor_pointer()
         .on_press(move || {
             drop(set_clipboard_text(command));
             copied.set(true);
@@ -2958,6 +2984,7 @@ pub fn fold_toggle(collapsed: impl Fn() -> bool + Copy + 'static, on_press: impl
     view().tooltip(hint_bound(move || SharedString::from(format!("{} (⌃⌘S)", label())))).child(
         icon_frame(SharedString::default(), IconSize::Sm)
             .accessibility_label(move || Some(label()))
+            .cursor_pointer()
             .on_press(on_press)
             .child(icon(Icon::ChevronRight, size::GLYPH_SM).bind_transform(nsh_core::TransformKind::Rotate, &angle)),
     )
@@ -2989,6 +3016,7 @@ fn rail_row(
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     base_button()
+        .cursor_pointer()
         .on_press(on_press)
         .accessibility_label(label)
         .selected(selected)
@@ -3430,6 +3458,7 @@ pub fn search_field(
         .focus(|s| s.border_color(move || theme().ring).bg(move || theme().background));
     let clear = icon_frame("Clear search".into(), IconSize::Sm)
         .size(zpx(20.0))
+        .cursor_pointer()
         .on_press(move || on_change(String::new()))
         .child(icon(Icon::Close, 12.0));
     view()
@@ -3474,6 +3503,7 @@ pub fn filter_chip(
             ..AccessibilityState::default()
         })
         .disabled(disabled)
+        .cursor_pointer()
         .on_press(move || {
             if !disabled() {
                 on_press();
@@ -3521,6 +3551,7 @@ pub fn tool_toggle(
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     icon_frame(label.into(), IconSize::Md)
+        .cursor_pointer()
         .on_press(on_press)
         .selected(selected)
         .style_with(move |s| if selected() { s.bg(move || theme().secondary).text_color(move || theme().foreground) } else { s })
@@ -3559,6 +3590,7 @@ pub fn commit_line(
         .label(label)
         .accessibility_state(move || AccessibilityState { selected: selected(), ..AccessibilityState::default() })
         .focusable(false)
+        .cursor_pointer()
         .on_press(on_press)
         .transition_colors()
         .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
@@ -3733,6 +3765,7 @@ where
         .on_mouse_leave(move |_: &MouseEvent| on_hover(false))
         .on_press_down(move |_: &PressEvent| on_press_down(true))
         .on_press_up(move |_: &PressEvent| on_press_down(false))
+        .cursor_pointer()
         .on_press(on_press)
         .child(Type::Mono.apply(text(sha)).w(zpx(SHA_W)).flex_shrink_0().style_when(move || !first(), Styled::invisible))
         .child(
@@ -3857,6 +3890,7 @@ pub fn pane_divider(label: &'static str, divider: Divider) -> View {
         .on_blur(move || focused.set(false))
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .cursor_pointer()
         .on_press(move |e: &PressEvent| {
             if e.clicks == 2 {
                 reset();

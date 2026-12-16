@@ -121,6 +121,7 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
     let fade = if reduce_motion() { 0.0 } else { motion::FAST };
     view().tooltip(hint_if(hinted, move || fold.narrow.get())).child(
         button()
+            .cursor_pointer()
             .on_press(move || {
                 // A press on a tab leaves Settings for it, the active one too.
                 prefs.leave();
@@ -546,6 +547,7 @@ pub fn clone_dialog() -> impl IntoElement {
                 .role(AccessibilityRole::Dialog)
                 .label("Clone from GitHub")
                 .bind_motion(&card)
+                .cursor_pointer()
                 .on_press(|| {})
                 .child(Type::Title.apply(text("Clone from GitHub")))
                 .child(
