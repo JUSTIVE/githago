@@ -365,7 +365,11 @@ pub fn palette_layer() -> impl IntoElement {
     when(
         move || showing.get(),
         move || {
+            // Debug builds open a scene's palette with its query typed.
+            #[cfg(debug_assertions)]
             let query = signal(super::scene::palette_query());
+            #[cfg(not(debug_assertions))]
+            let query = signal(String::new());
             let built = std::rc::Rc::new(untracked(|| build(ws, prefs)));
             let recents = prefs.palette_recent;
             let answer = {
