@@ -150,7 +150,7 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
             })
             .focus_visible(focus_ring)
             .child(
-                view().relative().flex_shrink_0().child(monogram(&name, size::SM)).child(
+                view().relative().flex_shrink_0().child(monogram(&name, move || prefs.accent_for(store), size::SM)).child(
                     // Folded, the work in progress is a dot on the mark.
                     view()
                         .absolute()
@@ -323,7 +323,7 @@ type Rows = (Vec<CommandItem>, PaletteRows, Vec<(SharedString, Pick)>, bool);
 
 /// The step's rows for `query`: the recent repositories it matches, in
 /// the order they were opened (newest first), then Choose folder….
-fn recent_rows(query: &str, recents: &[Recent]) -> Rows {
+fn recent_rows(query: &str, recents: &[Recent], accent_of: &dyn Fn(&std::path::Path, &str) -> t::Accent) -> Rows {
     let q = query.trim();
     let mut items = Vec::new();
     let mut table = std::collections::HashMap::new();
@@ -340,12 +340,13 @@ fn recent_rows(query: &str, recents: &[Recent]) -> Rows {
         } else {
             continue;
         };
+        let accent = accent_of(&r.dir, &name);
         let id: SharedString = format!("recent:{}", r.dir.display()).into();
         items.push(CommandItem::new(id.clone(), name.clone()).group("RECENT"));
         table.insert(
             id.clone(),
             PaletteRow {
-                glyph: PaletteGlyph::Monogram(name),
+                glyph: PaletteGlyph::Monogram(name, accent),
                 ranges,
                 detail: path.into(),
                 trailing: if r.tab.is_some() { "Open".into() } else { SharedString::default() },
@@ -384,7 +385,7 @@ impl PartialEq for Answered {
 fn recents_step(ws: Workspace, prefs: Prefs, at: ElementRef) -> impl IntoElement {
     let recents = ws.recents.get_untracked().unwrap_or_default();
     let query = signal(String::new());
-    let answer = computed(move || Answered(Rc::new(recent_rows(&query.get(), &recents))));
+    let answer = computed(move || Answered(Rc::new(recent_rows(&query.get(), &recents, &|dir, name| prefs.accent_of(dir, name)))));
     let items = computed(move || answer.with(|a| a.0.0.clone()));
     let rows = signal(PaletteRows::default());
     effect(move || {
@@ -678,6 +679,10 @@ pub fn clone_dialog() -> impl IntoElement {
 mod tests {
     use super::*;
 
+    fn auto(_: &std::path::Path, name: &str) -> t::Accent {
+        t::Accent::auto(name)
+    }
+
     fn recent(dir: &str, tab: Option<u64>) -> Recent {
         Recent { dir: dir.into(), tab }
     }
@@ -685,23 +690,23 @@ mod tests {
     #[test]
     fn the_step_filters_by_name_or_path_and_ends_with_choose_folder() {
         let list = [recent("/w/alpha", Some(3)), recent("/w/beta", None), recent("/other/gamma", None)];
-        let (items, rows, picks, none) = recent_rows("", &list);
+        let (items, rows, picks, none) = recent_rows("", &list, &auto);
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
         assert_eq!(labels, ["alpha", "beta", "gamma", "Choose folder…", "Clone from GitHub…"]);
         assert!(!none);
         assert_eq!(rows.0[&items[0].id].trailing.as_ref(), "Open", "already open: marked");
         assert_eq!(rows.0[&items[1].id].trailing.as_ref(), "");
         assert!(matches!(picks.last(), Some((_, Pick::Clone))));
-        let (items, rows, _, _) = recent_rows("bet", &list);
+        let (items, rows, _, _) = recent_rows("bet", &list, &auto);
         assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["beta", "Choose folder…", "Clone from GitHub…"]);
         assert!(!rows.0[&items[0].id].ranges.is_empty(), "the name's match is lit");
-        let (items, _, _, _) = recent_rows("other", &list);
+        let (items, _, _, _) = recent_rows("other", &list, &auto);
         assert_eq!(
             items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(),
             ["gamma", "Choose folder…", "Clone from GitHub…"],
             "by its path"
         );
-        let (items, _, _, none) = recent_rows("zzqx", &list);
+        let (items, _, _, none) = recent_rows("zzqx", &list, &auto);
         assert!(none);
         assert_eq!(items.iter().map(|i| i.label.as_ref()).collect::<Vec<_>>(), ["Choose folder…", "Clone from GitHub…"]);
     }

@@ -243,9 +243,14 @@ pub fn App() -> impl IntoElement {
     if let Some(zoom) = std::env::var("GITHAGO_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {
         values.zoom = ui::theme::zoom::snap(zoom);
     }
-    ui::theme::install_accent(values.accent);
     let prefs = prefs::Prefs::new(values, note, settings_file);
     provide_context(prefs);
+    // The repository shown at launch gives the accent before the first
+    // view; with none open, Blue is the theme as written.
+    // The tab `Workspace::new` shows: a saved `active` past the end (its
+    // folder gone) falls to the first.
+    let shown = tabs.active.and_then(|i| tabs.repos.get(i)).or(tabs.repos.first());
+    ui::theme::install_repo_accent(shown.map_or_else(ui::theme::Accent::default, |d| prefs.accent_of(d, &workspace::repo_name(d))));
     ui::theme::install_zoom(computed(move || ui::theme::zoom::snap(prefs.get(|s| s.zoom))));
     ui::controls::provide_editing();
     provide_context(workspace::Workspace::new(tabs, tabs_file));

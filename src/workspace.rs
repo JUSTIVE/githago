@@ -75,6 +75,12 @@ pub fn remember(recent: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
     std::iter::once(dir.to_path_buf()).chain(recent.iter().filter(|r| r.as_path() != dir).cloned()).take(RECENT_MAX).collect()
 }
 
+/// The folder name a repository's tab shows: what its Auto accent is
+/// picked from.
+pub fn repo_name(dir: &Path) -> String {
+    dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// `dir` with its links resolved, or as it is when it cannot be (gone).
 pub fn canonical(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())

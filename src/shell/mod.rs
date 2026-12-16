@@ -109,6 +109,13 @@ impl<K: std::hash::Hash + Eq + Clone + 'static> KeyRefs<K> {
     }
 }
 
+/// Debug builds: the accent `GITHAGO_SCENE=accent-<key>` forces on every
+/// repository for the run.
+#[cfg(debug_assertions)]
+pub fn scene_accent() -> Option<crate::ui::theme::Accent> {
+    scene::forced_accent()
+}
+
 /// Debug builds: whether the `GITHAGO_SCENE` asked for starts with no
 /// repository open (`empty-window`), and holds the first read for
 /// `first-load`. Called before the workspace is made.
@@ -128,7 +135,8 @@ pub fn platform_appearance(chosen: crate::settings::Appearance) -> nsh_core::pla
     }
 }
 
-/// At the root: the window follows Settings (appearance and accent, live),
+/// At the root: the window follows Settings (appearance, live; the accent
+/// follows the shown repository, in `window`),
 /// the shown repository is fetched in the background, and the menu bar
 /// follows the window.
 pub fn follow_settings() {
@@ -146,14 +154,6 @@ pub fn follow_settings() {
             set_color_scheme(crate::launch_appearance());
         } else {
             set_color_scheme(platform_appearance(chosen));
-        }
-    });
-    let accent = computed(move || prefs.get(|s| s.accent));
-    let installed = stored(untracked(|| accent.get()));
-    effect(move || {
-        let a = accent.get();
-        if installed.replace(a) != a {
-            crate::ui::theme::install_accent(a);
         }
     });
     auto_fetch(ws, prefs);
@@ -218,27 +218,79 @@ pub fn window() -> impl IntoElement {
     });
     // The rail's fold, which the toolbar follows too.
     provide_context(rail::fold(prefs));
+    // The sidebar's width and where it stands, for the panes and for the
+    // wash under the pane that is switching.
+    let geometry = sidebar::Geometry::new(prefs);
+    provide_context(geometry);
+    // The app's accent is the shown repository's colour (its pick, else the
+    // one its name gives; Blue with none open).
+    let accent_of = move |id: Option<u64>| {
+        id.and_then(|id| ws.get(id)).map_or_else(crate::ui::theme::Accent::default, |r| prefs.accent_for(r.store))
+    };
+    let installed = stored(untracked(|| accent_of(ws.active.get())));
+    // Whatever the root installed before the workspace existed, the shown
+    // tab's colour is the one in the tokens from here on: `installed` is
+    // only a cache of it, so it is written once, unconditionally.
+    crate::ui::theme::install_repo_accent(installed.get());
+    let install = move |a: crate::ui::theme::Accent| {
+        if installed.replace(a) != a {
+            crate::ui::theme::install_repo_accent(a);
+        }
+    };
     // The repository pane follows the shown tab, one frame after the press,
     // so the press's own commit carries only the rail's change and the fill
-    // starts at once (docs/design/rail-first-show.md §7.2, N). A closed tab's
+    // starts at once (docs/design/rail-first-show.md §7.2, N). The tokens
+    // swap in that same commit as the pane, so the new pane never shows the
+    // old repository's colour and the slide's first frames stay clear
+    // (docs/design/repo-accent-and-sidebar-width.md §7.2). A closed tab's
     // pane, and every pane under reduced motion, go at once: nothing slides.
     let shown = signal(untracked(|| ws.active.get()));
+    let show = move |id: Option<u64>| {
+        batch(|| {
+            install(untracked(|| accent_of(id)));
+            shown.set(id);
+        });
+    };
     effect(move || {
         let id = ws.active.get();
         untracked(|| {
             let gone = shown.get_untracked().is_some_and(|s| ws.get(s).is_none());
             if gone || reduce_motion() || shown.get_untracked() == id {
-                shown.set(id);
+                show(id);
             } else {
                 spawn(async move {
                     next_frame().await;
                     if ws.active.get_untracked() == id {
-                        shown.set(id);
+                        show(id);
                     }
                 });
             }
         });
     });
+    // A pick in Settings for the shown repository recolours the app at once.
+    effect(move || install(accent_of(shown.get())));
+    // The sidebar's wash behind the repository pane: while the pane fades
+    // in on a switch, its place shows the old hue crossing to the new, not
+    // the window's background. It starts where the sidebar does (under the
+    // toolbar and the bars, which have fills of their own).
+    let underlay = when(
+        move || shown.get().is_some() && geometry.top.get().is_some(),
+        move || {
+            view()
+                .absolute()
+                .left(px(0.0))
+                .bottom(px(0.0))
+                .top(move || px(geometry.top.get().unwrap_or_default()))
+                .w(move || px(geometry.width.get()))
+                .bg(move || theme().sidebar)
+                .transition_colors()
+                .duration(if reduce_motion() { 0.0 } else { motion::FAST })
+                .ease_out()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .test_id("sidebar-underlay")
+        },
+    );
     let in_settings = move || prefs.shown.get();
     view()
         .relative()
@@ -252,7 +304,7 @@ pub fn window() -> impl IntoElement {
                 .relative()
                 .flex_1()
                 .min_w(px(0.0))
-                .child(view().flex_1().style_when(in_settings, Styled::hidden).child(dynamic(move || {
+                .child(view().relative().flex_1().style_when(in_settings, Styled::hidden).child(underlay).child(dynamic(move || {
                     let id = shown.get();
                     untracked(|| match id.and_then(|id| ws.get(id)) {
                         Some(repo) => {
@@ -633,13 +685,19 @@ fn repository() -> impl IntoElement {
             });
         }
     });
-    let room = signal(None::<f32>);
+    // The width the sidebar is shown at, by the user and held by the window;
+    // the history and the side pane share the rest of the row.
+    let geometry = sidebar::geometry();
+    let row = geometry.row;
+    let room = computed(move || row.get().map(|r| r - geometry.width.get()));
+    let edge = sidebar::Edge::new(geometry);
     // The side pane's width as laid out, and where the dock goes: over
     // the area right of the rail, clear of the pane's divider when it can
     // be (the panes it covers read it to leave room at their ends).
     let pane_w = signal(crate::settings::side_pane::DEFAULT);
     let placement = dock::Placement::new(
-        move || room.get().map(|r| r + crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W)),
+        move || row.get(),
+        move || geometry.width.get(),
         move || pane_w.get(),
         // The file view's FILE HISTORY column stands left of the diff.
         move || if file_open() { crate::ui::theme::zf(crate::ui::theme::FILE_HISTORY_W) } else { 0.0 },
@@ -653,18 +711,24 @@ fn repository() -> impl IntoElement {
         .child(when(move || has_error.get(), move || error_bar(refresh)))
         .child(
             view()
+                .relative()
                 .flex_1()
                 .min_h(px(0.0))
                 .flex_row()
-                // What the history and the right pane share: the row
+                // What the history and the right pane share is this row
                 // less the sidebar.
                 .on_layout(move |b: &Bounds<Points>| {
-                    let shared = Some(b.size.width.0 - crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W));
-                    if room.get_untracked() != shared {
-                        room.set(shared);
+                    let width = Some(b.size.width.0);
+                    if row.get_untracked() != width {
+                        row.set(width);
+                    }
+                    // Where the wash underneath starts (`window`).
+                    let top = Some(b.origin.y.0);
+                    if geometry.top.get_untracked() != top {
+                        geometry.top.set(top);
                     }
                 })
-                .child(sidebar::sidebar())
+                .child(sidebar::sidebar(edge))
                 .child(
                     // The history stays mounted under a diff, the file
                     // view or Insights, keeping its scroll.
@@ -701,7 +765,9 @@ fn repository() -> impl IntoElement {
                         4 => pull::pull_pane().into_element(),
                         _ => changes::changes().into_element(),
                     })
-                })),
+                }))
+                // Last, so above the history: the sidebar's resize edge.
+                .child(edge.handle()),
         )
         // The actions float over the panes, after them for Tab, under the
         // dialog and the palette; not over Settings.
@@ -719,7 +785,7 @@ fn repository() -> impl IntoElement {
 /// HISTORY's column instead: the pane narrows down to its floor, then is
 /// not shown (`shown` is 0).
 fn side_pane(
-    room: Signal<Option<f32>>,
+    room: Memo<Option<f32>>,
     shown: Signal<f32>,
     file_open: impl Fn() -> bool + Copy + 'static,
     pane: impl Fn() -> AnyElement + 'static,

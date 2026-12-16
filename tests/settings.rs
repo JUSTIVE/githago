@@ -75,9 +75,12 @@ fn settings_open_switch_save_and_close() -> Result<(), String> {
     app.press_key("mod+,")?;
     app.wait_for_within("label:Close settings", WAIT)?;
     app.wait_for_gone("label:Copy commit sha", WAIT)?;
-    for selector in ["role:radiogroup[Appearance]", "role:radio[Light]", "role:radio[Dark]", "role:radio[System]", "role:radio[Teal]"] {
+    for selector in ["role:radiogroup[Appearance]", "role:radio[Light]", "role:radio[Dark]", "role:radio[System]"] {
         assert!(app.screen().matches(selector)?, "{selector}");
     }
+    // The global accent is gone: each repository has its own, under
+    // Repositories (docs/design/repo-accent-and-sidebar-width.md).
+    assert!(!app.screen().matches("role:radiogroup[Accent]")? && !app.screen().matches("role:radio[Teal]")?, "no Accent setting");
     assert!(checked(&app, "role:radio[System]")?, "System is the default");
     app.press("role:tab[Repositories]")?;
     app.wait_for_within("label:Remove alpha", WAIT)?;
@@ -129,8 +132,12 @@ fn settings_open_switch_save_and_close() -> Result<(), String> {
     assert!(wash(&app, "System")?.is_some(), "an unchosen segment, hovered, has the muted wash");
     assert_eq!(wash(&app, "Dark")?, None);
 
+    app.press("role:tab[Repositories]")?;
+    app.wait_for_within("role:radiogroup[Accent of alpha]", WAIT)?;
+    assert!(checked(&app, "role:radio[Auto, Violet]")?, "alpha is on Auto, its name's violet");
     app.press("role:radio[Teal]")?;
-    wait_for_file(&mut app, &file, r#""accent": "teal""#)?;
+    wait_for_file(&mut app, &file, r#""repo_accents""#)?;
+    wait_for_file(&mut app, &file, r#": "teal""#)?;
     app.wait_for_within("Teal", WAIT)?;
     app.press("role:tab[Git]")?;
     app.press("role:radio[Rebase]")?;
@@ -185,8 +192,10 @@ fn settings_open_switch_save_and_close() -> Result<(), String> {
     app.press_key("mod+,")?;
     app.wait_for_within("label:Close settings", WAIT)?;
     assert!(checked(&app, "role:radio[Dark]")?);
-    assert!(checked(&app, "role:radio[Teal]")?);
     assert_eq!(page_background(&app)?, Some(DARK));
+    app.press("role:tab[Repositories]")?;
+    app.wait_for_within("role:radiogroup[Accent of alpha]", WAIT)?;
+    assert!(checked(&app, "role:radio[Teal]")?, "alpha's pick persisted");
     app.press("role:tab[Git]")?;
     app.wait_for_within("role:radio[Rebase]", WAIT)?;
     assert!(checked(&app, "role:radio[Rebase]")?, "the pull strategy persisted");

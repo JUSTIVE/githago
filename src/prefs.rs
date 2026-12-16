@@ -3,15 +3,15 @@
 //! thread (the git version, `gh auth status`). Views read the signals and
 //! call these methods; they never write the signals.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nsh_core::prelude::*;
 
 use crate::git::GitInstall;
 use crate::github::SignIn;
 use crate::settings::{Note, Page, Settings};
-use crate::store::Load;
-use crate::ui::theme::zoom;
+use crate::store::{Load, Store};
+use crate::ui::theme::{Accent, zoom};
 
 #[derive(Clone, Copy)]
 pub struct Prefs {
@@ -76,6 +76,36 @@ impl Prefs {
     /// A value of the settings (tracked).
     pub fn get<T>(&self, f: impl FnOnce(&Settings) -> T) -> T {
         self.values.with(f)
+    }
+
+    /// The accent of the repository at `dir` shown as `name` (the folder
+    /// name its tab shows): its pick, else Auto, the colour its name gives
+    /// (tracked).
+    pub fn accent_of(&self, dir: &Path, name: &str) -> Accent {
+        #[cfg(debug_assertions)]
+        if let Some(forced) = crate::shell::scene_accent() {
+            return forced;
+        }
+        self.get(|s| s.repo_accents.get(dir.to_string_lossy().as_ref()).copied()).unwrap_or_else(|| Accent::auto(name))
+    }
+
+    /// [`Prefs::accent_of`] for the repository of `store`.
+    pub fn accent_for(&self, store: Store) -> Accent {
+        store.dir.with(|d| self.accent_of(d, &crate::workspace::repo_name(d)))
+    }
+
+    /// Picks `accent` for the repository at `dir`; `None` is Auto, which
+    /// removes the entry.
+    pub fn set_repo_accent(&self, dir: &Path, accent: Option<Accent>) {
+        let key = dir.to_string_lossy().into_owned();
+        self.update(|s| match accent {
+            Some(a) => {
+                s.repo_accents.insert(key, a);
+            }
+            None => {
+                s.repo_accents.remove(&key);
+            }
+        });
     }
 
     /// Changes the settings and saves them; a failed save keeps the value

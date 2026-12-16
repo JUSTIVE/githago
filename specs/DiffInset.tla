@@ -25,7 +25,7 @@ CONSTANTS
     Wins,        \* window widths the user can resize to (less the rail)
     Panes,       \* side pane widths (dragged; not zoomed)
     Zooms,       \* zoom factors
-    Sidebar,     \* theme::SIDEBAR_W at zoom 1
+    Sidebar,     \* the sidebar's width shown at zoom 1 (settings::sidebar::DEFAULT; the user's width is another value of it)
     Column,      \* theme::FILE_HISTORY_W at zoom 1
     Margin,      \* dock::MARGIN at zoom 1
     DockW,       \* the dock pill's width at zoom 1
@@ -119,7 +119,7 @@ Init ==
 (* The window resized: the area's width changes; `room` follows on layout. *)
 Resize == \E w \in Wins \ {win} : win' = w /\ UNCHANGED <<room, pane, zoom, fileOpen, settings, dockW>>
 
-(* repository()'s row on_layout: room.set(width less the sidebar). *)
+(* repository()'s row on_layout: row.set(its width), which is the dock's area (the side pane's room is that less the sidebar shown). *)
 RowLayout == room # win /\ room' = win /\ UNCHANGED <<win, pane, zoom, fileOpen, settings, dockW>>
 
 (* dock()'s pill on_layout: width.set(measured). Only while mounted. *)

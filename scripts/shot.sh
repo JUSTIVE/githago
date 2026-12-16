@@ -11,6 +11,7 @@
 # scene: history (default), history-branch, history-author, history-col-hot, stash, commit, diff, split, file-diff, file-diff-history, file-diff-deep, file-diff-history-wip, prompt, prompt-error, error, load-error,
 # loading, first-load, history-fanned, wip, worktree-wip, changes-tree, empty-window, empty-repo, settings,
 # settings-signed-out, settings-fetch-error, settings-empty, entrance-30, entrance-60,
+# accent-<blue|sky|teal|moss|sand|pink|plum|violet|slate|graphite>, settings-repos, sidebar-hot, sidebar-narrow, sidebar-wide,
 # rail-collapsed, zoom-pill, open-recents, rail-collapsed-recents, insights, insights-all, insights-loading, insights-tip, insights-lines, insights-lines-tip, insights-heat-tip
 # (src/shell/scene.rs). wip wants a repository with changes, empty-repo a
 # fresh `git init`. SHOT_SIZE=1100x800 sets the shot's window size (GITHAGO_SIZE=1100x800 opens the window that size). GITHAGO_ZOOM=1.25 sets the zoom for the run. The

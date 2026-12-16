@@ -18,7 +18,7 @@ use crate::settings::{AUTO_FETCH_MINUTES, Appearance, AuthorDisplay, GraphColors
 use crate::store::Load;
 use crate::ui::controls::{
     Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, page_list, radio, remote_row, repository_row, setting,
-    settings_page as page, swatch, switch, tool_button, with_hint,
+    settings_page as page, swatch, swatch_auto, switch, tool_button, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
@@ -163,14 +163,6 @@ fn appearance(prefs: Prefs) -> View {
         move |i| prefs.update(|s| s.appearance = Appearance::ALL[i]),
         None,
     );
-    let accent = move || prefs.get(|s| s.accent);
-    let swatches = nsh_base::radio_group().accessibility_label("Accent").flex_row().items_center().gap(zpx(12.0)).self_start().children(
-        t::Accent::ALL
-            .into_iter()
-            .map(|a| swatch(a, move || accent() == a, move || prefs.update(|s| s.accent = a)).into_element())
-            .collect::<Vec<_>>(),
-    );
-    let name = Type::Meta.apply(text(move || accent().name()));
     let zoom_mode = choice(
         "Zoom",
         zoom::LABELS.into_iter().map(|l| (None, l, l)).collect(),
@@ -217,7 +209,6 @@ fn appearance(prefs: Prefs) -> View {
         note(prefs),
         [
             view().child(looks),
-            setting("Accent", None, view().gap(zpx(8.0)).child(swatches).child(name)),
             setting("Zoom", Some("Makes everything in the window larger or smaller. ⌘+ and ⌘− step through these; ⌘0 is 100%."), zoom_mode),
             setting("Author column", Some("How authors appear in the commit history."), author_mode),
             setting("Graph colors", Some("What a color in the commit graph follows: its lane, its branch, or its author."), colors_mode),
@@ -235,7 +226,10 @@ fn repositories(prefs: Prefs, ws: Workspace) -> View {
     let removes: Stored<HashMap<u64, ElementRef>> = stored(HashMap::new());
     let open_ref = element_ref();
     let owner = Owner::current();
+    // Two rows to a repository (its row, then its accent's), so the blocks
+    // are 12 pt apart to keep each pair together.
     let list = view()
+        .gap(zpx(12.0))
         .child(each(
             ws.repos,
             |r: &Repo| r.id,
@@ -510,7 +504,63 @@ fn repo_row(
     })
     .element_ref(&me)
     .accessibility_label(format!("Remove {name}"));
-    repository_row(&name, &dir, vec![reveal, remove]).bind_motion(&arrive)
+    let prefs = prefs();
+    let accent = move || prefs.accent_for(store);
+    view()
+        .bind_motion(&arrive)
+        .child(repository_row(&name, &dir, accent, vec![reveal, remove]))
+        .child(accent_row(prefs, store, &name, &dir))
+}
+
+/// A repository's accent, under its row: Auto and the ten hues as one
+/// radio group, then the choice in words. A pick applies at once (and
+/// recolours the app too when it is the repository shown).
+fn accent_row(prefs: Prefs, store: crate::store::Store, name: &str, dir: &std::path::Path) -> impl IntoElement {
+    let resolved = t::Accent::auto(name);
+    let picked = move || store.dir.with(|d| prefs.get(|s| s.repo_accents.get(d.to_string_lossy().as_ref()).copied()));
+    let choose = {
+        let dir = dir.to_path_buf();
+        move |a: Option<t::Accent>| prefs.set_repo_accent(&dir, a)
+    };
+    let auto_id = format!("swatch-auto-{name}");
+    let auto = swatch_auto(resolved, &auto_id, move || picked().is_none(), move || choose(None));
+    let choose_hue = {
+        let dir = dir.to_path_buf();
+        move |a: t::Accent| prefs.set_repo_accent(&dir, Some(a))
+    };
+    let swatches = t::Accent::ALL.into_iter().map({
+        let choose_hue = choose_hue.clone();
+        move |a| swatch(a, move || picked() == Some(a), { let choose_hue = choose_hue.clone(); move || choose_hue(a) }).into_element()
+    });
+    let words = move || SharedString::from(match picked() {
+        Some(a) => a.name().to_owned(),
+        None => format!("Auto · {}", resolved.name()),
+    });
+    // Under the name: the monogram's width and the gap after it.
+    view()
+        .flex_row()
+        .items_center()
+        .mt(zpx(4.0))
+        .ml(zpx(t::size::SM + 8.0))
+        .child(
+            nsh_base::radio_group()
+                .accessibility_label(format!("Accent of {name}"))
+                .test_id(&format!("accent-group-{name}"))
+                .flex_row()
+                .items_center()
+                .gap(zpx(8.0))
+                .flex_shrink_0()
+                .child(auto)
+                .children(swatches.collect::<Vec<_>>()),
+        )
+        .child(
+            Type::Meta
+                .apply(text(words))
+                .truncate()
+                .min_w(px(0.0))
+                .ml(zpx(12.0))
+                .accessibility_elements_hidden(true),
+        )
 }
 
 fn git(prefs: Prefs, ws: Workspace) -> View {

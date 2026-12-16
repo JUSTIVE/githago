@@ -1237,7 +1237,7 @@ fn row_of_sidebar(
         .rounded(radius::md)
         .transition_colors()
         .duration(motion::INSTANT)
-        .hover(|s| s.bg(move || theme().secondary))
+        .hover(|s| s.bg(t::sidebar_hover))
         .active(|s| s.bg(move || theme().sidebar_accent))
         .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
         .focus_visible(focus_ring)
@@ -1481,7 +1481,7 @@ pub fn item_row(
         .on_press(on_press)
         .transition_colors()
         .duration(motion::INSTANT)
-        .hover(|s| s.bg(move || theme().secondary))
+        .hover(|s| s.bg(t::sidebar_hover))
         .active(|s| s.bg(move || theme().sidebar_accent))
         .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
         .focus_visible(focus_ring)
@@ -1828,13 +1828,22 @@ pub fn field_error(message: impl Fn() -> Option<String> + Copy + 'static) -> Tex
         .style_when(move || message().is_none(), Styled::hidden)
 }
 
-/// A text field: a grey fill, framed in the accent only while focused.
-pub fn field(placeholder: &'static str, value: Signal<String>) -> nsh_base::Input {
-    flat_input(placeholder).value(move || value.get()).on_change(move |text: &str| value.set(text.to_owned()))
+/// The sidebar's Filter field: a text field (framed in the accent only
+/// while focused) filled with the sidebar's next
+/// step (`sidebar-hover`), as a grey field on the repository's tinted wash
+/// would read as a hole.
+pub fn sidebar_field(placeholder: &'static str, value: Signal<String>) -> nsh_base::Input {
+    flat_input_on(placeholder, t::sidebar_hover).value(move || value.get()).on_change(move |text: &str| value.set(text.to_owned()))
 }
 
-/// [`field`]'s look on an input the caller wires.
+/// A text field's look (a grey fill, framed in the accent only while
+/// focused) on an input the caller wires.
 pub fn flat_input(placeholder: &'static str) -> nsh_base::Input {
+    flat_input_on(placeholder, || theme().secondary)
+}
+
+/// [`flat_input`] with `fill` at rest (and for its border).
+fn flat_input_on(placeholder: &'static str, fill: fn() -> AdaptiveColor) -> nsh_base::Input {
     tracks_editing(input())
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
@@ -1844,9 +1853,9 @@ pub fn flat_input(placeholder: &'static str) -> nsh_base::Input {
         .text_size(zpx_text(14.0))
         .line_height(zpx_text(20.0))
         .rounded(radius::md)
-        .bg(move || theme().secondary)
+        .bg(fill)
         .border_1()
-        .border_color(move || theme().secondary)
+        .border_color(fill)
         .transition_colors()
         .duration(motion::INSTANT)
         .focus(|s| s.border_color(move || theme().ring).bg(move || theme().background))
@@ -1957,11 +1966,12 @@ pub fn avatar_bound(initials: impl Fn() -> SharedString + 'static, hue: impl Fn(
         )
 }
 
-/// A rounded square of a name's first letter, in a color of the name: a
-/// repository's mark in the tabs.
-pub fn monogram(name: &str, size: f32) -> View {
+/// A rounded square of a name's first letter, filled with the colour of
+/// `accent` (the repository's own, not the one shown): a repository's mark
+/// in the tabs, Settings and the palette. A change of accent crosses over
+/// `INSTANT`.
+pub fn monogram(name: &str, accent: impl Fn() -> t::Accent + Copy + 'static, size: f32) -> View {
     let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    let hue = name.bytes().fold(11u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))) as usize;
     view()
         .size(zpx(size))
         .flex_shrink_0()
@@ -1969,13 +1979,16 @@ pub fn monogram(name: &str, size: f32) -> View {
         .items_center()
         .justify_center()
         .accessibility_elements_hidden(true)
-        .bg(move || t::lane(hue))
+        .test_id(&format!("monogram-{name}"))
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+        .bg(move || accent().swatch())
         .child(
             text(letter)
                 .text_size(zpx_text(12.0))
                 .line_height(zpx_text(16.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().primary_foreground),
+                .text_color(move || accent().swatch_foreground()),
         )
 }
 
@@ -2784,6 +2797,88 @@ pub fn swatch(accent: t::Accent, selected: impl Fn() -> bool + Copy + 'static, o
         .child(icon(Icon::Check, 12.0).text_color(move || accent.swatch_foreground()).bind_motion(&check))
 }
 
+/// The first radio of a repository's accent group: Auto, the colour its name
+/// gives (`resolved`), docs/design/repo-accent-and-sidebar-width.md §3.3. A
+/// 20 pt pill, a disc of `resolved` and "Auto" on `secondary`; chosen, it is
+/// filled with `resolved`, its label in the colour for it, a check
+/// growing in where the disc was (so the choice is not shown by colour
+/// alone). Named "Auto, Violet".
+pub fn swatch_auto(resolved: t::Accent, test_id: &str, selected: impl Fn() -> bool + Copy + 'static, on_choose: impl Fn() + 'static) -> impl IntoElement {
+    let check = motion();
+    let first = stored(true);
+    effect(move || {
+        let on = selected();
+        let instant = reduce_motion() || first.replace(false);
+        let (opacity, scale) = if on { (1.0, 1.0) } else { (0.0, 0.6) };
+        if instant {
+            check.value(MotionChannel::Opacity).set(opacity);
+            check.value(MotionChannel::Scale).set(scale);
+        } else {
+            let hidden = [(MotionChannel::Opacity, 0.0), (MotionChannel::Scale, 0.6)];
+            if on {
+                check.play(motion::enter(motion::BASE, Easing::EaseOut, &hidden));
+            } else {
+                check.play(motion::exit(motion::FAST, Easing::EaseIn, &hidden));
+            }
+        }
+    });
+    nsh_base::radio()
+        .checked(selected)
+        .cursor_pointer()
+        .on_change(move |_: &bool| on_choose())
+        .accessibility_label(format!("Auto, {}", resolved.name()))
+        .test_id(test_id)
+        .hit_slop(EdgeInsets::all(px(4.0)))
+        .h(zpx(20.0))
+        .px(zpx(8.0))
+        .flex_row()
+        .items_center()
+        .gap(zpx(6.0))
+        .rounded_full()
+        .text_color(move || if selected() { resolved.swatch_foreground() } else { theme().muted_foreground })
+        .bg(move || if selected() { resolved.swatch() } else { theme().secondary })
+        .outline_offset(px(t::zf(2.0)))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| {
+            s.outline(px(t::zf(2.0)))
+                .outline_color(move || theme().input)
+                .text_color(move || if selected() { resolved.swatch_foreground() } else { theme().foreground })
+        })
+        .active(|s| s.scale(motion::PRESS))
+        .focus_visible(|s| s.outline(px(t::zf(2.0))).outline_offset(px(t::zf(2.0))).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.35))
+        .child(
+            view()
+                .relative()
+                .size(zpx(12.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .size(zpx(10.0))
+                        .rounded_full()
+                        .bg(move || resolved.swatch())
+                        .style_when(selected, Styled::hidden),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .child(icon(Icon::Check, 12.0).text_color(move || resolved.swatch_foreground()).bind_motion(&check)),
+                ),
+        )
+        .child(
+            text("Auto")
+                .text_size(zpx_text(12.0))
+                .line_height(zpx_text(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .accessibility_elements_hidden(true),
+        )
+}
+
 /// A switch and its label: the track (28 × 16, `input`, `primary` while
 /// on) on the spine, its thumb gliding 12 pt, then 12 pt and the label
 /// (Heading) with its description (Meta) 4 under it.
@@ -3031,7 +3126,9 @@ fn rail_row(
         .transition_colors()
         .duration(motion::FAST)
         .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
-        .active(|s| s.bg(move || theme().sidebar_accent))
+        // The rail stays neutral: a press deepens `secondary`, not the
+        // shown repository's sidebar wash.
+        .active(|s| s.bg(move || theme().input))
         .style_with(move |s| if selected() { s.bg(t::rail_selection).text_color(move || theme().foreground) } else { s })
         .focus_visible(focus_ring)
         .child(
@@ -3095,7 +3192,12 @@ pub fn remote_row(name: &str, url: &str, actions: Vec<nsh_base::ButtonElement>) 
 /// An open repository in Settings: its monogram, name (Body) and path
 /// (Mono, `~` for home, truncating at its end), and `actions` at the end,
 /// always shown. Not pressable itself.
-pub fn repository_row(name: &str, path: &std::path::Path, actions: Vec<nsh_base::ButtonElement>) -> View {
+pub fn repository_row(
+    name: &str,
+    path: &std::path::Path,
+    accent: impl Fn() -> t::Accent + Copy + 'static,
+    actions: Vec<nsh_base::ButtonElement>,
+) -> View {
     let full = path.display().to_string();
     view()
         .flex_row()
@@ -3103,7 +3205,7 @@ pub fn repository_row(name: &str, path: &std::path::Path, actions: Vec<nsh_base:
         .gap(zpx(8.0))
         .min_h(zpx(44.0))
         .label(format!("{name}, {full}"))
-        .child(monogram(name, size::SM))
+        .child(monogram(name, accent, size::SM))
         .child(
             view()
                 .flex_1()
@@ -3149,7 +3251,8 @@ pub enum PaletteGlyph {
     #[default]
     None,
     Icon(Icon),
-    Monogram(String),
+    /// A repository's mark: its name and its accent.
+    Monogram(String, t::Accent),
 }
 
 /// What a palette row shows besides its label (the side table the
@@ -3200,7 +3303,7 @@ fn palette_row(entry: &nsh_base::CommandEntry, rows: Signal<PaletteRows>, lit: S
     let glyph_view = match glyph {
         PaletteGlyph::None => view().into_element(),
         PaletteGlyph::Icon(g) => icon(g, size::GLYPH_SM).text_color(move || theme().muted_foreground).into_element(),
-        PaletteGlyph::Monogram(name) => monogram(&name, 16.0).into_element(),
+        PaletteGlyph::Monogram(name, accent) => monogram(&name, move || accent, 16.0).into_element(),
     };
     let label_view = {
         let label = label.clone();

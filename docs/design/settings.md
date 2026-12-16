@@ -135,6 +135,14 @@ writes none of them.
 
 ### 2.4 The sections, top to bottom
 
+> **Since then: the accent is per repository.** Item 2 of Appearance below,
+> the one global Accent of five swatches, is gone. Each repository has its
+> own accent, one of ten, picked in Settings ▸ Repositories (Auto, which is
+> the colour its name gives, or a swatch), and the app's accent and the
+> sidebar's wash follow the repository shown. A saved global `accent` is
+> ignored and dropped on the next save. See
+> `docs/design/repo-accent-and-sidebar-width.md`.
+
 **Appearance** (Title)
 
 1. **Light, Dark or System**: a `choice` of three segments (MD, 28), `Sun`

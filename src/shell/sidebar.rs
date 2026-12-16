@@ -14,12 +14,12 @@ use crate::shell::KeyRefs;
 use crate::shell::github;
 use crate::store::{RowFocus, Shared, Store, store};
 use crate::ui::controls::{
-    HeaderTabs, RowMeta, TabInto, empty_row, field, keep_place_on_zoom, sidebar_row, sidebar_row_bound, sidebar_row_meta,
-    sidebar_row_meta_bound, skeleton, skeleton_bar, sticky_section_lazy, sticky_section_list, with_double_click, with_hint,
+    HeaderTabs, RowMeta, TabInto, empty_row, glide, keep_place_on_zoom, sidebar_row, sidebar_row_bound, sidebar_row_meta,
+    sidebar_row_meta_bound, skeleton, skeleton_bar, sticky_section_lazy, sticky_section_list, sidebar_field, with_double_click, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
-use crate::ui::theme::{self as t, size, typography::Type};
+use crate::ui::theme::{self as t, motion, size, typography::Type};
 use crate::workspace::workspace;
 
 /// The rows of a list by key (a branch's name, a stash's id), so the
@@ -597,7 +597,7 @@ fn stash_list(store: Store, header: ElementRef) -> impl Fn() -> AnyElement + 'st
     }
 }
 
-pub fn sidebar() -> impl IntoElement {
+pub fn sidebar(edge: Edge) -> impl IntoElement {
     let store = store();
     let local_open = signal(true);
     let remote_open = signal(false);
@@ -637,8 +637,10 @@ pub fn sidebar() -> impl IntoElement {
     #[cfg(debug_assertions)]
     super::scene::perf_sidebar(store, remote_open, tags_open, tags_walk.list);
 
+    let geometry = geometry();
     view()
-        .w(zpx(t::SIDEBAR_W))
+        .relative()
+        .w(move || px(geometry.width.get()))
         .flex_shrink_0()
         .bg(move || theme().sidebar)
         .border_r_1()
@@ -649,7 +651,7 @@ pub fn sidebar() -> impl IntoElement {
                 .px(zpx(12.0))
                 .pt(zpx(12.0))
                 .pb(zpx(8.0))
-                .child(with_hint(field("Filter", store.filter).pr(zpx(26.0)).element_ref(&filter), "Filter branches (⌘⌥F)"))
+                .child(with_hint(sidebar_field("Filter", store.filter).pr(zpx(26.0)).element_ref(&filter), "Filter branches (⌘⌥F)"))
                 .child(
                     view()
                         .absolute()
@@ -796,4 +798,257 @@ pub fn sidebar() -> impl IntoElement {
                 .child(github::pull_requests(store))
                 .child(github::issues(store)),
         )
+        // After the last section, before the history, for Tab.
+        .child(edge.stop())
+}
+
+/// The sidebar's width and where it stands, made by the window and shared
+/// with the repository's panes (the dock and the side pane read the width
+/// shown) and the wash underneath the pane switching (docs/design/
+/// repo-accent-and-sidebar-width.md §2.2, §7.2).
+#[derive(Clone, Copy)]
+pub struct Geometry {
+    /// The panes row's width as laid out, in points as drawn.
+    pub row: Signal<Option<f32>>,
+    /// Where the panes row, which the sidebar fills the height of, starts
+    /// in the content area, once laid out.
+    pub top: Signal<Option<f32>>,
+    /// The width while a drag goes on, at 100 %.
+    live: Signal<Option<f32>>,
+    /// The width shown at 100 %: the saved width (or the drag's), held so
+    /// the side pane and the history keep their least.
+    pub shown: Memo<f32>,
+    /// The width shown, as drawn (at the zoom).
+    pub width: Memo<f32>,
+}
+
+impl Geometry {
+    pub fn new(prefs: crate::prefs::Prefs) -> Self {
+        use crate::settings::sidebar;
+        let row = signal(None::<f32>);
+        let live = signal(None::<f32>);
+        let shown = computed(move || {
+            let w = live.get().unwrap_or_else(|| prefs.get(|s| s.sidebar_width));
+            sidebar::clamp(w, row.get().map(|r| r / t::z()))
+        });
+        let width = computed(move || t::zf(shown.get()));
+        Self { row, top: signal(None), live, shown, width }
+    }
+}
+
+/// The window's [`Geometry`].
+pub fn geometry() -> Geometry {
+    use_context::<Geometry>().expect("the window provides the sidebar's geometry")
+}
+
+/// The sidebar's resize edge (docs/design/repo-accent-and-sidebar-width.md
+/// §3.4): its state, shared by [`Edge::stop`] (its Tab stop, in the sidebar)
+/// and [`Edge::handle`] (what is seen and pressed, over the panes row). A
+/// drag follows the pointer and is saved once, on drop; a double-click glides
+/// back to the default; ← / → (⌥ for more) step the width, each saved.
+#[derive(Clone, Copy)]
+pub struct Edge {
+    geometry: Geometry,
+    prefs: crate::prefs::Prefs,
+    hovered: Signal<bool>,
+    dragging: Signal<bool>,
+    focused: Signal<bool>,
+    /// The width the drag began at, at 100 %.
+    from: Stored<f32>,
+}
+
+impl Edge {
+    pub fn new(geometry: Geometry) -> Self {
+        Self {
+            geometry,
+            prefs: crate::prefs::prefs(),
+            hovered: signal(false),
+            dragging: signal(false),
+            focused: signal(false),
+            from: stored(0.0),
+        }
+    }
+
+    fn hot(self) -> bool {
+        #[cfg(debug_assertions)]
+        if super::scene::sidebar_hot() {
+            return true;
+        }
+        self.hovered.get() || self.dragging.get() || self.focused.get()
+    }
+
+    fn row100(self) -> Option<f32> {
+        self.geometry.row.get_untracked().map(|r| r / untracked(t::z))
+    }
+
+    fn save(self, w: f32) {
+        self.prefs.update(|s| s.sidebar_width = w);
+    }
+
+    /// The width shown, `by` wider (narrower, below zero), saved.
+    fn nudge(self, by: f32) {
+        self.save(crate::settings::sidebar::clamp(self.geometry.shown.get_untracked() + by, self.row100()));
+    }
+
+    /// The drag ended (a release, or the platform took the touches).
+    fn end(self) {
+        if self.dragging.get_untracked() {
+            self.dragging.set(false);
+        }
+        if let Some(w) = self.geometry.live.get_untracked() {
+            batch(|| {
+                // A press that never moved (a click of a double-click)
+                // saves nothing, so it cannot undo the reset.
+                if (w - self.from.get()).abs() >= 0.5 {
+                    self.save(w);
+                }
+                self.geometry.live.set(None);
+            });
+        }
+    }
+
+    /// The pointer's part, for either strip: the resize cursor, hover, the
+    /// drag and the double-click reset.
+    fn wire(self, strip: View) -> View {
+        use crate::settings::sidebar;
+        let geometry = self.geometry;
+        strip
+            .on_mouse_enter(move |_: &MouseEvent| self.hovered.set(true))
+            .on_mouse_leave(move |_: &MouseEvent| self.hovered.set(false))
+            .on_press(move |e: &PressEvent| {
+                if e.clicks == 2 {
+                    // Back to the default, gliding; it ends a drag the
+                    // double-click's press began.
+                    glide(motion::BASE);
+                    batch(|| {
+                        geometry.live.set(None);
+                        self.save(sidebar::DEFAULT);
+                    });
+                }
+            })
+            .claim_touches(TouchClaim::on_start())
+            .keep_touches(true)
+            .on_responder_grant(move |_: &ResponderEvent| {
+                let now = geometry.shown.get_untracked();
+                self.from.replace(now);
+                batch(|| {
+                    self.dragging.set(true);
+                    geometry.live.set(Some(now));
+                });
+            })
+            .on_responder_move(move |e: &ResponderEvent| {
+                geometry.live.set(Some(sidebar::clamp(self.from.get() + e.gesture.delta.x.0 / untracked(t::z), self.row100())));
+            })
+            .on_responder_release(move |_: &ResponderEvent| self.end())
+            .on_responder_terminate(move |_: &ResponderEvent| self.end())
+    }
+
+    /// The edge's one Tab stop and the one screen readers hear: a
+    /// strip on the sidebar's hairline, in the sidebar (so it comes after
+    /// the sidebar's last section and before the history for Tab), under the
+    /// history and taking no pointer (the [`Edge::handle`] over it does).
+    fn stop(self) -> View {
+        use crate::settings::sidebar;
+        let geometry = self.geometry;
+        effect(move || {
+            if !self.focused.get() {
+                return;
+            }
+            for (key, by) in
+                [("right", sidebar::STEP), ("left", -sidebar::STEP), ("alt+right", sidebar::STEP_LARGE), ("alt+left", -sidebar::STEP_LARGE)]
+            {
+                on_key_with(key, KeyOptions { for_focus: true, ..KeyOptions::default() }, move |_| self.nudge(by));
+            }
+        });
+        let action = |name: &str| nsh_core::AccessibilityActionDef { name: name.into(), label: None };
+        edge_frame(view())
+            .right(zpx(-5.0))
+            .test_id("sidebar-edge-stop")
+            .pointer_events(PointerEvents::None)
+            .role(AccessibilityRole::Adjustable)
+            .label("Resize the sidebar")
+            .accessibility_value(move || {
+                let now = geometry.shown.get();
+                let row = geometry.row.get().map(|r| r / t::z());
+                Some(nsh_core::AccessibilityValue {
+                    min: Some(sidebar::MIN),
+                    max: Some(sidebar::clamp(sidebar::MAX, row)),
+                    now: Some(now),
+                    text: Some(format!("{} points", now.round()).into()),
+                })
+            })
+            .accessibility_actions(vec![action("increment"), action("decrement")])
+            .on_accessibility_action(move |name: &str| match name {
+                "increment" => self.nudge(sidebar::STEP),
+                "decrement" => self.nudge(-sidebar::STEP),
+                _ => {}
+            })
+            .focusable(true)
+            .on_focus(move || self.focused.set(true))
+            .on_blur(move || self.focused.set(false))
+    }
+
+    /// The edge as it is seen and pressed (`sidebar-edge`): the 8 pt strip
+    /// centred on the sidebar's hairline, the last child of the panes row so
+    /// that it is drawn above the history's leading 4 pt (stacking is among
+    /// siblings, and the sidebar cannot be raised without moving it in the
+    /// Tab order). It has the column-resize cursor, never the pointing hand,
+    /// and a 2 × 14 pt pill lit while it is hovered, dragged or focused, as
+    /// the history's column grips light, and the keyboard's focus line.
+    pub fn handle(self) -> View {
+        let geometry = self.geometry;
+        let reduced = reduce_motion();
+        self.wire(edge_frame(view()).left(move || px(geometry.width.get() - t::zf(4.0))))
+            .test_id("sidebar-edge")
+            .accessibility_elements_hidden(true)
+            .child(
+                // The pill, level with the history header's grips: 7 pt
+                // down, as the header is 28 pt tall.
+                view()
+                    .absolute()
+                    .top(zpx(7.0))
+                    .left(zpx(3.0))
+                    .w(zpx(2.0))
+                    .h(zpx(14.0))
+                    .rounded_full()
+                    .test_id("sidebar-edge-pill")
+                    .accessibility_elements_hidden(true)
+                    .transition_colors()
+                    .duration(if reduced { 0.0 } else { motion::INSTANT })
+                    .bg(move || if self.hot() { theme().primary } else { theme().primary.opacity(0.0) }),
+            )
+            .child(
+                // The keyboard's focus line, the full height on the hairline.
+                view()
+                    .absolute()
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .left(zpx(3.0))
+                    .w(zpx(2.0))
+                    .test_id("sidebar-edge-line")
+                    .accessibility_elements_hidden(true)
+                    .transition_colors()
+                    .duration(if reduced { 0.0 } else { motion::INSTANT })
+                    .bg(move || if self.focused.get() { theme().primary } else { theme().primary.opacity(0.0) }),
+            )
+    }
+}
+
+/// The edge's 8 pt strip over the sidebar's full height, with the
+/// column-resize cursor and never the pointing hand (the caller places it:
+/// centred on the sidebar's hairline).
+fn edge_frame<S: Styled>(frame: S) -> S {
+    frame.absolute().top(px(0.0)).bottom(px(0.0)).w(zpx(8.0)).cursor(Cursor::ColResize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_edge_shows_the_column_resize_cursor_and_never_the_pointing_hand() {
+        let style = format!("{:?}", edge_frame(nsh_core::element::StyleRefinement::default()));
+        assert!(style.contains("ColResize"), "{style}");
+        assert!(!style.contains("Pointer"), "{style}");
+    }
 }

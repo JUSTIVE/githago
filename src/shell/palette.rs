@@ -136,7 +136,7 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
         });
         b.acts.push(Act::Tab(repo.id));
         b.rows.push(PaletteRow {
-            glyph: PaletteGlyph::Monogram(name),
+            glyph: PaletteGlyph::Monogram(name, prefs.accent_for(repo.store)),
             detail: detail.into(),
             trailing: if n < 9 { key_label(&format!("mod+{}", n + 1)).into() } else { SharedString::default() },
             verb: "Show".into(),

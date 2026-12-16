@@ -39,6 +39,10 @@
 //! | `insights-all` | the Insights page, all time on all branches |
 //! | `insights-tip`, `insights-lines-tip`, `insights-heat-tip` | the page with a bar's or a heatmap cell's tip showing; `insights-lines` has Lines chosen |
 //! | `zoom-pill` | the zoom at 125 % and its percentage pill, held for good (docs/design/ui-zoom.md) |
+//! | `accent-<key>` (`accent-blue` … `accent-graphite`) | the history with every repository's accent forced to that hue for the run, nothing written, and HEAD's branch selected (its sidebar row and its commit's row; docs/design/repo-accent-and-sidebar-width.md) |
+//! | `settings-repos` | Settings on its Repositories page: each repository's accent row |
+//! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
+//! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
 //! | `perf-scroll` | the history scrolled down 40 pt every 16 ms for 3 s, from 1.5 s after the load, then up for 3 s (docs/design/perf-pass.md; run with `NSH_FPS=hidden`) |
 //! | `perf-sidebar` | REMOTE opened, then TAGS, TAGS scrolled to its end, then the filter set to `f`, `fe`, `fea`, `feat` and empty, 300 ms apart (same) |
 //! | `insights-loading` | the Insights page with its first read held for good: the skeleton |
@@ -64,6 +68,19 @@ pub fn entrance_at() -> Option<f32> {
 /// shot of its header grip lit.
 pub fn col_hot() -> bool {
     std::env::var("GITHAGO_SCENE").as_deref() == Ok("history-col-hot")
+}
+
+/// The accent `accent-<key>` forces on every repository for the run.
+pub fn forced_accent() -> Option<crate::ui::theme::Accent> {
+    let scene = std::env::var("GITHAGO_SCENE").ok()?;
+    let key = scene.strip_prefix("accent-")?;
+    crate::ui::theme::Accent::ALL.into_iter().find(|a| a.key() == key)
+}
+
+/// Whether the sidebar's resize edge is held as hot (`sidebar-hot`), for a
+/// shot of its pill lit.
+pub fn sidebar_hot() -> bool {
+    std::env::var("GITHAGO_SCENE").as_deref() == Ok("sidebar-hot")
 }
 
 /// Whether the zoom's percentage pill stays for good (`zoom-pill`), for a
@@ -95,6 +112,14 @@ pub fn apply_root() {
         rail_scene(&scene);
         return;
     }
+    if let Some(width) = match scene.as_str() {
+        "sidebar-narrow" => Some(crate::settings::sidebar::MIN),
+        "sidebar-wide" => Some(crate::settings::sidebar::MAX),
+        _ => None,
+    } {
+        crate::prefs::prefs().update(move |s| s.sidebar_width = width);
+        return;
+    }
     if let Some(by) = scene.strip_prefix("history-") {
         let by = match by {
             "branch" => crate::settings::GraphColors::Branch,
@@ -121,7 +146,7 @@ pub fn apply_root() {
     prefs.show_page(match scene.as_str() {
         "settings-signed-out" => crate::settings::Page::GitHub,
         "settings-fetch-error" => crate::settings::Page::Git,
-        "settings-empty" => crate::settings::Page::Repositories,
+        "settings-empty" | "settings-repos" => crate::settings::Page::Repositories,
         _ => crate::settings::Page::Appearance,
     });
     set_timeout(Duration::from_millis(1500), move || prefs.open());
@@ -192,6 +217,17 @@ pub fn apply(store: Store) {
     let prefs = use_context::<crate::prefs::Prefs>();
     // Once the repository has been read.
     set_timeout(Duration::from_millis(1500), move || match scene.as_str() {
+        s if s.starts_with("accent-") || s == "sidebar-narrow" || s == "sidebar-wide" => {
+            // HEAD's branch: its row of the sidebar and its commit's row of
+            // the history are selected.
+            let target = store.snapshot.with_untracked(|s| {
+                let head = s.head.as_deref()?;
+                s.local.iter().find(|r| r.name == head).map(|r| r.target.clone())
+            });
+            if let Some(target) = target {
+                store.select_and_reveal(&target);
+            }
+        }
         "commit" => store.select_row(Some(0)),
         "diff" | "split" => {
             if scene == "split"

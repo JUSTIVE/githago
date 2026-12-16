@@ -96,23 +96,27 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// `column` is the width of what stands between the sidebar and the
+    /// `sidebar` is the width of the sidebar as shown; `column` is the width of what stands between the sidebar and the
     /// middle (the file view's FILE HISTORY; 0 when nothing does).
-    pub fn new(area: impl Fn() -> Option<f32> + 'static, pane: impl Fn() -> f32 + 'static, column: impl Fn() -> f32 + 'static) -> Self {
+    pub fn new(
+        area: impl Fn() -> Option<f32> + 'static,
+        sidebar: impl Fn() -> f32 + 'static,
+        pane: impl Fn() -> f32 + 'static,
+        column: impl Fn() -> f32 + 'static,
+    ) -> Self {
         let width = signal(None::<f32>);
         // The area, the column and the divider, read once for both memos.
         let geometry = computed(move || area().map(|a| (a, column(), a - pane())));
+        // The sidebar's width shown, as drawn (the user's, held by the window).
+        let sidebar = computed(sidebar);
         let place = computed(move || match (geometry.get(), width.get()) {
             (Some((a, column, divider)), Some(w)) => {
-                let sidebar = crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W);
-                place_over_diff(a, sidebar, column, divider, w, crate::ui::theme::zf(d::MARGIN))
+                place_over_diff(a, sidebar.get(), column, divider, w, crate::ui::theme::zf(d::MARGIN))
             }
             _ => Place::Centre { over_pane: false, over_sidebar: false },
         });
         let over = computed(move || match geometry.get() {
-            Some((a, column, divider)) => {
-                over_diff(place.get(), a, crate::ui::theme::zf(crate::ui::theme::SIDEBAR_W) + column, divider, width.get())
-            }
+            Some((a, column, divider)) => over_diff(place.get(), a, sidebar.get() + column, divider, width.get()),
             None => true,
         });
         Self { width, place, over_diff: over }

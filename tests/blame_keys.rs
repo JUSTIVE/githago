@@ -68,9 +68,10 @@ fn blame_runs_by_keyboard() -> Result<(), String> {
     // keyboard (its selected row pressed), then Shift-Tab on round past
     // the dock's five buttons (docs/design/dock.md) and the Commit pane's
     // to the blame list: the first Shift-Tab after the press leaves the
-    // keyboard where the press put it.
+    // keyboard where the press put it. The sidebar's resize edge is one more
+    // stop on the way, after the sidebar's sections.
     app.press("label:/^four, Test, /")?;
-    for _ in 0..10 {
+    for _ in 0..11 {
         app.press_key("shift+tab")?;
         app.wait(Duration::from_millis(50))?;
     }

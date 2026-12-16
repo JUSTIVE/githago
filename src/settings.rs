@@ -3,6 +3,7 @@
 //! workspace file and separate from it). Plain Rust: the reactive side is
 //! `prefs.rs`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -211,7 +212,18 @@ pub const AUTO_FETCH_MINUTES: [Option<u32>; 4] = [None, Some(5), Some(15), Some(
 #[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     pub appearance: Appearance,
-    pub accent: Accent,
+    /// Each repository's accent, by the path its tab keeps (`store.dir`); a
+    /// repository with no entry is on Auto (its name's colour). An entry
+    /// of a hue this build does not know is dropped on load. A file's old
+    /// global `accent` is ignored, and not written back
+    /// (docs/design/repo-accent-and-sidebar-width.md §3.6).
+    #[serde(deserialize_with = "repo_accents_or_default")]
+    pub repo_accents: BTreeMap<String, Accent>,
+    /// The sidebar's width in points at 100 %, set by dragging its trailing
+    /// edge: [`sidebar::MIN`] to [`sidebar::MAX`]. One for every
+    /// repository.
+    #[serde(deserialize_with = "sidebar_width_or_default")]
+    pub sidebar_width: f32,
     /// Whether the tabs open at the last quit come back at launch.
     pub reopen_at_launch: bool,
     pub pull: PullStrategy,
@@ -255,6 +267,21 @@ fn graph_colors_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Gra
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// A settings file's `repo_accents`: the entries whose accent is known,
+/// so one hue from a newer build reads as Auto and never breaks the file.
+fn repo_accents_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Accent>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    let Some(map) = value.as_object() else { return Ok(BTreeMap::new()) };
+    Ok(map.iter().filter_map(|(k, v)| serde_json::from_value::<Accent>(v.clone()).ok().map(|a| (k.clone(), a))).collect())
+}
+
+/// A settings file's `sidebar_width`: the default for anything that is not
+/// a number.
+fn sidebar_width_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(value.as_f64().map_or(sidebar::DEFAULT, |n| n as f32))
+}
+
 /// A settings file's `zoom`: the nearest step of a number, 100 % for
 /// anything else (a string, null), so one bad value never makes the whole
 /// file broken.
@@ -267,7 +294,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::System,
-            accent: Accent::Blue,
+            repo_accents: BTreeMap::new(),
+            sidebar_width: sidebar::DEFAULT,
             reopen_at_launch: true,
             pull: PullStrategy::FastForward,
             auto_fetch_minutes: None,
@@ -282,6 +310,37 @@ impl Default for Settings {
             history_worktrees: true,
             zoom: crate::ui::theme::zoom::DEFAULT,
         }
+    }
+}
+
+/// The sidebar's width, set by dragging the edge on its trailing side
+/// (docs/design/repo-accent-and-sidebar-width.md §2.2). In points at 100 %.
+pub mod sidebar {
+    use super::side_pane;
+
+    /// Its width at first, and after a double-click on the edge
+    /// (`ui::theme::SIDEBAR_W`).
+    pub const DEFAULT: f32 = crate::ui::theme::SIDEBAR_W;
+    /// Never narrower: the Filter field, "LOCAL 337" and a row with an
+    /// 8-character name and its meta.
+    pub const MIN: f32 = 180.0;
+    /// Never wider.
+    pub const MAX: f32 = 400.0;
+    /// ← / → on the edge; with ⌥, [`STEP_LARGE`].
+    pub const STEP: f32 = 16.0;
+    pub const STEP_LARGE: f32 = 64.0;
+
+    /// The width shown for a saved `w` when the panes row is `row` points
+    /// wide at 100 % (`None`: not measured yet): `w` held between [`MIN`]
+    /// and [`MAX`], and no wider than leaves the side pane and the history
+    /// their least (never under [`MIN`]). A `w` that is not a number is
+    /// [`DEFAULT`].
+    pub fn clamp(w: f32, row: Option<f32>) -> f32 {
+        let w = if w.is_finite() { w } else { DEFAULT };
+        let cap = row
+            .filter(|r| r.is_finite())
+            .map_or(MAX, |r| (r - side_pane::MIN - side_pane::HISTORY_MIN).clamp(MIN, MAX));
+        w.clamp(MIN, cap)
     }
 }
 
@@ -402,6 +461,7 @@ impl Settings {
             self.auto_fetch_minutes = None;
         }
         self.side_pane_width = side_pane::clamp(self.side_pane_width, None);
+        self.sidebar_width = sidebar::clamp(self.sidebar_width, None);
         self.zoom = crate::ui::theme::zoom::snap(self.zoom);
         self.history_columns.refs =
             history_cols::clamp(self.history_columns.refs, history_cols::REFS_MIN, history_cols::REFS_MAX, history_cols::REFS_DEFAULT);
@@ -476,7 +536,8 @@ mod tests {
         assert_eq!(Settings::load(&file), (Settings::default(), None));
         let settings = Settings {
             appearance: Appearance::Dark,
-            accent: Accent::Teal,
+            repo_accents: BTreeMap::from([("/work/alpha".to_owned(), Accent::Teal)]),
+            sidebar_width: 300.0,
             reopen_at_launch: false,
             pull: PullStrategy::Rebase,
             auto_fetch_minutes: Some(15),
@@ -500,7 +561,8 @@ mod tests {
         assert!(text.contains(r#""rail_collapsed": true"#), "{text}");
         assert!(text.contains(r#""layout": "split""#) && text.contains(r#""whitespace": "all""#), "{text}");
         assert!(text.contains(r#""pull": "rebase""#), "{text}");
-        assert!(text.contains(r#""accent": "teal""#), "{text}");
+        assert!(text.contains(r#""repo_accents": {"#) && text.contains(r#""/work/alpha": "teal""#), "{text}");
+        assert!(text.contains(r#""sidebar_width": 300.0"#), "{text}");
         assert!(text.contains(r#""appearance": "dark""#), "{text}");
         assert!(text.contains(r#""side_pane_width": 512.0"#), "{text}");
         assert!(text.contains(r#""zoom": 1.25"#), "{text}");
@@ -542,6 +604,70 @@ mod tests {
             assert_eq!(Settings::load(&file).0.side_pane_width, read, "{written}");
         }
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn an_unknown_hue_reads_as_auto_and_the_rest_of_the_file_is_kept() {
+        let file = temp("hues");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"pull":"rebase","repo_accents":{"/a":"teal","/b":"chartreuse","/c":7,"/d":"graphite"}}"#).unwrap();
+        let (settings, note) = Settings::load(&file);
+        assert_eq!(note, None, "one bad value never breaks the file");
+        assert_eq!(settings.pull, PullStrategy::Rebase);
+        assert_eq!(
+            settings.repo_accents,
+            BTreeMap::from([("/a".to_owned(), Accent::Teal), ("/d".to_owned(), Accent::Graphite)])
+        );
+        std::fs::write(&file, r#"{"repo_accents":["teal"]}"#).unwrap();
+        assert_eq!(Settings::load(&file), (Settings::default(), None), "not a map: every repository on Auto");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn the_old_global_accent_is_ignored_and_not_written_back() {
+        let file = temp("old-accent");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"accent":"pink","pull":"merge"}"#).unwrap();
+        let (settings, note) = Settings::load(&file);
+        assert_eq!(note, None);
+        assert!(settings.repo_accents.is_empty(), "every repository is on Auto");
+        settings.save(&file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains(r#""accent""#), "{text}");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // steps and limits are exact constants
+    fn the_sidebar_width_defaults_is_clamped_and_a_non_number_is_236() {
+        let file = temp("sidebar");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        assert_eq!(Settings::default().sidebar_width, sidebar::DEFAULT);
+        for (written, read) in [("100", sidebar::MIN), ("5000", sidebar::MAX), ("-3.5", sidebar::MIN), ("301.5", 301.5), (r#""wide""#, 236.0), ("null", 236.0)] {
+            std::fs::write(&file, format!(r#"{{"sidebar_width":{written}}}"#)).unwrap();
+            assert_eq!(Settings::load(&file).0.sidebar_width, read, "{written}");
+        }
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(Settings::load(&file).0.sidebar_width, sidebar::DEFAULT, "a missing width is the default");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // steps and limits are exact constants
+    fn the_sidebar_gives_way_to_a_narrow_window() {
+        use sidebar::{DEFAULT, MAX, MIN, clamp};
+        // 1440 wide, less the 184 rail at 100 %: room for the widest.
+        assert_eq!(clamp(MAX, Some(1256.0)), MAX);
+        assert_eq!(clamp(DEFAULT, Some(1256.0)), DEFAULT);
+        // 900 wide: the side pane and the history keep their least.
+        assert_eq!(clamp(MAX, Some(716.0)), MIN);
+        assert_eq!(clamp(DEFAULT, Some(716.0)), MIN);
+        // In between it takes what is left.
+        assert_eq!(clamp(MAX, Some(900.0)), 200.0);
+        assert_eq!(clamp(100.0, None), MIN);
+        assert_eq!(clamp(900.0, None), MAX);
+        assert_eq!(clamp(f32::NAN, None), DEFAULT);
+        assert_eq!(clamp(f32::INFINITY, Some(1256.0)), DEFAULT);
     }
 
     #[test]
