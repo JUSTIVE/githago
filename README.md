@@ -65,6 +65,19 @@ and the settings in `settings.json` beside it.
   [scene] [light|dark]` takes a screenshot of one.
 - `NSH_FPS=hidden`: nsh's frame monitor, one `nsh::fps` line a second on stderr.
 
+## Install
+
+```sh
+scripts/install.sh                    # builds githago.app and puts it in /Applications
+scripts/install.sh --open             # and opens it
+```
+
+It builds the release bundle with `scripts/bundle.sh` (binary, Info.plist,
+icon, ad-hoc signature), quits a running githago, and replaces
+`/Applications/githago.app`. `INSTALL_DIR` puts it elsewhere (for example
+`~/Applications`); `scripts/bundle.sh` alone leaves the bundle in
+`target/bundle/` without installing it.
+
 ## Tests
 
 ```sh
