@@ -1598,9 +1598,17 @@ fn skeleton_rows(fit: Fit) -> impl IntoElement {
 /// files, Space opens and closes the commit's diff
 /// (docs/design/finding-things.md, C4). The selected row shows a ring
 /// while the list has the keyboard.
-fn commit_list(store: Store, head: Memo<Option<(usize, usize, bool)>>, fit: Fit, entrance: Entrance) -> impl IntoElement {
-    let list = element_ref();
+fn commit_list(
+    store: Store,
+    head: Memo<Option<(usize, usize, bool)>>,
+    fit: Fit,
+    entrance: Entrance,
+    list: ElementRef,
+    scrolled: Stored<ListScroll>,
+) -> impl IntoElement {
     let focused = signal(false);
+    // A new list starts at the top and reports nothing until it moves.
+    scrolled.replace(ListScroll::default());
     // Whether the list is at rest (no scroll for `SCROLL_REST`), and how
     // many moves it has had, so only the last one's timer acts.
     let rest = signal(true);
@@ -1795,7 +1803,23 @@ fn commit_list(store: Store, head: Memo<Option<(usize, usize, bool)>>, fit: Fit,
             // A ref stack's column folds while the list moves, so it
             // never rides its row out of the list, and opens again
             // `SCROLL_REST` after the last move.
-            .on_scroll(move |_: &ScrollEvent| {
+            .on_scroll(move |e: &ScrollEvent| {
+                scrolled.try_with(|s| {
+                    // While a strip's wheel is in flight its target stands,
+                    // until the list reports having reached it.
+                    let reported = e.offset.y.0;
+                    let landed = s.holding && (reported - s.offset).abs() < 0.5;
+                    let offset = if s.holding && !landed { s.offset } else { reported };
+                    *s = ListScroll {
+                        offset,
+                        reported,
+                        holding: s.holding && !landed,
+                        content: e.content_size.height.0,
+                        viewport: e.size.height.0,
+                        rows: store.with_listed_untracked(<[crate::git::Commit]>::len),
+                        ..*s
+                    };
+                });
                 let mine = scrolls.with(|n| *n) + 1;
                 scrolls.replace(mine);
                 if rest.get_untracked() {
@@ -1838,162 +1862,341 @@ enum Shows {
     Commits,
 }
 
-/// A draggable vertical resize handle placed at a column boundary in the
-/// history header. Double-clicking resets the column to its default width.
-fn col_resize_handle(
-    leading: bool,
-    on_grab: impl Fn() + 'static,
-    on_drag: impl Fn(f32) + 'static,
-    on_drop: impl Fn() + 'static,
-    on_reset: impl Fn() + 'static,
-) -> View {
-    let hovered = signal(false);
-    let dragging = signal(false);
-    let hot = move || hovered.get() || dragging.get();
-    let ended = std::rc::Rc::new(move || {
-        if dragging.get_untracked() {
-            dragging.set(false);
-            on_drop();
+/// A column boundary of the history that can be dragged: in the header
+/// (`col_resize_handle`) and anywhere down the body (`col_resize_strip`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Edge {
+    Refs,
+    Graph,
+    Author,
+    Date,
+    Id,
+}
+
+impl Edge {
+    /// The edge is on the trailing side of its column (the refs and the
+    /// graph's, widened by dragging right) rather than its leading side
+    /// (the author's, date's and id's, widened by dragging left).
+    fn trailing(self) -> bool {
+        matches!(self, Edge::Refs | Edge::Graph)
+    }
+
+    fn header_id(self) -> &'static str {
+        match self {
+            Edge::Refs => "col-edge-refs",
+            Edge::Graph => "col-edge-graph",
+            Edge::Author => "col-edge-author",
+            Edge::Date => "col-edge-date",
+            Edge::Id => "col-edge-id",
         }
-    });
-    let released = ended.clone();
+    }
+
+    fn pill_id(self) -> &'static str {
+        match self {
+            Edge::Refs => "col-edge-refs-line",
+            Edge::Graph => "col-edge-graph-line",
+            Edge::Author => "col-edge-author-line",
+            Edge::Date => "col-edge-date-line",
+            Edge::Id => "col-edge-id-line",
+        }
+    }
+
+    fn body_id(self) -> &'static str {
+        match self {
+            Edge::Refs => "col-body-edge-refs",
+            Edge::Graph => "col-body-edge-graph",
+            Edge::Author => "col-body-edge-author",
+            Edge::Date => "col-body-edge-date",
+            Edge::Id => "col-body-edge-id",
+        }
+    }
+}
+
+/// The five edges' one shared state, so a drag from the body works as one
+/// from the header, and the header's grip lights for either.
+#[derive(Clone, Copy)]
+struct ColumnEdges {
+    /// The graph's lanes, for its width while it is auto.
+    lanes: Memo<usize>,
+    prefs: Prefs,
+    cols: Signal<HistoryColumns>,
+    /// The pointer is over this edge's header grip or body strip.
+    hovered: Signal<Option<Edge>>,
+    dragging: Signal<Option<Edge>>,
+    /// The width the drag began at (one drag at a time).
+    start: Stored<f32>,
+    /// Whether the hot edge's hover, and the drag in progress, began on a
+    /// body strip (not a header grip), so a strip unmounting under them
+    /// can end them (the header's grips outlive the body).
+    hover_strip: Stored<bool>,
+    drag_strip: Stored<bool>,
+}
+
+impl ColumnEdges {
+    fn new(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>) -> Self {
+        // `history-col-hot` holds the graph's edge as hot, as if the
+        // pointer rested on it in the body.
+        #[cfg(debug_assertions)]
+        let held = super::scene::col_hot().then_some(Edge::Graph);
+        #[cfg(not(debug_assertions))]
+        let held = None;
+        Self { lanes: store.lanes, prefs, cols, hovered: signal(held), dragging: signal(None), start: stored(0.0), hover_strip: stored(false), drag_strip: stored(false) }
+    }
+
+    fn hot(self, edge: Edge) -> bool {
+        self.hovered.get() == Some(edge) || self.dragging.get() == Some(edge)
+    }
+
+    fn save(self) {
+        let next = self.cols.get_untracked();
+        self.prefs.update(|s| s.history_columns = next);
+    }
+
+    fn author_default(self) -> f32 {
+        self.prefs.get(|s| s.author_display).default_width()
+    }
+
+    fn grab(self, edge: Edge, strip: bool) {
+        self.drag_strip.replace(strip);
+        let cols = self.cols.get_untracked();
+        let from = match edge {
+            Edge::Refs => cols.refs,
+            Edge::Graph => cols.graph.unwrap_or_else(|| g::width(self.lanes.get_untracked())),
+            Edge::Author => cols.author.unwrap_or_else(|| self.author_default()),
+            Edge::Date => cols.date,
+            Edge::Id => cols.id,
+        };
+        self.dragging.set(Some(edge));
+        self.start.replace(from);
+    }
+
+    /// `dx`: how far the pointer has moved since the grab, in points at 100 %.
+    fn drag(self, edge: Edge, dx: f32) {
+        let from = self.start.get();
+        let author_default = self.author_default();
+        self.cols.update(|c| match edge {
+            Edge::Refs => c.refs = history_cols::clamp(from + dx, history_cols::REFS_MIN, history_cols::REFS_MAX, history_cols::REFS_DEFAULT),
+            Edge::Graph => {
+                c.graph = Some(history_cols::clamp(from + dx, history_cols::GRAPH_MIN, history_cols::GRAPH_MAX, history_cols::GRAPH_MIN));
+            }
+            Edge::Author => {
+                c.author = Some(history_cols::clamp(from - dx, history_cols::AUTHOR_MIN, history_cols::AUTHOR_MAX, author_default));
+            }
+            Edge::Date => c.date = history_cols::clamp(from - dx, history_cols::DATE_MIN, history_cols::DATE_MAX, history_cols::DATE_DEFAULT),
+            Edge::Id => c.id = history_cols::clamp(from - dx, history_cols::ID_MIN, history_cols::ID_MAX, history_cols::ID_DEFAULT),
+        });
+    }
+
+    /// Saved once, on drop.
+    fn drop(self, edge: Edge) {
+        if self.dragging.get_untracked() == Some(edge) {
+            self.dragging.set(None);
+            self.save();
+        }
+    }
+
+    /// The body's strips went (the commits left the screen): a hover that
+    /// came from one ends, and a drag that began on one is dropped (saved),
+    /// as no release or terminate reaches a node that is gone.
+    fn strips_gone(self) {
+        let Some(strip_hover) = self.hover_strip.try_with(|b| *b) else { return };
+        let strip_drag = self.drag_strip.get();
+        if strip_hover && self.hovered.get_untracked().is_some() {
+            self.hovered.set(None);
+        }
+        if strip_drag && let Some(edge) = self.dragging.get_untracked() {
+            self.drop(edge);
+        }
+    }
+
+    /// The column's default width, gliding to it.
+    fn reset(self, edge: Edge) {
+        controls::glide(motion::BASE);
+        self.cols.update(|c| match edge {
+            Edge::Refs => c.refs = history_cols::REFS_DEFAULT,
+            Edge::Graph => c.graph = None,
+            Edge::Author => c.author = None,
+            Edge::Date => c.date = history_cols::DATE_DEFAULT,
+            Edge::Id => c.id = history_cols::ID_DEFAULT,
+        });
+        self.save();
+    }
+
+    /// Wires `v` as the drag target of `edge`: the resize cursor, hover,
+    /// the drag and the double-click reset.
+    fn wire(self, v: View, edge: Edge, strip: bool) -> View {
+        v.on_mouse_enter(move |_: &MouseEvent| {
+            self.hover_strip.replace(strip);
+            self.hovered.set(Some(edge));
+        })
+            .on_mouse_leave(move |_: &MouseEvent| {
+                if self.hovered.get_untracked() == Some(edge) {
+                    self.hovered.set(None);
+                }
+            })
+            .on_press(move |e: &PressEvent| {
+                if e.clicks == 2 {
+                    self.reset(edge);
+                }
+            })
+            .claim_touches(TouchClaim::on_start())
+            .keep_touches(true)
+            .on_responder_grant(move |_: &ResponderEvent| self.grab(edge, strip))
+            .on_responder_move(move |e: &ResponderEvent| self.drag(edge, e.gesture.delta.x.0 / untracked(t::z)))
+            .on_responder_release(move |_: &ResponderEvent| self.drop(edge))
+            .on_responder_terminate(move |_: &ResponderEvent| self.drop(edge))
+    }
+}
+
+/// Where the history's list has scrolled to, for a wheel over a body strip
+/// to carry on from.
+#[derive(Clone, Copy, Default)]
+struct ListScroll {
+    /// Where the list is, or, while `holding`, where the last strip wheel
+    /// sent it (the engine reports that a frame or more later).
+    offset: f32,
+    content: f32,
+    viewport: f32,
+    /// Rows the list had when `content` was reported: more now means
+    /// `content` is stale (a page loaded in).
+    rows: usize,
+    /// A strip wheel's target is in flight: the list's own reports do not
+    /// move `offset`, which would roll the target back.
+    holding: bool,
+    /// The last offset the list reported, held or not: where the list is
+    /// when the hold lets go (something else may have moved it meanwhile).
+    reported: f32,
+    /// Counts the strip wheels, so only the last one's timer lets go.
+    wheels: u64,
+}
+
+/// How long after a strip's last wheel the list's reports are not trusted
+/// for `offset`: more than the round trip to the platform and back.
+const WHEEL_HOLD: Duration = Duration::from_millis(250);
+
+/// The 8 pt hit area of `edge`, for a cell's side, with the resize cursor
+/// (a resize grip never shows the pointing hand).
+fn grip_frame(edge: Edge) -> View {
     view()
         .absolute()
         .top(px(0.0))
         .bottom(px(0.0))
-        .when(leading, |v| v.left(zpx(-4.0)))
-        .when(!leading, |v| v.right(zpx(-4.0)))
+        .when(!edge.trailing(), |v| v.left(zpx(-4.0)))
+        .when(edge.trailing(), |v| v.right(zpx(-4.0)))
         .w(zpx(8.0))
-        .items_center()
-        .justify_center()
         .cursor(Cursor::ColResize)
-        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-        .cursor_pointer()
-        .on_press(move |e: &PressEvent| {
-            if e.clicks == 2 {
-                on_reset();
-            }
-        })
-        .claim_touches(TouchClaim::on_start())
-        .keep_touches(true)
-        .on_responder_grant(move |_: &ResponderEvent| {
-            dragging.set(true);
-            on_grab();
-        })
-        .on_responder_move(move |e: &ResponderEvent| on_drag(e.gesture.delta.x.0 / untracked(t::z)))
-        .on_responder_release(move |_: &ResponderEvent| released())
-        .on_responder_terminate(move |_: &ResponderEvent| ended())
+}
+
+/// A draggable vertical resize handle at a column boundary in the history
+/// header: a grip that lights while its edge is hot, in the header or in
+/// the body. Double-clicking resets the column to its default width.
+fn col_resize_handle(edges: ColumnEdges, edge: Edge) -> View {
+    let reduced = reduce_motion();
+    edges
+        .wire(grip_frame(edge).items_center().justify_center().test_id(edge.header_id()), edge, false)
         .child(
             view()
                 .w(zpx(2.0))
                 .h(zpx(14.0))
                 .rounded_full()
+                .test_id(edge.pill_id())
                 .transition_colors()
-                .duration(motion::INSTANT)
-                .bg(move || if hot() { theme().primary } else { theme().border }),
+                .duration(if reduced { 0.0 } else { motion::INSTANT })
+                .bg(move || if edges.hot(edge) { theme().primary } else { theme().border }),
         )
 }
 
+/// The invisible twin of a header grip down the body: the same 8 pt strip
+/// at the same boundary, the whole height of the list. It draws nothing;
+/// its edge's header grip lights while the pointer is on it. A wheel over
+/// it scrolls the list, which is not under it in the view tree.
+fn col_resize_strip(edges: ColumnEdges, edge: Edge, list: ElementRef, scrolled: Stored<ListScroll>, rows: impl Fn() -> usize + Copy + 'static) -> View {
+    edges
+        .wire(grip_frame(edge).test_id(edge.body_id()).focusable(false).accessibility_elements_hidden(true), edge, true)
+        .on_wheel(move |e: &WheelEvent| {
+            let by = e.delta.points(px(untracked(|| t::zf(t::ROW_H)))).y.0;
+            let s = scrolled.get();
+            // The bottom is only known while `content` is current.
+            let fresh = s.content > 0.0 && s.rows == rows();
+            let top = if fresh { (s.content - s.viewport).max(0.0) } else { f32::MAX };
+            let to = (s.offset + by).clamp(0.0, top);
+            if (to - s.offset).abs() >= 0.01 {
+                list.scroll_to_offset(px(to), false);
+                // The next wheel starts from this target, and the list's
+                // reports hold off until the last one has landed.
+                let wheels = s.wheels + 1;
+                scrolled.replace(ListScroll { offset: to, holding: true, wheels, ..s });
+                set_timeout(WHEEL_HOLD, move || {
+                    scrolled.try_with(|s| {
+                        if s.wheels == wheels {
+                            s.holding = false;
+                            s.offset = s.reported;
+                        }
+                    });
+                });
+            }
+        })
+}
+
+/// A column of the header and of the body's strips: one place for the
+/// widths and margins, so a strip is at its grip's x.
+#[derive(Clone, Copy)]
+enum Col {
+    Refs,
+    Graph,
+    Description,
+    Author,
+    Date,
+    Id,
+}
+
+/// The cell of `col`: its box, gone with its column.
+fn column_cell(col: Col, fit: Fit) -> View {
+    let cell = view().relative().h(percentage(1.0));
+    match col {
+        Col::Refs => cell.w(move || px(fit.get().refs)).flex_shrink_0().style_when(move || fit.get().refs <= 0.0, Styled::hidden),
+        Col::Graph => cell.w(move || px(fit.get().graph)).flex_shrink_0(),
+        Col::Description => cell.flex_1().min_w(px(0.0)),
+        Col::Author => {
+            cell.w(move || px(fit.get().author_w)).ml(zpx(GAP)).flex_shrink_0().style_when(move || !fit.get().author, Styled::hidden)
+        }
+        Col::Date => cell.w(move || px(fit.get().date_w)).ml(zpx(GAP)).flex_shrink_0().style_when(move || !fit.get().date, Styled::hidden),
+        Col::Id => cell.w(move || px(fit.get().id_w)).ml(zpx(GAP)).flex_shrink_0().style_when(move || !fit.get().id, Styled::hidden),
+    }
+}
+
+/// Over the body, under the dock: a strip at each shown boundary, laid out
+/// as the header's cells are. Only the strips take the pointer.
+fn column_edges(
+    edges: ColumnEdges,
+    fit: Fit,
+    list: ElementRef,
+    scrolled: Stored<ListScroll>,
+    rows: impl Fn() -> usize + Copy + 'static,
+) -> View {
+    cleanup(move || edges.strips_gone());
+    let none = |c: View| c.pointer_events(PointerEvents::BoxNone);
+    let strip = move |edge| col_resize_strip(edges, edge, list, scrolled, rows);
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .flex_row()
+        .pr(zpx(GAP))
+        .pointer_events(PointerEvents::BoxNone)
+        .accessibility_elements_hidden(true)
+        .child(none(column_cell(Col::Refs, fit)).child(strip(Edge::Refs)))
+        .child(none(column_cell(Col::Graph, fit)).child(strip(Edge::Graph)))
+        .child(none(column_cell(Col::Description, fit)))
+        .child(none(column_cell(Col::Author, fit)).child(strip(Edge::Author)))
+        .child(none(column_cell(Col::Date, fit)).child(strip(Edge::Date)))
+        .child(none(column_cell(Col::Id, fit)).child(strip(Edge::Id)))
+}
+
 /// Resizable column header bar at the top of the commit history.
-fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: Fit) -> View {
-    let save = move || {
-        let next = cols.get_untracked();
-        prefs.update(|s| s.history_columns = next);
-    };
-
-    let refs_start = stored(0.0_f32);
-    let refs_handle = col_resize_handle(
-        false,
-        move || {
-            refs_start.replace(cols.get_untracked().refs);
-        },
-        move |dx| {
-            let w = history_cols::clamp(refs_start.get() + dx, history_cols::REFS_MIN, history_cols::REFS_MAX, history_cols::REFS_DEFAULT);
-            cols.update(|c| c.refs = w);
-        },
-        save,
-        move || {
-            cols.update(|c| c.refs = history_cols::REFS_DEFAULT);
-            save();
-        },
-    );
-
-    let graph_start = stored(0.0_f32);
-    let graph_handle = col_resize_handle(
-        false,
-        move || {
-            let cur = cols.get_untracked().graph.unwrap_or_else(|| g::width(store.lanes.get_untracked()));
-            graph_start.replace(cur);
-        },
-        move |dx| {
-            let w = history_cols::clamp(graph_start.get() + dx, history_cols::GRAPH_MIN, history_cols::GRAPH_MAX, history_cols::GRAPH_MIN);
-            cols.update(|c| c.graph = Some(w));
-        },
-        save,
-        move || {
-            cols.update(|c| c.graph = None);
-            save();
-        },
-    );
-
-    let author_start = stored(0.0_f32);
-    let author_handle = col_resize_handle(
-        true,
-        move || {
-            let cur = cols.get_untracked().author.unwrap_or_else(|| prefs.get(|s| s.author_display).default_width());
-            author_start.replace(cur);
-        },
-        move |dx| {
-            let w = history_cols::clamp(
-                author_start.get() - dx,
-                history_cols::AUTHOR_MIN,
-                history_cols::AUTHOR_MAX,
-                prefs.get(|s| s.author_display).default_width(),
-            );
-            cols.update(|c| c.author = Some(w));
-        },
-        save,
-        move || {
-            cols.update(|c| c.author = None);
-            save();
-        },
-    );
-
-    let date_start = stored(0.0_f32);
-    let date_handle = col_resize_handle(
-        true,
-        move || {
-            date_start.replace(cols.get_untracked().date);
-        },
-        move |dx| {
-            let w = history_cols::clamp(date_start.get() - dx, history_cols::DATE_MIN, history_cols::DATE_MAX, history_cols::DATE_DEFAULT);
-            cols.update(|c| c.date = w);
-        },
-        save,
-        move || {
-            cols.update(|c| c.date = history_cols::DATE_DEFAULT);
-            save();
-        },
-    );
-
-    let id_start = stored(0.0_f32);
-    let id_handle = col_resize_handle(
-        true,
-        move || {
-            id_start.replace(cols.get_untracked().id);
-        },
-        move |dx| {
-            let w = history_cols::clamp(id_start.get() - dx, history_cols::ID_MIN, history_cols::ID_MAX, history_cols::ID_DEFAULT);
-            cols.update(|c| c.id = w);
-        },
-        save,
-        move || {
-            cols.update(|c| c.id = history_cols::ID_DEFAULT);
-            save();
-        },
-    );
-
+fn column_header(prefs: Prefs, edges: ColumnEdges, fit: Fit) -> View {
     let author_tip = move || {
         let mode = prefs.get(|s| s.author_display);
         SharedString::from(format!("Author: {} (click to cycle)", mode.name()))
@@ -2009,28 +2212,20 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            view()
-                .relative()
-                .w(move || px(fit.get().refs))
-                .h(percentage(1.0))
-                .flex_shrink_0()
+            column_cell(Col::Refs, fit)
                 .flex_row()
                 .items_center()
                 .justify_end()
                 .pl(zpx(REFS_INSET))
                 .pr(zpx(8.0))
-                // Gone with its column, padding and handle too, so the
-                // header's cells sit over the rows' columns.
-                .style_when(move || fit.get().refs <= 0.0, Styled::hidden)
                 .child(Type::Eyebrow.apply(text("REFS")).truncate())
-                .child(refs_handle),
+                .child(col_resize_handle(edges, Edge::Refs)),
         )
         .child(
-            view()
-                .relative()
-                .w(move || px(fit.get().graph))
-                .h(percentage(1.0))
-                .flex_shrink_0()
+            // Its grip and the next cell's overlap by 4 pt: the cells
+            // (which take no press) leave the grips theirs.
+            column_cell(Col::Graph, fit)
+                .pointer_events(PointerEvents::BoxNone)
                 .flex_row()
                 .items_center()
                 .justify_center()
@@ -2041,30 +2236,22 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
                         .truncate()
                         .style_when(move || fit.get().graph < t::zf(GRAPH_LABEL_MIN), Styled::hidden),
                 )
-                .child(graph_handle),
+                .child(col_resize_handle(edges, Edge::Graph)),
         )
         .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .h(percentage(1.0))
+            column_cell(Col::Description, fit)
+                .pointer_events(PointerEvents::BoxNone)
                 .pl(zpx(GAP))
                 .flex_row()
                 .items_center()
                 .child(Type::Eyebrow.apply(text("DESCRIPTION")).truncate()),
         )
         .child(
-            view()
-                .relative()
-                .w(move || px(fit.get().author_w))
-                .ml(zpx(GAP))
-                .h(percentage(1.0))
-                .flex_shrink_0()
+            column_cell(Col::Author, fit)
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .tooltip(hint_bound(author_tip))
-                .style_when(move || !fit.get().author, Styled::hidden)
                 .child(
                     view()
                         .flex_1()
@@ -2081,35 +2268,23 @@ fn column_header(store: Store, prefs: Prefs, cols: Signal<HistoryColumns>, fit: 
                         .hover(|s| s.text_color(move || theme().foreground))
                         .child(Type::Eyebrow.apply(text("AUTHOR")).truncate()),
                 )
-                .child(author_handle),
+                .child(col_resize_handle(edges, Edge::Author)),
         )
         .child(
-            view()
-                .relative()
-                .w(move || px(fit.get().date_w))
-                .ml(zpx(GAP))
-                .h(percentage(1.0))
-                .flex_shrink_0()
+            column_cell(Col::Date, fit)
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .style_when(move || !fit.get().date, Styled::hidden)
                 .child(Type::Eyebrow.apply(text("DATE")).truncate())
-                .child(date_handle),
+                .child(col_resize_handle(edges, Edge::Date)),
         )
         .child(
-            view()
-                .relative()
-                .w(move || px(fit.get().id_w))
-                .ml(zpx(GAP))
-                .h(percentage(1.0))
-                .flex_shrink_0()
+            column_cell(Col::Id, fit)
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .style_when(move || !fit.get().id, Styled::hidden)
                 .child(Type::Eyebrow.apply(text("COMMIT")).truncate())
-                .child(id_handle),
+                .child(col_resize_handle(edges, Edge::Id)),
         )
 }
 
@@ -2177,6 +2352,11 @@ pub fn history() -> impl IntoElement {
             cols.set(saved);
         }
     });
+    let edges = ColumnEdges::new(store, prefs, cols);
+    // The list's element and where it has scrolled to, for a wheel over a
+    // strip of the body to scroll it.
+    let list = element_ref();
+    let scrolled = stored(ListScroll::default());
     let width = signal(None::<f32>);
     // The zoom stepped, and the columns settle at their new widths.
     let settling = stored(false);
@@ -2239,7 +2419,7 @@ pub fn history() -> impl IntoElement {
         .min_w(px(0.0))
         .bg(move || theme().background)
         .child(when(move || search.open.get(), move || search_band(store)))
-        .child(column_header(store, prefs, cols, fit))
+        .child(column_header(prefs, edges, fit))
         .child(
             view()
                 .flex_1()
@@ -2268,8 +2448,14 @@ pub fn history() -> impl IntoElement {
                                 .into_element()
                         }
                         Shows::NoMatch => no_match(store).into_element(),
-                        Shows::Commits => commit_list(store, head, fit, entrance).into_element(),
+                        Shows::Commits => commit_list(store, head, fit, entrance, list, scrolled).into_element(),
                     })
+                }))
+                // The column edges, over the rows (and the dock's place),
+                // for the commits only (a failed first read leaves none; a later
+                // failed one leaves the commits, and the strips).
+                .child(when(move || shows.get() == Shows::Commits, move || {
+                    column_edges(edges, fit, list, scrolled, move || store.with_listed_untracked(<[crate::git::Commit]>::len))
                 }))
                 // Over the rows while it hands off to them.
                 .child(when(
@@ -2528,7 +2714,7 @@ const SEARCH_SLOW: Duration = Duration::from_millis(motion::REVEAL_DELAY as u64)
 
 #[cfg(test)]
 mod tests {
-    use super::{SUMMARY_MIN, format_date, resolve_cols, wip_clear};
+    use super::{Edge, SUMMARY_MIN, Styled, format_date, grip_frame, resolve_cols, wip_clear};
     use crate::graph::layout_kinds;
     use crate::settings::{AuthorDisplay, HistoryColumns};
 
@@ -2571,5 +2757,17 @@ mod tests {
         assert_eq!(format_date(0), "1970-01-01");
         assert_eq!(format_date(951_782_400), "2000-02-29");
         assert_eq!(format_date(1_796_049_487), "2026-11-30");
+    }
+
+    /// A12: the grips (header and body) show the column-resize cursor, not
+    /// the pointing hand.
+    #[test]
+    fn a_grip_shows_the_resize_cursor() {
+        for edge in [Edge::Refs, Edge::Graph, Edge::Author, Edge::Date, Edge::Id] {
+            let mut grip = grip_frame(edge);
+            let style = format!("{:?}", grip.style());
+            assert!(style.contains("ColResize"), "{edge:?}: {style}");
+            assert!(!style.contains("Pointer"), "{edge:?}: {style}");
+        }
     }
 }

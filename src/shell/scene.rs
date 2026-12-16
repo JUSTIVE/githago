@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `history` (or unset) | the history and the work in progress |
 //! | `history-branch`, `history-author` | the history with Graph colors set to Branch or Author for the run (docs/design/graph-colors.md) |
+//! | `history-col-hot` | the history with the graph column's edge lit, as when the pointer rests on it in the body: its header grip in the accent |
 //! | `commit` | the newest commit selected, its details on the right |
 //! | `diff` | the first changed file's diff, or else the newest commit's |
 //! | `split` | the same diff, side by side |
@@ -57,6 +58,12 @@ pub fn entrance_at() -> Option<f32> {
         Ok("entrance-60") => Some(0.6),
         _ => None,
     }
+}
+
+/// Whether the graph column's edge is held as hot (`history-col-hot`), for a
+/// shot of its header grip lit.
+pub fn col_hot() -> bool {
+    std::env::var("GITHAGO_SCENE").as_deref() == Ok("history-col-hot")
 }
 
 /// Whether the zoom's percentage pill stays for good (`zoom-pill`), for a

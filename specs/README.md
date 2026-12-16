@@ -268,6 +268,21 @@ everystate -config RailSlideRemountRoot.cfg RailSlide.tla                  # sug
 everystate -config RailSlideNoCancel.cfg RailSlide.tla                     # mutation (the end task outlives a re-aim): must exit 12 (NoStall)
 everystate -config RailSlideNoHold.cfg RailSlide.tla                       # the code before (the first read lands when read): must exit 12 (NoStall)
 everystate -config RailSlideNoSafety.cfg RailSlide.tla                     # mutation (no safety timeout, owner gone): must exit 13 (Settles)
+everystate -config ColumnEdgeHotAsWritten.cfg ColumnEdgeHot.tla           # the code (no cleanup when the body strips unmount): must exit 12 (GripTruthful; open finding)
+everystate -config ColumnEdgeHotAsWrittenSave.cfg ColumnEdgeHot.tla       # the code, DropSaves only: must exit 12 (a strip's drag is never saved; open finding)
+everystate -config ColumnEdgeHot.cfg ColumnEdgeHot.tla                    # suggested fix (the overlay's cleanup clears a strip's hover and ends a strip's drag): passes
+everystate -config ColumnEdgeHotHoverOnly.cfg ColumnEdgeHot.tla           # mutation of the fix (hover cleared, drag left): must exit 12 (DropSaves)
+everystate -config StripWheelAsWritten.cfg StripWheel.tla                 # the code (a strip's wheel from scrolled.offset): must exit 12 (Follows; open finding)
+everystate -config StripWheelAsWrittenInFlight.cfg StripWheel.tla         # the code, no remount: must exit 12 (Follows; two wheels before a report)
+everystate -config StripWheel.cfg StripWheel.tla                          # suggested fix (aim from the last target, hold reports, reset on mount): passes
+everystate -config StripWheelAimNoHold.cfg StripWheel.tla                 # mutation of the fix (reports always taken): must exit 12 (Follows)
+everystate -config StripWheelAimNoReset.cfg StripWheel.tla                # mutation of the fix (no reset when a list mounts): must exit 12 (Follows)
+everystate -config StripWheelHoldAsWritten.cfg StripWheelHold.tla         # the code, round 2 (hold drops other moves' reports; timer only clears holding): must exit 12 (Follows; open finding)
+everystate -config StripWheelHoldResyncOnly.cfg StripWheelHold.tla        # partial fix (timer lets go onto the latest report): must exit 12 (Follows)
+everystate -config StripWheelHold.cfg StripWheelHold.tla                  # suggested fix (hold ends on the report of the last target; timer resyncs): passes
+everystate -config StripWheelHoldNoHold.cfg StripWheelHold.tla            # mutation (no hold): must exit 12 (Follows)
+everystate -config StripWheelHoldFrameAsWritten.cfg StripWheelHoldFrame.tla  # the code, round 3 (a key step lands in the frame of a strip's ScrollTo): must exit 12 (Follows; open finding)
+everystate -config StripWheelHoldFrame.cfg StripWheelHoldFrame.tla        # suggested fix (the reveal effect ends the hold before scroll_to_index): passes
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -377,8 +392,64 @@ its generations are unchanged (`StoreRefresh`).
 | `SearchMerge` | `Hits::begin` / `walk` / `finish` / `first` / `merged` / `all`, `search_first` (`src/find.rs`) | the first page of a text search is the start of the whole list `Hits::all` lands: no hit is found later above its last row, and a page that says it is whole is (`FirstFinal`); `first` returns (`FirstReturns`) | 2026-12-16, 0.1.17 search without scopes (uncommitted on `0e8d953`). `N = 4` index positions, `Rows = 2`, every split of hits among the message, author, path and id halves, author chip on and off: `SearchMerge.cfg` passes (49622888 distinct states); `SearchMergeLive.cfg` (`N = 3`, fairness) passes (1095656); `SearchMergePathBound.cfg`, `SearchMergeUnbounded.cfg` and `SearchMergeUnordered.cfg` exit 12 on `FirstFinal`. Assumes the message and author walks print a subsequence of the index's order (checked on crepe: `--grep=cache`, `--grep=a`, `--author=ben`, `--author=e` and the `package.json` path walk all are). A chunk of several ids is several `WalkRead`s with no look in between; `first` looking at any state is a superset of its 20 ms / version wake-ups. Leaves out stop, errors other than the path's refusal (see `SearchIds`), and the index changing under a run (see `ShaIndex`) |
 | `SearchIds` | `run_search_reading`, `land`, `land_ids`, `fail_ids`, `search_page`, `Search::next`, `close_search` (`src/store/search.rs`); `Hits::all`, `search_next` (`src/find.rs`) | once nothing is in flight the list's end is not left waiting on `want_page` (`EndNotStuck`); an id list is only applied to results of its own generation (`IdsOfShown`) | 2026-12-16, 0.1.17. `MaxGen = 4`: `SearchIds.cfg` passes (12937 distinct states); `SearchIdsNoShown.cfg` passes too (only a newer generation changes `shown`, so `is_newest` implies the shown check); `SearchIdsDropFail.cfg` (0.1.13's `if let Ok(Ok(ids))`) and `SearchIdsKeepWant.cfg` exit 12 on `EndNotStuck`. Pages are not counted (see `HistorySearch`, `HistoryKeyStep`); a page read of an older generation is dropped at `next` |
 | `SearchStop` | `Hits::begin` (one `Stop` to every walk), `git_stream`'s `Stopping.group` (`src/git.rs`), `Stop::stop` / `child` | once a run is stopped, none of its git processes runs on unsignalled (`StoppedEnds`; `HistorySearch`'s `BoundedRunning` at the process level) | 2026-12-16, 0.1.17. Three walks: `SearchStop.cfg` (each under `stop.child()`) passes (54 distinct states); `SearchStopAsWritten.cfg` (the code) exits 12: the message walk spawns, the author walk overwrites the one group slot, `Stop::stop` terminates the author walk only. Confirmed on crepe with a scratch test (query `e`, stop 40 ms in): 3 walks before, 2 still running 30 ms after | 2026-12-16, round 2: `Hits::begin` now gives the id filter and each walk `stop.child()`. `SearchStop.cfg` (now the code) passes (54 distinct states); `SearchStopAsWritten.cfg` (now the mutation: the round-1 shared `Stop`) exits 12. Scratch test on crepe (copy, `e`/`a`/`zzqq` x5, stop 40 ms in, this process's `rev-list` children counted 50 ms later): 3 before, 0 after, every run. The model stops parent and children in one step; the code stops the children after releasing the parent's lock, and a walk that spawns in that window is still recorded in its child's slot and terminated by `child.stop()` |
+| `ColumnEdgeHot` | `ColumnEdges` (`hovered`, `dragging`, `grab`/`drag`/`drop`, `wire`), `col_resize_handle`, `col_resize_strip`, `column_edges` and its `when(shows == Commits && load_error.is_none())` in `history` (`src/shell/history.rs`); nsh's hover (`set_hovered`, leaves before enters; `removed`: a removed view leaves the hover without a leave) and responder (`responder_event` finds no element for a removed node: no release, no terminate) | a header grip is lit only while the pointer is on its edge or its drag is held (`GripTruthful`); once no button is down the widths on screen are the saved ones (`DropSaves`) | 2026-12-17, rigor review of resizing columns from the history body (0.1.19, uncommitted on `a26ca81`). `Edges = {refs, graph}`, `MaxMoves = 2`: `ColumnEdgeHotAsWritten.cfg` (the code) exits 12 on `GripTruthful` (13 distinct states: the pointer rests on a strip, a background read fails, the overlay goes, `hovered` stays); `ColumnEdgeHotAsWrittenSave.cfg` exits 12 on `DropSaves` (74: a strip drag held while the overlay goes is never dropped); `ColumnEdgeHot.cfg` (suggested fix) passes (114); `ColumnEdgeHotHoverOnly.cfg` exits 12 on `DropSaves`. Confirmed headless in a scratch copy (`probe_failed_read_mid_drag`: `.git/HEAD` broken during `drag_and_hold` on `col-body-edge-refs`: commits still shown, strips gone, `refs` never saved). Leaves out: hover moves while the button is down, the double-click reset, a third edge, the debug scene's held hover 2026-12-17, round 2: the overlay is gated on `shows == Commits` only and `column_edges` registers `cleanup(edges.strips_gone())` (hover from a strip cleared, a strip's drag dropped and saved): the code is now the `cleanup` mode. `ColumnEdgeHot.cfg` passes, the three must-fail configs exit 12. The model's `Unmount` still includes a failed read, which no longer unmounts the overlay (a superset; the remaining path is a search that lands with no match). The header comment's `load_error.is_none()` gate is stale |
+| `StripWheel` | `col_resize_strip`'s `on_wheel` (`scrolled.get()`, `list.scroll_to_offset`), `commit_list`'s `on_scroll` (`scrolled.replace`), `scrolled` living in `history()` across `commit_list` remounts (`src/shell/history.rs`); nsh: one platform-to-engine channel for wheels and scroll reports (nsh-engine `Message::Scroll`), ScrollTo applied in a later batch, the offset reported at the next frame (nsh-platform-macos `scroll.rs` `report`) | once nothing is in flight, the list is where the user's wheels put it, over a strip as beside one (`Follows`) | 2026-12-17, same review. `MaxWheels = 3`, `MaxRemounts = 1`: `StripWheelAsWritten.cfg` (the code) exits 12 (105 distinct states: the list scrolled, a search with no match then cleared mounts it anew at the top, a wheel over a strip jumps back to the old offset; confirmed headless: a 10 pt wheel over the graph strip moved the remounted list 250 pt, 10 pt on a fresh one); `StripWheelAsWrittenInFlight.cfg` (`MaxRemounts = 0`) exits 12 (two strip wheels reach the engine before the first one's report: the second aims from the stale offset, one step is lost; model only, not reproduced headless, which reports at once); `StripWheel.cfg` (suggested fix) passes (202); both fix mutations exit 12. Offsets are row steps, no clamping, one direction; a beside gesture is atomic (nsh latches a gesture to one view). The fix's hold is assumed to outlast the round trip (`Settle` only at rest) 2026-12-17, round 2: the code aims from its last target, holds reports for `WHEEL_HOLD` (250 ms) after the last strip wheel and resets `scrolled` when `commit_list` mounts. `StripWheel.cfg` passes, the four must-fail configs exit 12. The model's `Settle` resyncs (`known' = pos`); the code's timer only clears `holding`, and the model lets nothing else move the list during the hold: see `StripWheelHold` |
+| `StripWheelHold` | round 2's hold: `col_resize_strip`'s `on_wheel` (`ListScroll { offset: to, holding: true, wheels }`, the `WHEEL_HOLD` timer that sets `holding = false`), `commit_list`'s `on_scroll` (`offset` kept while `holding`) (`src/shell/history.rs`); nsh as in `StripWheel`, plus `WHEEL_LATCH` (200 ms, nsh-core `input.rs` `latch_holds`) < `WHEEL_HOLD` | `Follows`, with moves beside the strip (a notch after the latch ran out, a new trackpad gesture, a key step's `scroll_to_index`) during the hold | 2026-12-17, round 2 of the same review. `MaxMoves = 4`: `StripWheelHoldAsWritten.cfg` (the code) exits 12 (353 distinct states: a strip wheel lands at 1; a move beside takes the list to 2 and its report is dropped while holding; a strip wheel aims from 1 and sends 2: the list stays at 2 for 3 asked); `StripWheelHoldResyncOnly.cfg` (timer lets go onto the latest report) exits 12 (a second strip wheel within the hold still aims from the stale target); `StripWheelHold.cfg` (hold ends on the report of the last target, timer resyncs) passes; `StripWheelHoldNoHold.cfg` exits 12. Leaves out: a native step overwritten by a ScrollTo still in the batch or landing in the same frame, a strip wheel within one frame of a move beside, clamping at the ends, remounts (see `StripWheel`), the `wheels` counter reset on mount 2026-12-17, round 3: the code records `reported` on every report, ends the hold on a report within 0.5 pt of the target (`landed`) and its timer sets `offset = reported`: the code is now the `land` mode. `StripWheelHold.cfg` passes, the three must-fail configs exit 12. What it still leaves out: see `StripWheelHoldFrame` |
+| `StripWheelHoldFrame` | round 3's hold (`landed` in `commit_list`'s `on_scroll`, the `WHEEL_HOLD` timer's `offset = reported`), plus the `reveal` effect's `list.scroll_to_index` for a key step (`src/shell/history.rs`); nsh: wheels, keys and reports on one channel, ScrollTo and scroll_to_index applied in order, one coalesced report per frame | `Follows`, with a key step whose scroll lands in the same frame as a strip's ScrollTo | 2026-12-17, round 3 of the same review. `MaxMoves = 3`: `StripWheelHoldFrameAsWritten.cfg` (the code) exits 12 (280 distinct states: a strip wheel sends ScrollTo(1) and holds; ↓ past the view sends scroll_to_index; both land before the frame, which reports 2 only; 2 is not the target, so the hold stays and `offset` stays 1; a strip wheel inside the hold aims at 2: the list stays at 2 for 3 asked); `StripWheelHoldFrame.cfg` (the reveal effect ends the hold before it scrolls) passes (264; 969 at `MaxMoves = 4`). Model only: headless reports at once. Leaves out: a strip wheel while a key's step is still unreported (an absolute ScrollTo overwrites any relative move in flight, hold or no hold), a smooth reveal, a trackpad gesture beside within one frame of a strip notch, clamping |
 
 ## Open findings
+
+- **0.1.19 round 3: a key step in the frame of a strip's ScrollTo is lost
+  to the next strip wheel** (minor; `StripWheelHoldFrameAsWritten.cfg`,
+  exit 12). The frame reports only the offset after both moves, never the
+  strip's target, so `landed` stays false and the hold keeps the old target
+  until `WHEEL_HOLD` runs out. Fix: end the hold (`holding = false`,
+  `wheels += 1`) in the `reveal` effect before `list.scroll_to_index`
+  (`StripWheelHoldFrame.cfg`, passes).
+- **Fixed in round 3**: the strip wheel's hold dropping every other move of
+  the list (below). `StripWheelHold.cfg` (`land`) now describes the code and
+  passes.
+- **0.1.19 round 2: the strip wheel's hold drops every other move of the
+  list** (major; `StripWheelHoldAsWritten.cfg`, exit 12). While `holding`
+  (250 ms after a strip wheel) `commit_list`'s `on_scroll` keeps `offset`
+  for any report, not only the strip's own: a notch beside the strip after
+  nsh's 200 ms latch, a new trackpad gesture beside, or a key step's
+  `scroll_to_index` moves the list and is not recorded. The next strip wheel
+  aims from the stale target and the list jumps back; the timer only clears
+  `holding`, so `offset` stays stale until the list reports again. Fix: end
+  the hold on the report of the last target (`|e.offset - s.offset| < 0.5`),
+  record the latest report even while holding and let the timer go onto it
+  (`StripWheelHold.cfg`); the timer-only resync is not enough
+  (`StripWheelHoldResyncOnly.cfg`, exit 12).
+- **Fixed in round 2** (the three findings below): `StripWheel.cfg` and
+  `ColumnEdgeHot.cfg` describe the code now and pass.
+- **0.1.19 body column edges: a wheel over a strip after the list remounts
+  jumps to the old offset** (blocker for the change; `StripWheelAsWritten.cfg`,
+  exit 12). `scrolled` lives in `history()`; `commit_list` is made anew when
+  `shows` leaves Commits (a search with no match, then cleared), starts at
+  the top and reports nothing until it moves, so the strip's wheel aims from
+  the old list's offset. Headless: a 10 pt wheel over `col-body-edge-graph`
+  moved the remounted list 250 pt. Fix: reset `scrolled` when `commit_list`
+  mounts (or keep it in `commit_list`), and aim from the last target sent
+  (`StripWheel.cfg`).
+- **0.1.19: strip wheels in flight lose steps** (major, model only;
+  `StripWheelAsWrittenInFlight.cfg`, exit 12). Two wheel events that reach
+  the engine before the list's report of the first both aim from the same
+  `scrolled.offset`; the second overwrites the first's step. A trackpad sends
+  events faster than the ScrollTo / frame / report round trip. Fix as above
+  (aim from the last target, hold reports while strip wheels are in flight).
+- **0.1.19: the body strips go on a failed background read, and a drag
+  held on one is never saved** (blocker for the change;
+  `ColumnEdgeHotAsWrittenSave.cfg` exit 12, `ColumnEdgeHotAsWritten.cfg`
+  exit 12). The overlay is gated on `load_error.is_none()`, but a failed
+  watcher/Refresh read sets `load_error` with `loaded` still true, so the
+  commits stay on screen without strips until the next good read. A strip
+  removed mid-drag hears no release (nsh: no element for a removed node),
+  so `dragging` stays set (the header grip stays lit) and `save()` never
+  runs; a strip removed under the pointer leaves `hovered` set. Fix: gate the
+  overlay on `shows == Commits` only, and give `column_edges` an
+  `on_cleanup` that clears a strip's hover and drops (saves) a strip's drag
+  (`ColumnEdgeHot.cfg`).
 
 - **0.1.18 rail first show: `RailSlide` is stale on the pane** (the model
   needs updating). The review round made the pane follow `active` by one
