@@ -5,12 +5,14 @@
 
 use nsh_core::prelude::*;
 
+use super::keys::menu_shortcut;
 use crate::git::Remote;
 use crate::git::Track;
-use crate::prefs::prefs;
+use crate::keymap::CommandId;
+use crate::prefs::{hinted, prefs, shortcut_label};
 use crate::store::{Store, store};
 use crate::ui::controls::{
-    IconSize, busy_icon_button, dock_action, dock_bar, dock_group as group, dock_icon_button, hint_bound, tool_button_why, with_hint,
+    IconSize, busy_icon_button, dock_action, dock_bar, dock_group as group, dock_icon_button, hint_bound, tool_button_why, with_hint_bound,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::zpx;
@@ -110,9 +112,7 @@ impl Placement {
         // The sidebar's width shown, as drawn (the user's, held by the window).
         let sidebar = computed(sidebar);
         let place = computed(move || match (geometry.get(), width.get()) {
-            (Some((a, column, divider)), Some(w)) => {
-                place_over_diff(a, sidebar.get(), column, divider, w, crate::ui::theme::zf(d::MARGIN))
-            }
+            (Some((a, column, divider)), Some(w)) => place_over_diff(a, sidebar.get(), column, divider, w, crate::ui::theme::zf(d::MARGIN)),
             _ => Place::Centre { over_pane: false, over_sidebar: false },
         });
         let over = computed(move || match geometry.get() {
@@ -270,8 +270,10 @@ fn push_menu(store: Store, at: Point<Points>) {
         None => "Force push with lease…".to_owned(),
     };
     let items = vec![
-        MenuItem::new(push).shortcut("mod+p").disabled(busy || rebasing).on_select(move || store.sync(Remote::Push)),
-        MenuItem::new(force).shortcut("mod+alt+p").disabled(busy || in_progress || !upstream).on_select(move || confirm_force_push(store)),
+        menu_shortcut(MenuItem::new(push), CommandId::Push).disabled(busy || rebasing).on_select(move || store.sync(Remote::Push)),
+        menu_shortcut(MenuItem::new(force), CommandId::ForcePush)
+            .disabled(busy || in_progress || !upstream)
+            .on_select(move || confirm_force_push(store)),
     ];
     let menu = popup_menu_at(items, at);
     spawn(async move {
@@ -333,16 +335,19 @@ fn more_menu(store: Store, at: Point<Points>) {
         None => "No Stashes".to_owned(),
     };
     let items = vec![
-        MenuItem::new(format!("New Branch…{waits}")).shortcut("mod+shift+n").disabled(blocked).on_select(move || {
+        menu_shortcut(MenuItem::new(format!("New Branch…{waits}")), CommandId::NewBranch).disabled(blocked).on_select(move || {
             super::branch_menu::ask_new_branch(store);
         }),
-        MenuItem::new(stash).shortcut("mod+alt+s").disabled(blocked || changes == 0).on_select(move || super::stash::ask_stash(store)),
-        MenuItem::new(pop)
-            .shortcut("mod+alt+shift+s")
+        menu_shortcut(MenuItem::new(stash), CommandId::Stash)
+            .disabled(blocked || changes == 0)
+            .on_select(move || super::stash::ask_stash(store)),
+        menu_shortcut(MenuItem::new(pop), CommandId::PopStash)
             .disabled(blocked || newest.is_none())
             .on_select(move || super::stash::pop_newest(store)),
         MenuItem::separator(),
-        MenuItem::new("Insights").shortcut("mod+shift+i").disabled(!store.loaded.get_untracked()).on_select(move || store.open_insights()),
+        menu_shortcut(MenuItem::new("Insights"), CommandId::Insights)
+            .disabled(!store.loaded.get_untracked())
+            .on_select(move || store.open_insights()),
         MenuItem::new("Open on GitHub").on_select(move || store.browse_github()),
     ];
     let menu = popup_menu_at(items, at);
@@ -395,9 +400,10 @@ fn actions(refresh: ElementRef) -> View {
     // ⌘R, ⌘Z and ⇧⌘Z are the menu bar's (shell::menu_bar).
     let pull = move || prefs.get(|s| s.pull);
     let pull_tip = move || {
+        let words = hinted(&format!("Pull{}", pull().suffix()), CommandId::Pull);
         SharedString::from(match waits() {
-            Some(why) => format!("Pull{} (⇧⌘P) · {why}", pull().suffix()),
-            None => format!("Pull{} (⇧⌘P)", pull().suffix()),
+            Some(why) => format!("{words} · {why}"),
+            None => words,
         })
     };
     let undo_label = move || SharedString::from(store.undo_label().unwrap_or_else(|| "Nothing to undo".to_owned()));
@@ -405,7 +411,7 @@ fn actions(refresh: ElementRef) -> View {
     let undo = tool_button_why(
         Icon::Undo,
         undo_label,
-        "⌘Z",
+        || shortcut_label(CommandId::Undo),
         waits,
         move || busy() || in_progress() || store.undo_label().is_none(),
         move || store.undo(),
@@ -413,12 +419,12 @@ fn actions(refresh: ElementRef) -> View {
     let redo = tool_button_why(
         Icon::Redo,
         redo_label,
-        "⇧⌘Z",
+        || shortcut_label(CommandId::Redo),
         waits,
         move || busy() || in_progress() || store.redo_label().is_none(),
         move || store.redo(),
     );
-    let fetch = with_hint(
+    let fetch = with_hint_bound(
         dock_action(
             Icon::CloudDown,
             "Fetch",
@@ -428,7 +434,7 @@ fn actions(refresh: ElementRef) -> View {
             busy,
             move || store.sync(Remote::Fetch),
         ),
-        "Fetch (⇧⌘F)",
+        || SharedString::from(hinted("Fetch", CommandId::Fetch)),
     );
     let pull = view().tooltip(hint_bound(pull_tip)).child(dock_action(
         Icon::Pull,
@@ -443,13 +449,13 @@ fn actions(refresh: ElementRef) -> View {
     let push_at = element_ref();
     let push_tip = move || {
         if rebasing() {
-            return SharedString::from(format!("Push (⌘P) · {}", waits().unwrap_or_default()));
+            return SharedString::from(format!("{} · {}", hinted("Push", CommandId::Push), waits().unwrap_or_default()));
         }
-        SharedString::from(if has_upstream(store) {
-            "Push (⌘P) · right-click for Force push"
-        } else {
-            "Push (⌘P) · Force push needs an upstream"
-        })
+        SharedString::from(format!(
+            "{} · {}",
+            hinted("Push", CommandId::Push),
+            if has_upstream(store) { "right-click for Force push" } else { "Force push needs an upstream" }
+        ))
     };
     let push = view()
         .element_ref(&push_at)
@@ -503,10 +509,10 @@ fn actions(refresh: ElementRef) -> View {
             group([
                 // Turns while a read the user or an operation started is in
                 // flight (`Store.refreshing`): a watcher read plays nothing (A2).
-                with_hint(
+                with_hint_bound(
                     busy_icon_button(Icon::Fetch, "Refresh", "Refreshing", IconSize::Dock, move || store.refreshing.get(), do_refresh)
                         .element_ref(&refresh),
-                    "Refresh (⌘R)",
+                    || SharedString::from(hinted("Refresh", CommandId::Refresh)),
                 ),
                 more,
             ]),

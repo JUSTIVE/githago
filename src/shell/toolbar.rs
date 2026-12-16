@@ -10,8 +10,10 @@ use nsh_core::{
 };
 
 use crate::git::Remote;
+use crate::keymap::CommandId;
+use crate::prefs::hinted;
 use crate::store::store;
-use crate::ui::controls::{hint_bound, tool_toggle, with_hint};
+use crate::ui::controls::{hint_bound, tool_toggle, with_hint_bound};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
 use crate::ui::theme::{self as t, motion, typography::Type};
@@ -121,7 +123,7 @@ pub fn toolbar() -> impl IntoElement {
                 .items_center()
                 .gap(zpx(4.0))
                 .flex_shrink_0()
-                .child(with_hint(
+                .child(with_hint_bound(
                     tool_toggle(
                         Icon::Insights,
                         "Insights",
@@ -135,9 +137,9 @@ pub fn toolbar() -> impl IntoElement {
                         },
                     )
                     .disabled(move || !store.loaded.get()),
-                    "Insights (⇧⌘I)",
+                    || SharedString::from(hinted("Insights", CommandId::Insights)),
                 ))
-                .child(with_hint(
+                .child(with_hint_bound(
                     tool_toggle(
                         Icon::Search,
                         "Search history",
@@ -151,7 +153,7 @@ pub fn toolbar() -> impl IntoElement {
                         },
                     )
                     .disabled(move || !store.loaded.get()),
-                    "Search history (⌘F)",
+                    || SharedString::from(hinted("Search history", CommandId::SearchHistory)),
                 )),
         )
 }

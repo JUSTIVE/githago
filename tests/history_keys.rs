@@ -111,3 +111,51 @@ fn keys_move_the_selection_across_a_page() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// A commit's file list with the keyboard keeps ↑ / ↓ for its own rows,
+/// but ⇟, ⇞, Home and End still move the history's selection
+/// (docs/design/shortcuts.md: only the single steps give way to the list).
+#[test]
+fn a_file_list_with_the_keyboard_leaves_pages_and_ends_to_the_history() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("githago-keys-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "-b", "main"]);
+    for i in 1..=6 {
+        for f in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(f), format!("{i}\n")).unwrap();
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", &format!("Commit {i}")]);
+    }
+    githago::open_repository(&dir);
+    let environment = Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() };
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(Points(1440.0), Points(900.0)),
+        environment,
+        ..EngineConfig::new(Root::of::<githago::App>())
+    })
+    .map_err(|e| e.to_string())?;
+    app.wait_until("the newest commit", WAIT, |s| s.shows("Commit 6"))?;
+    app.press_key("down")?;
+    selected(&mut app, 6)?;
+    app.press_key("down")?;
+    selected(&mut app, 5)?;
+    // Return: the keyboard goes into the commit's files.
+    app.press(&row(5))?;
+    app.wait(Duration::from_millis(100))?;
+    app.press_key("return")?;
+    app.wait(Duration::from_millis(400))?;
+    // ↓ is the list's: the history's selection stays.
+    app.press_key("down")?;
+    app.wait(Duration::from_millis(300))?;
+    selected(&mut app, 5)?;
+    // End and Home are the history's.
+    app.press_key("end")?;
+    selected(&mut app, 1)?;
+    app.press_key("home")?;
+    selected(&mut app, 6)?;
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

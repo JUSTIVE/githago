@@ -9,6 +9,7 @@ use nsh_core::prelude::*;
 
 use crate::commands::{self, Command, FileSubject, Item, MenuState, OpMenu, Role};
 use crate::git::Remote;
+use crate::keymap::CommandId;
 use crate::prefs::{Prefs, prefs};
 use crate::ui::controls::editing;
 use crate::ui::theme::zoom;
@@ -83,6 +84,8 @@ pub(super) fn state(ws: Workspace, prefs: Prefs) -> MenuState {
             })
         }),
         file: store.and_then(file_subject),
+        keymap: prefs.keymap.get(),
+        recording: prefs.recording.get(),
     }
 }
 
@@ -187,8 +190,8 @@ fn item(ws: Workspace, prefs: Prefs, entry: Item) -> MenuItem {
         Item::Submenu { label, items } => MenuItem::submenu(label, items.into_iter().map(|i| item(ws, prefs, i)).collect::<Vec<_>>()),
         Item::Action { label, shortcut, command, enabled, checked, not_editing } => {
             let mut m = MenuItem::new(label).disabled(!enabled).on_select(move || run(ws, prefs, command));
-            if let Some(keys) = shortcut {
-                m = m.shortcut(keys);
+            if let Some(keys) = shortcut.filter(|k| nsh_core::desktop::Shortcut::parse(k, false).is_ok()) {
+                m = m.shortcut(&keys);
             }
             if not_editing {
                 m = m.shortcut_when(nsh_core::keymap::When::NotEditing);
@@ -201,15 +204,36 @@ fn item(ws: Workspace, prefs: Prefs, entry: Item) -> MenuItem {
     }
 }
 
-/// Sets the menu bar, and binds its keys where there is none.
+/// Sets the menu bar, and binds the window's keys of the keymap: every key
+/// of a command where there is no menu bar, and on the desktop the keys a
+/// menu item does not carry (a command's second key, a key with no Command
+/// or Control). Each is looked up again when pressed: it acts only while its
+/// item is enabled. Made again as the keymap changes, and none while a
+/// shortcut is recorded.
 pub fn menu_bar() {
     let ws = workspace();
     let prefs = prefs();
-    // ⌘+ is ⇧⌘=, which the Zoom In item's ⌘= does not match. Like the
-    // items, it acts in a text field too, and with a dialog up: the zoom is
-    // the window's.
-    on_key_with("mod+shift+=", KeyOptions { when: nsh_core::keymap::When::Always, ..KeyOptions::default() }, move |_| {
-        run(ws, prefs, Command::ZoomIn);
+    effect(move || {
+        if prefs.recording.get() {
+            return;
+        }
+        let keymap = prefs.keymap.get();
+        let desktop = is_desktop();
+        for id in CommandId::ALL {
+            let Some(command) = commands::command_of(*id) else { continue };
+            for (n, k) in keymap.keys_of(*id).iter().enumerate() {
+                if desktop && n == 0 && commands::carried_by_menu(*k) {
+                    continue;
+                }
+                let options = KeyOptions { when: commands::when_of(*id), ..KeyOptions::default() };
+                on_key_with(&crate::keymap::binding(*k), options, move |_| {
+                    let menus = untracked(|| commands::menu_bar(&state(ws, prefs)));
+                    if commands::enabled(&menus, command) {
+                        run(ws, prefs, command);
+                    }
+                });
+            }
+        }
     });
     if is_desktop() {
         effect(move || {
@@ -220,34 +244,6 @@ pub fn menu_bar() {
                     .map(|m| MenuItem::submenu(m.title, m.items.into_iter().map(|i| item(ws, prefs, i)).collect::<Vec<_>>()))
                     .collect::<Vec<_>>(),
             );
-        });
-        return;
-    }
-    // Every key the menus can have (nine tabs), each looked up again when
-    // pressed: it acts only while its item is enabled.
-    let all = MenuState { tabs: vec![(String::new(), false); 9], ..MenuState::default() };
-    let mut keys: Vec<(&'static str, bool)> = Vec::new();
-    for (k, _, _, not_editing) in commands::shortcuts(&commands::menu_bar(&all)) {
-        if !keys.iter().any(|(seen, _)| *seen == k) {
-            keys.push((k, not_editing));
-        }
-    }
-    for (k, not_editing) in keys {
-        // The zoom keys are not editing keys: they work in a text field.
-        let zoom_key = matches!(k, "mod+0" | "mod+=" | "mod+-");
-        let when = if not_editing {
-            nsh_core::keymap::When::NotEditing
-        } else if zoom_key {
-            nsh_core::keymap::When::Always
-        } else {
-            nsh_core::keymap::When::Auto
-        };
-        on_key_with(k, KeyOptions { when, ..KeyOptions::default() }, move |_| {
-            let menus = untracked(|| commands::menu_bar(&state(ws, prefs)));
-            let found = commands::shortcuts(&menus).into_iter().find(|(key, ..)| *key == k);
-            if let Some((_, command, true, _)) = found {
-                run(ws, prefs, command);
-            }
         });
     }
 }

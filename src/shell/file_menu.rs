@@ -7,6 +7,7 @@ use nsh_core::element::desktop::{MenuItem, popup_menu_at};
 use nsh_core::prelude::*;
 
 use crate::find;
+use crate::keymap::CommandId;
 use crate::store::{Lens, Store};
 
 /// Whether `path` has been committed: an untracked or newly added file
@@ -23,8 +24,12 @@ pub fn items(store: Store, path: &str, committed: bool) -> Vec<MenuItem> {
         if committed { ("File History", "Blame") } else { ("File History · not committed yet", "Blame · not committed yet") };
     let (p1, p2, p3, p4) = (path.to_owned(), path.to_owned(), path.to_owned(), path.to_owned());
     vec![
-        MenuItem::new(history).shortcut("mod+shift+h").disabled(!committed).on_select(move || store.open_file(p1.clone(), Lens::History)),
-        MenuItem::new(blame).shortcut("mod+shift+b").disabled(!committed).on_select(move || store.open_file(p2.clone(), Lens::Blame)),
+        super::keys::menu_shortcut(MenuItem::new(history), CommandId::FileHistory)
+            .disabled(!committed)
+            .on_select(move || store.open_file(p1.clone(), Lens::History)),
+        super::keys::menu_shortcut(MenuItem::new(blame), CommandId::Blame)
+            .disabled(!committed)
+            .on_select(move || store.open_file(p2.clone(), Lens::Blame)),
         MenuItem::separator(),
         MenuItem::new("Open in Editor").on_select(move || store.open_in_editor(&p3)),
         MenuItem::new("Copy Path").on_select(move || {

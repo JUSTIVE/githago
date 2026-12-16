@@ -70,6 +70,9 @@ pub enum Icon {
     /// The Insights page (the toolbar's toggle beside Search): three bars
     /// of a column chart, no axes.
     Insights,
+    /// Settings ▸ Shortcuts (docs/design/shortcuts.md): a key board's
+    /// outline, two rows of keys and a space bar, all strokes.
+    Keyboard,
 }
 
 impl Icon {
@@ -143,6 +146,9 @@ impl Icon {
             }
             Icon::Options => r#"<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>"#,
             Icon::Insights => r#"<path d="M6 20v-7M12 20V5M18 20v-11"/>"#,
+            Icon::Keyboard => {
+                r#"<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6.5 9.5h.01M10 9.5h.01M14 9.5h.01M17.5 9.5h.01M6.5 12.5h.01M10 12.5h.01M14 12.5h.01M17.5 12.5h.01" stroke-width="2.4"/><path d="M8 15.5h8"/>"#
+            }
         }
     }
 

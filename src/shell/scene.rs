@@ -40,6 +40,11 @@
 //! | `insights-tip`, `insights-lines-tip`, `insights-heat-tip` | the page with a bar's or a heatmap cell's tip showing; `insights-lines` has Lines chosen |
 //! | `zoom-pill` | the zoom at 125 % and its percentage pill, held for good (docs/design/ui-zoom.md) |
 //! | `accent-<key>` (`accent-blue` … `accent-graphite`) | the history with every repository's accent forced to that hue for the run, nothing written, and HEAD's branch selected (its sidebar row and its commit's row; docs/design/repo-accent-and-sidebar-width.md) |
+//! | `settings-shortcuts` | Settings on its Shortcuts page (docs/design/shortcuts.md) |
+//! | `settings-shortcuts-changed` | the same with Command Palette on ⇧⌘P, Pull unbound, Fetch on ⌘J, and a keymap.json with entries left out |
+//! | `settings-shortcuts-recording`, `-conflict`, `-blocked` | Fetch waiting for keys with ⇧⌘ held; Command Palette after ⇧⌘P (Pull's); Fetch after ⌘Q |
+//! | `settings-shortcuts-search`, `-search-none` | the query `push`, and `zz` |
+//! | `palette-changed` | the palette over the `-changed` keymap, with the query `pu`: Pull (no key) and Push |
 //! | `settings-repos` | Settings on its Repositories page: each repository's accent row |
 //! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
 //! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
@@ -61,6 +66,15 @@ pub fn entrance_at() -> Option<f32> {
         Ok("entrance-30") => Some(0.3),
         Ok("entrance-60") => Some(0.6),
         _ => None,
+    }
+}
+
+/// What the palette opens with: the `palette-changed` scene types `pu`, so
+/// Pull (no key now) and Push are in view, not scrolled out of sight.
+pub fn palette_query() -> String {
+    match std::env::var("GITHAGO_SCENE").as_deref() {
+        Ok("palette-changed") => "pu".to_owned(),
+        _ => String::new(),
     }
 }
 
@@ -134,10 +148,19 @@ pub fn apply_root() {
         set_timeout(Duration::from_millis(1500), move || prefs.zoom_to(1.25));
         return;
     }
+    if scene == "palette-changed" {
+        let prefs = crate::prefs::prefs();
+        changed_keymap(prefs);
+        set_timeout(Duration::from_secs(2), super::palette::toggle);
+        return;
+    }
     if !scene.starts_with("settings") {
         return;
     }
     let prefs = crate::prefs::prefs();
+    if scene == "settings-shortcuts-changed" {
+        changed_keymap(prefs);
+    }
     let ws = crate::workspace::workspace();
     if scene == "settings" {
         prefs.update(|s| s.auto_fetch_minutes = Some(15));
@@ -147,6 +170,7 @@ pub fn apply_root() {
         "settings-signed-out" => crate::settings::Page::GitHub,
         "settings-fetch-error" => crate::settings::Page::Git,
         "settings-empty" | "settings-repos" => crate::settings::Page::Repositories,
+        s if s.starts_with("settings-shortcuts") => crate::settings::Page::Shortcuts,
         _ => crate::settings::Page::Appearance,
     });
     set_timeout(Duration::from_millis(1500), move || prefs.open());
@@ -404,4 +428,46 @@ pub fn perf_sidebar(store: Store, remote_open: Signal<bool>, tags_open: Signal<b
     for (i, step) in steps.into_iter().enumerate() {
         set_timeout(Duration::from_millis(2500 + 300 * i as u64), step);
     }
+}
+
+/// The Shortcuts scenes (docs/design/shortcuts.md, 6.4), once the page is up:
+/// the state each shows is put on its rows through the page's own steps.
+#[cfg(debug_assertions)]
+pub(super) fn shortcuts(ctl: &super::shortcuts::Ctl) {
+    use crate::keymap::{CommandId, parse_key};
+    let ctl = *ctl;
+    let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
+    let key = |text: &str| parse_key(text).unwrap_or_else(|e| panic!("{e}"));
+    let go = move |f: Box<dyn Fn()>| drop(set_timeout(Duration::from_millis(600), f));
+    match scene.as_str() {
+        "settings-shortcuts-recording" => go(Box::new(move || {
+            ctl.start(CommandId::Fetch);
+            ctl.hold(key("shift+cmd+p").modifiers);
+        })),
+        "settings-shortcuts-conflict" => go(Box::new(move || {
+            ctl.start(CommandId::Palette);
+            ctl.record(CommandId::Palette, key("shift+cmd+p"));
+        })),
+        "settings-shortcuts-blocked" => go(Box::new(move || {
+            ctl.start(CommandId::Fetch);
+            ctl.record(CommandId::Fetch, key("cmd+q"));
+        })),
+        "settings-shortcuts-search" => go(Box::new(move || ctl.set_query("push"))),
+        "settings-shortcuts-search-none" => go(Box::new(move || ctl.set_query("zz"))),
+        _ => {}
+    }
+}
+
+/// The keymap the `-changed` scenes show: Command Palette on ⇧⌘P (Pull has
+/// none), Fetch on ⌘J, and a file with entries the page leaves out.
+#[cfg(debug_assertions)]
+fn changed_keymap(prefs: crate::prefs::Prefs) {
+    let text = r#"{
+  "view.command-palette": "shift+cmd+p",
+  "repository.fetch": "cmd+j",
+  "view.palete": "cmd+j",
+  "repository.stash": "cmd+shft+s"
+}"#;
+    let parsed = crate::keymap::parse(text);
+    prefs.apply_read(crate::keymap::Read::Text { text: text.to_owned(), parsed });
 }

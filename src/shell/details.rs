@@ -95,6 +95,7 @@ pub(super) fn file_list<R: IntoElement>(
     let focus = focus_row(keys, refs.clone(), list_ref);
     effect(move || {
         if focused.get() {
+            hold_keyboard();
             step_keys(keys, move || at_key(keys, cursor), focus.clone());
         }
     });
@@ -116,6 +117,16 @@ pub(super) fn file_list<R: IntoElement>(
     .viewport(ListViewport::Parent)
     .element_ref(&list_ref);
     view().element_ref(&me).child(list)
+}
+
+/// Counts the current effect's run as a file list with the keyboard until
+/// it runs again or goes: the history's arrow keys are not bound meanwhile,
+/// so a rebind of them (a keymap change) can never put them ahead of the
+/// list's own ↑ / ↓ (`keys::bind_while`).
+fn hold_keyboard() {
+    let lists = store().focus().lists;
+    lists.update(|n| *n += 1);
+    cleanup(move || lists.update(|n| *n = n.saturating_sub(1)));
 }
 
 /// The index of the row whose key `cursor` holds.
@@ -247,6 +258,7 @@ pub(super) fn tree_list<R: IntoElement>(
             if !focused.get() {
                 return;
             }
+            hold_keyboard();
             let at = move || at_key(keys, cursor);
             step_keys(keys, at, focus.clone());
             let keys_of = KeyOptions { for_focus: true, repeat: true, ..KeyOptions::default() };

@@ -9,6 +9,7 @@ use nsh_core::prelude::*;
 
 use crate::actions::CommitAction;
 use crate::commands::{self, Command, Item};
+use crate::keymap::{self, CommandId};
 use crate::palette::{self, Entry, Heading, Kind};
 use crate::prefs::{Prefs, prefs};
 use crate::ui::controls::{PaletteGlyph, PaletteRow, PaletteRows, palette as palette_card};
@@ -76,7 +77,7 @@ struct Built {
     acts: Vec<Act>,
     rows: Vec<PaletteRow>,
     enabled: Vec<bool>,
-    shortcuts: Vec<Option<&'static str>>,
+    shortcuts: Vec<Option<String>>,
     /// ⌘F as hints show it, for the HISTORY row.
     history_key: SharedString,
 }
@@ -92,15 +93,19 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
         rows: Vec::new(),
         enabled: Vec::new(),
         shortcuts: Vec::new(),
-        history_key: key_label("mod+f").into(),
+        history_key: crate::prefs::shortcut_label(CommandId::SearchHistory).unwrap_or_default().into(),
     };
     let state = super::menu_bar::state(ws, prefs);
     for menu in commands::menu_bar(&state) {
         for item in menu.items {
-            let Item::Action { label, shortcut, command, enabled, .. } = item else { continue };
+            let Item::Action { label, command, enabled, .. } = item else { continue };
             if command == Command::Palette {
                 continue;
             }
+            // The keymap's first key, as the palette shows it (a key with no
+            // Command or Control too, which the menu leaves to the window).
+            let key = commands::id_of(command).and_then(|id| prefs.keymap.with_untracked(|k| k.first(id)));
+            let shortcut = key.map(keymap::binding);
             b.entries.push(Entry {
                 id: format!("command:{command:?}"),
                 kind: Some(Kind::Command),
@@ -111,7 +116,7 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
             b.acts.push(Act::Command(command));
             b.rows.push(PaletteRow {
                 detail: menu.title.into(),
-                trailing: shortcut.map(key_label).unwrap_or_default().into(),
+                trailing: key.map(keymap::label).unwrap_or_default().into(),
                 ..PaletteRow::default()
             });
             b.enabled.push(enabled);
@@ -138,7 +143,11 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
         b.rows.push(PaletteRow {
             glyph: PaletteGlyph::Monogram(name, prefs.accent_for(repo.store)),
             detail: detail.into(),
-            trailing: if n < 9 { key_label(&format!("mod+{}", n + 1)).into() } else { SharedString::default() },
+            trailing: CommandId::tab(n)
+                .and_then(|id| prefs.keymap.with_untracked(|k| k.first(id)))
+                .map(keymap::label)
+                .unwrap_or_default()
+                .into(),
             verb: "Show".into(),
             ..PaletteRow::default()
         });
@@ -228,8 +237,8 @@ fn rows_for(query: &str, built: &Built, recents: &[String]) -> (Vec<CommandItem>
             let e = &built.entries[hit.entry];
             let id: SharedString = if g.heading == Heading::Recent { format!("recent:{}", e.id).into() } else { e.id.clone().into() };
             let mut item = CommandItem::new(id.clone(), e.label.clone()).group(heading.clone()).disabled(!built.enabled[hit.entry]);
-            if let Some(keys) = built.shortcuts[hit.entry] {
-                item = item.shortcut(keys);
+            if let Some(keys) = &built.shortcuts[hit.entry] {
+                item = item.shortcut(keys.clone());
             }
             items.push(item);
             table.insert(id.clone(), PaletteRow { ranges: hit.ranges.clone(), ..built.rows[hit.entry].clone() });
@@ -356,7 +365,7 @@ pub fn palette_layer() -> impl IntoElement {
     when(
         move || showing.get(),
         move || {
-            let query = signal(String::new());
+            let query = signal(super::scene::palette_query());
             let built = std::rc::Rc::new(untracked(|| build(ws, prefs)));
             let recents = prefs.palette_recent;
             let answer = {

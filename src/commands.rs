@@ -4,6 +4,7 @@
 //! platform's menus and runs the commands.
 
 use crate::git::PullStrategy;
+use crate::keymap::{CommandId, Keymap};
 use crate::ui::theme::zoom;
 
 /// A standard item the platform carries out.
@@ -85,8 +86,9 @@ pub enum Item {
     Role(Role),
     Action {
         label: String,
-        /// As `nsh/keymap` writes it (`mod+shift+z`).
-        shortcut: Option<&'static str>,
+        /// As `nsh/keymap` writes it (`shift+cmd+z`): the command's first
+        /// key in the user's keymap.
+        shortcut: Option<String>,
         command: Command,
         enabled: bool,
         checked: Option<bool>,
@@ -155,6 +157,138 @@ pub struct MenuState {
     /// The file the window is about (a single file's diff, the file
     /// view): File History and Blame act on it.
     pub file: Option<FileSubject>,
+    /// The keys of the commands (docs/design/shortcuts.md): the user's.
+    pub keymap: Keymap,
+    /// A shortcut is being recorded: no item holds a key, so the recorder
+    /// hears every one.
+    pub recording: bool,
+}
+
+impl MenuState {
+    /// The key `id` shows in its menu item: its first key, and only a key
+    /// with Command or Control (a bare key would take typing from a text
+    /// field, since a menu's key runs before the field's). Nothing while a
+    /// shortcut is recorded.
+    fn key_of(&self, id: CommandId) -> Option<String> {
+        if self.recording {
+            return None;
+        }
+        self.keymap.first(id).filter(|k| carried_by_menu(*k)).map(crate::keymap::binding)
+    }
+
+    /// A key no command of the keymap owns (Settings…, Close).
+    fn fixed(&self, keys: &str) -> Option<String> {
+        (!self.recording).then(|| keys.to_owned())
+    }
+}
+
+/// Whether a menu item may carry `k`: a key with Command or Control. A bare
+/// key in a menu would run before a text field heard it, so it is a window
+/// binding instead, which a text field's typing outranks.
+pub fn carried_by_menu(k: nsh_core::keymap::Keystroke) -> bool {
+    (k.modifiers.cmd || k.modifiers.ctrl) && nsh_core::desktop::Shortcut::parse(&crate::keymap::binding(k), false).is_ok()
+}
+
+/// Whether the item of `command` is there and enabled.
+pub fn enabled(menus: &[Menu], command: Command) -> bool {
+    fn walk(items: &[Item], command: Command) -> bool {
+        items.iter().any(|i| match i {
+            Item::Action { command: c, enabled, .. } => *c == command && *enabled,
+            Item::Submenu { items, .. } => walk(items, command),
+            _ => false,
+        })
+    }
+    menus.iter().any(|m| walk(&m.items, command))
+}
+
+/// The command a menu item or window key runs, by its id in the keymap.
+pub fn id_of(command: Command) -> Option<CommandId> {
+    Some(match command {
+        Command::OpenRepository => CommandId::OpenRepository,
+        Command::Undo => CommandId::Undo,
+        Command::Redo => CommandId::Redo,
+        Command::Palette => CommandId::Palette,
+        Command::ToggleRail => CommandId::ToggleRail,
+        Command::ActualSize => CommandId::ActualSize,
+        Command::ZoomIn => CommandId::ZoomIn,
+        Command::ZoomOut => CommandId::ZoomOut,
+        Command::SearchHistory => CommandId::SearchHistory,
+        Command::FileHistory => CommandId::FileHistory,
+        Command::Blame => CommandId::Blame,
+        Command::Insights => CommandId::Insights,
+        Command::Refresh => CommandId::Refresh,
+        Command::Fetch => CommandId::Fetch,
+        Command::Pull => CommandId::Pull,
+        Command::Push => CommandId::Push,
+        Command::ForcePush => CommandId::ForcePush,
+        Command::ContinueOp => CommandId::ContinueOp,
+        Command::SkipOp => CommandId::SkipOp,
+        Command::AbortOp => CommandId::AbortOp,
+        Command::NewBranch => CommandId::NewBranch,
+        Command::StashChanges => CommandId::Stash,
+        Command::PopStash => CommandId::PopStash,
+        Command::ShowTab(n) => return CommandId::tab(n),
+        Command::GitDocs => CommandId::GitDocs,
+        Command::GhManual => CommandId::GhManual,
+        Command::Settings | Command::OpenRecent(_) | Command::ClearRecent | Command::CloseRepository | Command::CloseSettings => {
+            return None;
+        }
+    })
+}
+
+/// The commands a keymap id runs from the window (the inverse of
+/// [`id_of`]); `None` for a key the window binds itself (the history's,
+/// the diff's, Commit, Filter Branches).
+pub fn command_of(id: CommandId) -> Option<Command> {
+    Some(match id {
+        CommandId::OpenRepository => Command::OpenRepository,
+        CommandId::Undo => Command::Undo,
+        CommandId::Redo => Command::Redo,
+        CommandId::Palette => Command::Palette,
+        CommandId::ToggleRail => Command::ToggleRail,
+        CommandId::ActualSize => Command::ActualSize,
+        CommandId::ZoomIn => Command::ZoomIn,
+        CommandId::ZoomOut => Command::ZoomOut,
+        CommandId::SearchHistory => Command::SearchHistory,
+        CommandId::FileHistory => Command::FileHistory,
+        CommandId::Blame => Command::Blame,
+        CommandId::Insights => Command::Insights,
+        CommandId::Refresh => Command::Refresh,
+        CommandId::Fetch => Command::Fetch,
+        CommandId::Pull => Command::Pull,
+        CommandId::Push => Command::Push,
+        CommandId::ForcePush => Command::ForcePush,
+        CommandId::ContinueOp => Command::ContinueOp,
+        CommandId::SkipOp => Command::SkipOp,
+        CommandId::AbortOp => Command::AbortOp,
+        CommandId::NewBranch => Command::NewBranch,
+        CommandId::Stash => Command::StashChanges,
+        CommandId::PopStash => Command::PopStash,
+        CommandId::Tab1 => Command::ShowTab(0),
+        CommandId::Tab2 => Command::ShowTab(1),
+        CommandId::Tab3 => Command::ShowTab(2),
+        CommandId::Tab4 => Command::ShowTab(3),
+        CommandId::Tab5 => Command::ShowTab(4),
+        CommandId::Tab6 => Command::ShowTab(5),
+        CommandId::Tab7 => Command::ShowTab(6),
+        CommandId::Tab8 => Command::ShowTab(7),
+        CommandId::Tab9 => Command::ShowTab(8),
+        CommandId::GitDocs => Command::GitDocs,
+        CommandId::GhManual => Command::GhManual,
+        _ => return None,
+    })
+}
+
+/// When a command's key fires: the zoom keys work in a text field too, the
+/// history's Undo and Redo leave it to the field, the rest wait for no
+/// typing.
+pub fn when_of(id: CommandId) -> nsh_core::keymap::When {
+    use nsh_core::keymap::When;
+    match id {
+        CommandId::Undo | CommandId::Redo => When::NotEditing,
+        CommandId::ActualSize | CommandId::ZoomIn | CommandId::ZoomOut => When::Always,
+        _ => When::Auto,
+    }
 }
 
 /// The file File History and Blame would show.
@@ -181,11 +315,15 @@ pub struct OpMenu {
     pub rebase: bool,
 }
 
-fn action(label: impl Into<String>, shortcut: Option<&'static str>, command: Command, enabled: bool) -> Item {
+fn action(label: impl Into<String>, shortcut: Option<String>, command: Command, enabled: bool) -> Item {
     Item::Action { label: label.into(), shortcut, command, enabled, checked: None, not_editing: false }
 }
 
-const TAB_KEYS: [&str; 9] = ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9"];
+/// An item of the keymap's own: its key is the command's.
+fn keyed(state: &MenuState, label: impl Into<String>, command: Command, enabled: bool) -> Item {
+    let shortcut = id_of(command).and_then(|id| state.key_of(id));
+    action(label, shortcut, command, enabled)
+}
 
 /// What File ▸ Open Recent lists for `recent` (canonical paths, newest
 /// first): each folder's name, with its parent folder (`home` written `~`)
@@ -231,15 +369,15 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
     // What would fight an operation in progress waits for it to end.
     let free = remote && state.operation.is_none();
     let close = if state.settings_shown {
-        action("Close Settings", Some("mod+w"), Command::CloseSettings, true)
+        action("Close Settings", state.fixed("mod+w"), Command::CloseSettings, true)
     } else {
-        action("Close Repository", Some("mod+w"), Command::CloseRepository, state.repository && !state.dialog)
+        action("Close Repository", state.fixed("mod+w"), Command::CloseRepository, state.repository && !state.dialog)
     };
-    let history = |label: &Option<String>, plain: &str, shortcut, command| {
+    let history = |label: &Option<String>, plain: &str, command| {
         let enabled = browsing && !state.busy && state.operation.is_none() && label.is_some();
         Item::Action {
             label: label.clone().unwrap_or_else(|| plain.to_owned()),
-            shortcut: Some(shortcut),
+            shortcut: id_of(command).and_then(|id| state.key_of(id)),
             command,
             enabled,
             checked: None,
@@ -249,7 +387,7 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
     let (undo, redo) = if state.editing {
         (Item::Role(Role::Undo), Item::Role(Role::Redo))
     } else {
-        (history(&state.undo, "Undo", "mod+z", Command::Undo), history(&state.redo, "Redo", "mod+shift+z", Command::Redo))
+        (history(&state.undo, "Undo", Command::Undo), history(&state.redo, "Redo", Command::Redo))
     };
     let mut window = vec![Item::Role(Role::Minimize), Item::Role(Role::Zoom), Item::Role(Role::FullScreen)];
     if !state.tabs.is_empty() {
@@ -258,7 +396,7 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
     for (n, (name, shown)) in state.tabs.iter().enumerate() {
         window.push(Item::Action {
             label: format!("Show {name}"),
-            shortcut: TAB_KEYS.get(n).copied(),
+            shortcut: CommandId::tab(n).and_then(|id| state.key_of(id)),
             command: Command::ShowTab(n),
             enabled: true,
             checked: Some(*shown && !state.settings_shown),
@@ -271,7 +409,7 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
             items: vec![
                 Item::Role(Role::About),
                 Item::Separator,
-                action("Settings…", Some("mod+,"), Command::Settings, true),
+                action("Settings…", state.fixed("mod+,"), Command::Settings, true),
                 Item::Separator,
                 Item::Role(Role::Hide),
                 Item::Role(Role::HideOthers),
@@ -282,12 +420,7 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
         },
         Menu {
             title: "File",
-            items: vec![
-                action("Open Repository…", Some("mod+o"), Command::OpenRepository, true),
-                open_recent(state),
-                Item::Separator,
-                close,
-            ],
+            items: vec![keyed(state, "Open Repository…", Command::OpenRepository, true), open_recent(state), Item::Separator, close],
         },
         Menu {
             title: "Edit",
@@ -307,8 +440,8 @@ pub fn menu_bar(state: &MenuState) -> Vec<Menu> {
         Menu {
             title: "Help",
             items: vec![
-                action("Git Documentation", None, Command::GitDocs, true),
-                action("GitHub CLI Manual", None, Command::GhManual, true),
+                keyed(state, "Git Documentation", Command::GitDocs, true),
+                keyed(state, "GitHub CLI Manual", Command::GhManual, true),
             ],
         },
     ]
@@ -324,24 +457,19 @@ fn view(state: &MenuState, browsing: bool) -> Vec<Item> {
         _ => ("File History", "Blame"),
     };
     vec![
-        action("Command Palette…", Some("mod+k"), Command::Palette, !state.dialog),
-        action(
-            if state.rail_collapsed { "Expand Repositories" } else { "Collapse Repositories" },
-            Some("ctrl+cmd+s"),
-            Command::ToggleRail,
-            true,
-        ),
+        keyed(state, "Command Palette…", Command::Palette, !state.dialog),
+        keyed(state, if state.rail_collapsed { "Expand Repositories" } else { "Collapse Repositories" }, Command::ToggleRail, true),
         Item::Separator,
-        action("Actual Size", Some("mod+0"), Command::ActualSize, (state.zoom.0 - zoom::DEFAULT).abs() > f32::EPSILON),
-        action("Zoom In", Some("mod+="), Command::ZoomIn, zoom::bigger(state.zoom.0).is_some()),
-        action("Zoom Out", Some("mod+-"), Command::ZoomOut, zoom::smaller(state.zoom.0).is_some()),
+        keyed(state, "Actual Size", Command::ActualSize, (state.zoom.0 - zoom::DEFAULT).abs() > f32::EPSILON),
+        keyed(state, "Zoom In", Command::ZoomIn, zoom::bigger(state.zoom.0).is_some()),
+        keyed(state, "Zoom Out", Command::ZoomOut, zoom::smaller(state.zoom.0).is_some()),
         Item::Separator,
-        action("Search History", Some("mod+f"), Command::SearchHistory, browsing),
-        action(history, Some("mod+shift+h"), Command::FileHistory, file),
-        action(blame, Some("mod+shift+b"), Command::Blame, file),
-        action("Insights", Some("mod+shift+i"), Command::Insights, browsing),
+        keyed(state, "Search History", Command::SearchHistory, browsing),
+        keyed(state, history, Command::FileHistory, file),
+        keyed(state, blame, Command::Blame, file),
+        keyed(state, "Insights", Command::Insights, browsing),
         Item::Separator,
-        action("Refresh", Some("mod+r"), Command::Refresh, browsing),
+        keyed(state, "Refresh", Command::Refresh, browsing),
     ]
 }
 
@@ -350,37 +478,37 @@ fn view(state: &MenuState, browsing: bool) -> Vec<Item> {
 fn repository(state: &MenuState, remote: bool, free: bool) -> Vec<Item> {
     let rebasing = state.operation.as_ref().is_some_and(|o| o.rebase);
     let mut items = vec![
-        action("Fetch", Some("mod+shift+f"), Command::Fetch, remote),
-        action(format!("Pull{}", state.pull.suffix()), Some("mod+shift+p"), Command::Pull, free),
-        action("Push", Some("mod+p"), Command::Push, remote && !rebasing),
-        action("Force Push with Lease…", Some("mod+alt+p"), Command::ForcePush, free && state.upstream),
+        keyed(state, "Fetch", Command::Fetch, remote),
+        keyed(state, format!("Pull{}", state.pull.suffix()), Command::Pull, free),
+        keyed(state, "Push", Command::Push, remote && !rebasing),
+        keyed(state, "Force Push with Lease…", Command::ForcePush, free && state.upstream),
     ];
     if let Some(op) = &state.operation {
         items.push(Item::Separator);
         let name = &op.name;
         // ⌘↩ continues from the window (it commits otherwise), so the item
-        // names no shortcut of its own.
-        items.push(action(
+        // has only the key of its own Continue Operation, none at first.
+        items.push(keyed(
+            state,
             if op.done { "Done".to_owned() } else { format!("Continue {name}") },
-            None,
             Command::ContinueOp,
             remote && op.resolved,
         ));
         if op.skip {
-            items.push(action("Skip Commit", None, Command::SkipOp, remote));
+            items.push(keyed(state, "Skip Commit", Command::SkipOp, remote));
         }
         if op.abort {
-            items.push(action(format!("Abort {name}…"), None, Command::AbortOp, remote));
+            items.push(keyed(state, format!("Abort {name}…"), Command::AbortOp, remote));
         }
     }
     items.extend([
         Item::Separator,
-        action("New Branch…", Some("mod+shift+n"), Command::NewBranch, free),
+        keyed(state, "New Branch…", Command::NewBranch, free),
         Item::Separator,
-        action("Stash Changes…", Some("mod+alt+s"), Command::StashChanges, free && state.changes > 0),
-        action(
+        keyed(state, "Stash Changes…", Command::StashChanges, free && state.changes > 0),
+        keyed(
+            state,
             state.newest_stash.as_ref().map_or_else(|| "Pop Stash".to_owned(), |m| format!("Pop “{m}”")),
-            Some("mod+alt+shift+s"),
             Command::PopStash,
             free && state.newest_stash.is_some(),
         ),
@@ -390,12 +518,15 @@ fn repository(state: &MenuState, remote: bool, free: bool) -> Vec<Item> {
 
 /// The items with a shortcut, and their state: for the platforms that
 /// show no menu bar, where the same keys are bound in the window.
-pub fn shortcuts(menus: &[Menu]) -> Vec<(&'static str, Command, bool, bool)> {
+#[cfg(test)]
+pub fn shortcuts(menus: &[Menu]) -> Vec<(String, Command, bool, bool)> {
     menus
         .iter()
         .flat_map(|m| &m.items)
         .filter_map(|item| match item {
-            Item::Action { shortcut: Some(keys), command, enabled, not_editing, .. } => Some((*keys, *command, *enabled, *not_editing)),
+            Item::Action { shortcut: Some(keys), command, enabled, not_editing, .. } => {
+                Some((keys.clone(), *command, *enabled, *not_editing))
+            }
             _ => None,
         })
         .collect()
@@ -435,33 +566,34 @@ mod tests {
         let menus = menu_bar(&shown());
         let titles: Vec<&str> = menus.iter().map(|m| m.title).collect();
         assert_eq!(titles, ["githago", "File", "Edit", "View", "Repository", "Window", "Help"]);
-        let keys: Vec<(&str, Command)> = shortcuts(&menus).into_iter().map(|(k, c, _, _)| (k, c)).collect();
-        for want in [
+        let keys: Vec<(String, Command)> = shortcuts(&menus).into_iter().map(|(k, c, _, _)| (k, c)).collect();
+        for (key, command) in [
             ("mod+,", Command::Settings),
             ("mod+o", Command::OpenRepository),
             ("mod+w", Command::CloseRepository),
             ("mod+z", Command::Undo),
-            ("mod+shift+z", Command::Redo),
+            ("shift+mod+z", Command::Redo),
             ("mod+r", Command::Refresh),
-            ("mod+shift+f", Command::Fetch),
-            ("mod+shift+p", Command::Pull),
+            ("shift+mod+f", Command::Fetch),
+            ("shift+mod+p", Command::Pull),
             ("mod+p", Command::Push),
-            ("mod+alt+p", Command::ForcePush),
-            ("mod+shift+n", Command::NewBranch),
-            ("mod+alt+s", Command::StashChanges),
-            ("mod+alt+shift+s", Command::PopStash),
+            ("alt+mod+p", Command::ForcePush),
+            ("shift+mod+n", Command::NewBranch),
+            ("alt+mod+s", Command::StashChanges),
+            ("alt+shift+mod+s", Command::PopStash),
             ("mod+1", Command::ShowTab(0)),
             ("mod+2", Command::ShowTab(1)),
             ("mod+k", Command::Palette),
             ("mod+f", Command::SearchHistory),
-            ("mod+shift+h", Command::FileHistory),
-            ("mod+shift+b", Command::Blame),
-            ("mod+shift+i", Command::Insights),
+            ("shift+mod+h", Command::FileHistory),
+            ("shift+mod+b", Command::Blame),
+            ("shift+mod+i", Command::Insights),
             ("ctrl+cmd+s", Command::ToggleRail),
             ("mod+0", Command::ActualSize),
             ("mod+=", Command::ZoomIn),
             ("mod+-", Command::ZoomOut),
         ] {
+            let want = (key.to_owned(), command);
             assert!(keys.contains(&want), "{want:?} in {keys:?}");
         }
         let roles: Vec<Role> =
@@ -494,13 +626,20 @@ mod tests {
         let op = OpMenu { name: "Rebase".into(), done: false, resolved: true, skip: true, abort: true, rebase: true };
         let file = Some(FileSubject { path: "src/store.rs".into(), committed: true });
         let all = MenuState { tabs: vec![(String::new(), false); 9], upstream: true, operation: Some(op), file, ..shown() };
-        let keys: Vec<&str> = shortcuts(&menu_bar(&all)).into_iter().map(|(k, ..)| k).collect();
+        let keys: Vec<String> = shortcuts(&menu_bar(&all)).into_iter().map(|(k, ..)| k).collect();
         for (i, k) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(k), "{k} twice in {keys:?}");
         }
-        assert!(!keys.contains(&"mod+alt+f"));
-        for k in ["mod+k", "mod+f", "mod+shift+h", "mod+shift+b", "mod+shift+i"] {
-            assert!(keys.contains(&k), "{k} in {keys:?}");
+        assert!(!keys.iter().any(|k| k == "alt+mod+f"));
+        for k in ["mod+k", "mod+f", "shift+mod+h", "shift+mod+b", "shift+mod+i"] {
+            assert!(keys.iter().any(|x| x == k), "{k} in {keys:?}");
+        }
+        // The keymap says the same of every command: no two of a scope share a key.
+        let km = crate::keymap::Keymap::default();
+        for c in CommandId::ALL {
+            for k in km.keys_of(*c) {
+                assert_eq!(km.owner(*k, c.scope(), Some(*c)), None, "{} on {k}", c.id());
+            }
         }
     }
 
@@ -551,7 +690,9 @@ mod tests {
         assert!(!enabled(&menus, "Repository", "Force Push with Lease…"), "no upstream");
         let menus = menu_bar(&MenuState { upstream: true, ..shown() });
         assert!(enabled(&menus, "Repository", "Force Push with Lease…"));
-        assert!(matches!(find(&menus, "Repository", "Force Push with Lease…"), Some(Item::Action { shortcut: Some("mod+alt+p"), .. })));
+        assert!(
+            matches!(find(&menus, "Repository", "Force Push with Lease…"), Some(Item::Action { shortcut: Some(k), .. }) if k == "alt+mod+p")
+        );
     }
 
     /// While an operation is in progress the menu offers its Continue,
@@ -576,7 +717,7 @@ mod tests {
         let menus = menu_bar(&MenuState { operation: Some(merge), ..state });
         assert!(find(&menus, "Repository", "Skip Commit").is_none(), "a merge has no Skip");
         assert!(enabled(&menus, "Repository", "Push"), "a merge leaves HEAD on its branch");
-        let keys: Vec<&str> = shortcuts(&menus).into_iter().map(|(k, ..)| k).collect();
+        let keys: Vec<String> = shortcuts(&menus).into_iter().map(|(k, ..)| k).collect();
         for (i, k) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(k), "{k} twice in {keys:?}");
         }
@@ -709,12 +850,35 @@ mod tests {
         assert_eq!(
             keys,
             [
-                ("mod+0", Command::ActualSize, false, false),
-                ("mod+=", Command::ZoomIn, true, false),
-                ("mod+-", Command::ZoomOut, true, false)
+                ("mod+0".to_owned(), Command::ActualSize, false, false),
+                ("mod+=".to_owned(), Command::ZoomIn, true, false),
+                ("mod+-".to_owned(), Command::ZoomOut, true, false)
             ],
             "no key waits for a text field to be left"
         );
+    }
+
+    /// The menu shows the keymap's first key of a command; none for a
+    /// command with no key, and none for a bare key (a menu's key would run
+    /// before a text field heard it); nothing at all while one is recorded.
+    #[test]
+    fn the_menu_follows_the_keymap() {
+        let mut keymap = crate::keymap::Keymap::default();
+        keymap.replace(CommandId::Palette, crate::keymap::parse_key("shift+cmd+p").unwrap());
+        keymap.assign(CommandId::Fetch, crate::keymap::parse_key("cmd+j").unwrap()).unwrap();
+        keymap.assign(CommandId::Refresh, crate::keymap::parse_key("f5").unwrap()).unwrap();
+        let key_of = |menus: &[Menu], menu: &str, label: &str| match find(menus, menu, label) {
+            Some(Item::Action { shortcut, .. }) => shortcut.clone(),
+            other => panic!("{menu} > {label}: {other:?}"),
+        };
+        let menus = menu_bar(&MenuState { keymap: keymap.clone(), ..shown() });
+        assert_eq!(key_of(&menus, "View", "Command Palette…").as_deref(), Some("shift+mod+p"));
+        assert_eq!(key_of(&menus, "Repository", "Fetch").as_deref(), Some("mod+j"));
+        assert_eq!(key_of(&menus, "Repository", "Pull"), None, "Pull lost ⇧⌘P to the palette");
+        assert_eq!(key_of(&menus, "View", "Refresh"), None, "F5 has no Command or Control");
+        assert_eq!(key_of(&menus, "View", "Zoom In").as_deref(), Some("mod+="), "the first of two keys");
+        let recording = menu_bar(&MenuState { keymap, recording: true, ..shown() });
+        assert!(shortcuts(&recording).is_empty(), "{:?}", shortcuts(&recording));
     }
 
     #[test]

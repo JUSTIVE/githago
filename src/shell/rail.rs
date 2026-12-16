@@ -11,7 +11,8 @@ use std::time::Duration;
 use nsh_base::{CommandItem, button, theme};
 use nsh_core::{element::desktop::title_bar, prelude::*};
 
-use crate::prefs::{Prefs, prefs};
+use crate::keymap::CommandId;
+use crate::prefs::{Prefs, hinted, prefs};
 use crate::store::{Store, slide};
 use crate::ui::controls::{
     PaletteGlyph, PaletteRow, PaletteRows, RailFold, Size, Variant, button as ui_button, field_error, flat_input, focus_ring, fold_toggle,
@@ -486,23 +487,44 @@ pub fn rail() -> impl IntoElement {
                 tab(ws, prefs, fold, repo.id, repo.store)
             },
         ))))
-        .child(rail_item(Icon::Plus, "Open repository", "Open repository (⌘O)", stepping, fold, open_at, move || ws.ask_open()))
+        .child(rail_item(
+            Icon::Plus,
+            "Open repository",
+            move || SharedString::from(hinted("Open repository", CommandId::OpenRepository)),
+            stepping,
+            fold,
+            open_at,
+            move || ws.ask_open(),
+        ))
         .child(
-            rail_item(Icon::Github, "Clone from GitHub", "Clone from GitHub", cloning, fold, clone_at, move || ws.ask_clone())
-                .mt(zpx(TAB_GAP)),
+            rail_item(
+                Icon::Github,
+                "Clone from GitHub",
+                || SharedString::from("Clone from GitHub"),
+                cloning,
+                fold,
+                clone_at,
+                move || ws.ask_clone(),
+            )
+            .mt(zpx(TAB_GAP)),
         )
         .child(
-            rail_item(Icon::Settings, "Settings", "Settings (⌘,)", move || prefs.shown.get(), fold, back, move || prefs.open())
-                .mt(zpx(TAB_GAP)),
+            rail_item(
+                Icon::Settings,
+                "Settings",
+                || SharedString::from("Settings (⌘,)"),
+                move || prefs.shown.get(),
+                fold,
+                back,
+                move || prefs.open(),
+            )
+            .mt(zpx(TAB_GAP)),
         )
-        .child(
-            view()
-                .flex_row()
-                .px(zpx(16.0))
-                .mt(zpx(4.0))
-                .mb(zpx(12.0))
-                .child(fold_toggle(collapsed, move || prefs.update(|s| s.rail_collapsed = !s.rail_collapsed))),
-        )
+        .child(view().flex_row().px(zpx(16.0)).mt(zpx(4.0)).mb(zpx(12.0)).child(fold_toggle(
+            collapsed,
+            || crate::prefs::shortcut_label(CommandId::ToggleRail),
+            move || prefs.update(|s| s.rail_collapsed = !s.rail_collapsed),
+        )))
         .child(when(stepping, move || recents_step(ws, prefs, open_at)))
 }
 

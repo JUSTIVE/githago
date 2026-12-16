@@ -6,6 +6,7 @@ use nsh_core::prelude::*;
 
 use crate::git::{Change, DiffSource, Discard, FileChange};
 use crate::hunks::Take;
+use crate::keymap::CommandId;
 use crate::shell::KeyRefs;
 use crate::shell::details::{Leaving, file_list, first_files, glyph_of, pane_header, path_of, show_all, tree_list};
 use crate::store::{FileGroup, FileView, Store, store};
@@ -638,7 +639,7 @@ pub fn changes() -> impl IntoElement {
     let store = store();
     let prefs = crate::prefs::prefs();
     // ⌘↩ commits; while an operation is in progress, it continues it.
-    on_key("mod+enter", move |_| {
+    super::keys::bind(CommandId::Commit, KeyOptions::default(), move || {
         if prefs.shown.get_untracked() {
             return;
         }

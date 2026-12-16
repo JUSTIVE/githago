@@ -118,10 +118,9 @@ impl Run {
         let file = self.file.clone();
         self.app
             .wait_until(&format!("sidebar_width {want}"), WAIT, move |_| {
-                std::fs::read_to_string(&file)
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                    .is_some_and(|j| j.get("sidebar_width").and_then(serde_json::Value::as_f64).is_some_and(|w| (w as f32 - want).abs() < 0.01))
+                std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|j| {
+                    j.get("sidebar_width").and_then(serde_json::Value::as_f64).is_some_and(|w| (w as f32 - want).abs() < 0.01)
+                })
             })
             .map_err(|e| format!("{e} (saved: {:?})", self.saved()))
     }

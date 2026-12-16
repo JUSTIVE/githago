@@ -10,6 +10,7 @@ pub mod github;
 pub mod graph;
 pub mod hunks;
 pub mod image_diff;
+pub mod keymap;
 pub mod lines;
 pub mod operation;
 mod palette;

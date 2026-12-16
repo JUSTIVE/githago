@@ -17,6 +17,7 @@ use nsh_core::prelude::*;
 use crate::diff_options::{Context, DiffOptions, Layout, Whitespace};
 use crate::git::{Change, DiffSource, Discard};
 use crate::hunks::{self, Apply, FileDiff, Pick, Side, Take};
+use crate::keymap::CommandId;
 use crate::operation::Operation;
 use crate::shell::KeyRefs;
 use crate::shell::details::pane_header;
@@ -1072,7 +1073,7 @@ fn history_pair(shown: Shown, squeeze: Squeeze) -> impl IntoElement {
         .child(controls::segment_button(
             (Icon::Clock, "History"),
             shown.history,
-            "File history ⇧⌘H",
+            || SharedString::from(crate::prefs::hinted("File history", CommandId::FileHistory)),
             said("Show history", "History"),
             why,
             move || squeeze.compact.get(),
@@ -1081,7 +1082,7 @@ fn history_pair(shown: Shown, squeeze: Squeeze) -> impl IntoElement {
         .child(controls::segment_button(
             (Icon::List, "Blame"),
             element_ref(),
-            "Blame ⇧⌘B",
+            || SharedString::from(crate::prefs::hinted("Blame", CommandId::Blame)),
             said("Show blame", "Blame"),
             why,
             move || squeeze.compact.get(),
@@ -1273,8 +1274,8 @@ fn keys(shown: Shown, dv: ComponentRef<DiffView>) {
             }
         }
     };
-    on_key_with("alt+down", options(), move |_| go(1));
-    on_key_with("alt+up", options(), move |_| go(-1));
+    super::keys::bind(CommandId::DiffNextHunk, options(), move || go(1));
+    super::keys::bind(CommandId::DiffPreviousHunk, options(), move || go(-1));
     let act = move |apply: Apply| {
         if quiet() || store.busy.get_untracked() {
             return;
@@ -1290,9 +1291,9 @@ fn keys(shown: Shown, dv: ComponentRef<DiffView>) {
             act_on_hunk(shown, n, apply, false);
         }
     };
-    on_key_with("s", options(), move |_| act(Apply::Stage));
-    on_key_with("u", options(), move |_| act(Apply::Unstage));
-    on_key_with("mod+backspace", options(), move |_| act(Apply::Discard));
+    super::keys::bind(CommandId::DiffStage, options(), move || act(Apply::Stage));
+    super::keys::bind(CommandId::DiffUnstage, options(), move || act(Apply::Unstage));
+    super::keys::bind(CommandId::DiffDiscard, options(), move || act(Apply::Discard));
 }
 
 pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {

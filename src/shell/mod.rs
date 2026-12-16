@@ -12,6 +12,7 @@ mod file_view;
 mod github;
 mod history;
 mod insights;
+pub(crate) mod keys;
 mod menu_bar;
 mod palette;
 mod prompt;
@@ -20,6 +21,7 @@ mod rail;
 #[cfg(debug_assertions)]
 mod scene;
 mod settings;
+mod shortcuts;
 mod sidebar;
 mod stash;
 mod toolbar;
@@ -224,9 +226,8 @@ pub fn window() -> impl IntoElement {
     provide_context(geometry);
     // The app's accent is the shown repository's colour (its pick, else the
     // one its name gives; Blue with none open).
-    let accent_of = move |id: Option<u64>| {
-        id.and_then(|id| ws.get(id)).map_or_else(crate::ui::theme::Accent::default, |r| prefs.accent_for(r.store))
-    };
+    let accent_of =
+        move |id: Option<u64>| id.and_then(|id| ws.get(id)).map_or_else(crate::ui::theme::Accent::default, |r| prefs.accent_for(r.store));
     let installed = stored(untracked(|| accent_of(ws.active.get())));
     // Whatever the root installed before the workspace existed, the shown
     // tab's colour is the one in the tokens from here on: `installed` is
@@ -428,7 +429,13 @@ fn empty() -> impl IntoElement {
                     .child(button("Open repository…", Variant::Primary, Size::Lg, move || ws.pick()).element_ref(&open))
                     .child(button("Clone from GitHub…", Variant::Default, Size::Lg, move || ws.ask_clone())),
             )
-            .child(Type::Meta.apply(text("⌘O")).mt(zpx(8.0)))
+            .child(
+                Type::Meta
+                    .apply(text(move || {
+                        SharedString::from(crate::prefs::shortcut_label(crate::keymap::CommandId::OpenRepository).unwrap_or_default())
+                    }))
+                    .mt(zpx(8.0)),
+            )
             .child(view().flex_grow(2.0)),
     )
 }
@@ -602,8 +609,8 @@ fn in_progress_banner(store: Store, refocus: Stored<bool>) -> impl IntoElement {
     // Disabled, its tooltip says why: "Resolve 3 files first".
     let tip = move || {
         SharedString::from(match left() {
-            0 if done() => "Done (⌘↩)".to_owned(),
-            0 => format!("Continue the {} (⌘↩)", noun()),
+            0 if done() => crate::prefs::hinted("Done", crate::keymap::CommandId::Commit),
+            0 => crate::prefs::hinted(&format!("Continue the {}", noun()), crate::keymap::CommandId::Commit),
             1 => "Resolve 1 file first".to_owned(),
             n => format!("Resolve {n} files first"),
         })

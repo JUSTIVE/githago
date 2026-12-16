@@ -324,6 +324,11 @@ pub fn with_hint(control: impl IntoElement, tip: impl Into<SharedString>) -> Vie
     view().tooltip(hint(tip)).child(control)
 }
 
+/// [`with_hint`] whose words follow `tip` (a shortcut the user can change).
+pub fn with_hint_bound(control: impl IntoElement, tip: impl Fn() -> SharedString + 'static) -> View {
+    view().tooltip(hint_bound(tip)).child(control)
+}
+
 /// A dock action whose label follows `label` (what it would do now),
 /// read by screen readers and shown as its tooltip with `shortcut`;
 /// disabled while `disabled` holds.
@@ -332,7 +337,7 @@ pub fn with_hint(control: impl IntoElement, tip: impl Into<SharedString>) -> Vie
 pub fn tool_button_why(
     glyph: Icon,
     label: impl Fn() -> SharedString + Copy + 'static,
-    shortcut: &'static str,
+    shortcut: impl Fn() -> Option<String> + 'static,
     why: impl Fn() -> Option<String> + 'static,
     disabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
@@ -340,9 +345,13 @@ pub fn tool_button_why(
     let button = icon_button_sized(glyph, label(), IconSize::Dock, on_press).accessibility_label(move || Some(label())).disabled(disabled);
     view()
         .tooltip(hint_bound(move || {
+            let words = match shortcut() {
+                Some(key) => format!("{} ({key})", label()),
+                None => label().to_string(),
+            };
             SharedString::from(match why() {
-                Some(why) => format!("{} ({shortcut}) · {why}", label()),
-                None => format!("{} ({shortcut})", label()),
+                Some(why) => format!("{words} · {why}"),
+                None => words,
             })
         }))
         .child(button)
@@ -715,7 +724,7 @@ pub fn segment_compact(
 pub fn segment_button(
     (glyph, label): (Icon, &'static str),
     at: ElementRef,
-    hint: &'static str,
+    hint: impl Fn() -> SharedString + 'static,
     said: impl Fn() -> SharedString + 'static,
     why_not: impl Fn() -> Option<SharedString> + Copy + 'static,
     compact: impl Fn() -> bool + Copy + 'static,
@@ -724,7 +733,7 @@ pub fn segment_button(
     view()
         .tooltip(hint_bound(move || match why_not() {
             Some(why) => SharedString::from(format!("{label} · {why}")),
-            None => SharedString::from(hint),
+            None => hint(),
         }))
         .child(
             base_button()
@@ -2604,6 +2613,15 @@ pub fn setting(label: &'static str, description: Option<&'static str>, control: 
         .child(control)
 }
 
+/// [`setting`] whose description follows `description` (it names keys the
+/// user can change).
+pub fn setting_bound(label: &'static str, description: impl Fn() -> SharedString + 'static, control: impl IntoElement) -> View {
+    view()
+        .gap(zpx(8.0))
+        .child(view().gap(zpx(4.0)).child(Type::Heading.apply(text(label))).child(Type::Meta.apply(text(description))))
+        .child(control)
+}
+
 /// A segmented choice of a few options (Appearance, Fetch automatically):
 /// one Tab stop whose arrows move and choose, one `secondary` fill that
 /// slides to the chosen segment. `options` are a glyph (or none), the
@@ -2803,7 +2821,12 @@ pub fn swatch(accent: t::Accent, selected: impl Fn() -> bool + Copy + 'static, o
 /// filled with `resolved`, its label in the colour for it, a check
 /// growing in where the disc was (so the choice is not shown by colour
 /// alone). Named "Auto, Violet".
-pub fn swatch_auto(resolved: t::Accent, test_id: &str, selected: impl Fn() -> bool + Copy + 'static, on_choose: impl Fn() + 'static) -> impl IntoElement {
+pub fn swatch_auto(
+    resolved: t::Accent,
+    test_id: &str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_choose: impl Fn() + 'static,
+) -> impl IntoElement {
     let check = motion();
     let first = stored(true);
     effect(move || {
@@ -2855,13 +2878,7 @@ pub fn swatch_auto(resolved: t::Accent, test_id: &str, selected: impl Fn() -> bo
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .child(
-                    view()
-                        .size(zpx(10.0))
-                        .rounded_full()
-                        .bg(move || resolved.swatch())
-                        .style_when(selected, Styled::hidden),
-                )
+                .child(view().size(zpx(10.0)).rounded_full().bg(move || resolved.swatch()).style_when(selected, Styled::hidden))
                 .child(
                     view()
                         .absolute()
@@ -3065,7 +3082,11 @@ impl RailFold {
 /// The rail's fold control at its foot: an SM icon button whose chevron
 /// points the way the rail would go (left to fold, right to unfold),
 /// turning as it does; "Collapse repositories" or "Expand repositories".
-pub fn fold_toggle(collapsed: impl Fn() -> bool + Copy + 'static, on_press: impl Fn() + 'static) -> View {
+pub fn fold_toggle(
+    collapsed: impl Fn() -> bool + Copy + 'static,
+    shortcut: impl Fn() -> Option<String> + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
     let angle = animated_value(if untracked(collapsed) { 0.0 } else { 180.0 });
     effect(move || {
         let to = if collapsed() { 0.0 } else { 180.0 };
@@ -3076,13 +3097,20 @@ pub fn fold_toggle(collapsed: impl Fn() -> bool + Copy + 'static, on_press: impl
         }
     });
     let label = move || SharedString::from(if collapsed() { "Expand repositories" } else { "Collapse repositories" });
-    view().tooltip(hint_bound(move || SharedString::from(format!("{} (⌃⌘S)", label())))).child(
-        icon_frame(SharedString::default(), IconSize::Sm)
-            .accessibility_label(move || Some(label()))
-            .cursor_pointer()
-            .on_press(on_press)
-            .child(icon(Icon::ChevronRight, size::GLYPH_SM).bind_transform(nsh_core::TransformKind::Rotate, &angle)),
-    )
+    view()
+        .tooltip(hint_bound(move || {
+            SharedString::from(match shortcut() {
+                Some(key) => format!("{} ({key})", label()),
+                None => label().to_string(),
+            })
+        }))
+        .child(
+            icon_frame(SharedString::default(), IconSize::Sm)
+                .accessibility_label(move || Some(label()))
+                .cursor_pointer()
+                .on_press(on_press)
+                .child(icon(Icon::ChevronRight, size::GLYPH_SM).bind_transform(nsh_core::TransformKind::Rotate, &angle)),
+        )
 }
 
 /// A footer row of the rail (Open repository, Settings): a 24 pt
@@ -3092,15 +3120,13 @@ pub fn fold_toggle(collapsed: impl Fn() -> bool + Copy + 'static, on_press: impl
 pub fn rail_item(
     glyph: Icon,
     label: &'static str,
-    hint: &'static str,
+    hint: impl Fn() -> SharedString + 'static,
     selected: impl Fn() -> bool + Copy + 'static,
     fold: RailFold,
     at: ElementRef,
     on_press: impl Fn() + 'static,
 ) -> View {
-    view()
-        .tooltip(hint_if(move || SharedString::from(hint), move || fold.narrow.get()))
-        .child(rail_row(glyph, label, selected, fold, on_press).element_ref(&at))
+    view().tooltip(hint_if(hint, move || fold.narrow.get())).child(rail_row(glyph, label, selected, fold, on_press).element_ref(&at))
 }
 
 fn rail_row(
@@ -3535,7 +3561,24 @@ pub fn search_field_hinted(
     on_change: impl Fn(String) + Copy + 'static,
     field: ElementRef,
 ) -> View {
-    let focused = signal(false);
+    search_field_with(placeholder, name, hint, value, on_change, field, true, signal(false))
+}
+
+/// [`search_field_hinted`] that takes the keyboard as it appears only when
+/// `auto_focus` (a field on a page the user chose by arrows must not take
+/// the keyboard from the list), and says through `focused` whether it has
+/// it now.
+#[allow(clippy::too_many_arguments)]
+pub fn search_field_with(
+    placeholder: impl Fn() -> SharedString + 'static,
+    name: impl Fn() -> SharedString + 'static,
+    hint: impl Fn() -> Option<SharedString> + 'static,
+    value: impl Fn() -> String + Copy + 'static,
+    on_change: impl Fn(String) + Copy + 'static,
+    field: ElementRef,
+    auto_focus: bool,
+    focused: Signal<bool>,
+) -> View {
     let input = tracks_editing(input())
         .element_ref(&field)
         .value(value)
@@ -3547,7 +3590,7 @@ pub fn search_field_hinted(
         .caret_color(|| color(theme().primary))
         .submit_behavior(SubmitBehavior::Submit)
         // It appears because the user asked to search (⌘F, the palette).
-        .auto_focus(true)
+        .auto_focus(auto_focus)
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         .h(zpx(size::MD))
@@ -4100,4 +4143,283 @@ pub fn zoom_pill(label: impl Fn() -> SharedString + 'static) -> View {
         .accessibility_elements_hidden(true)
         .test_id("zoom-pill")
         .child(Type::Title.apply(text(label)).tabular_nums().text_color(t::dock_fg))
+}
+
+/// What a key cell of the Shortcuts page shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyCell {
+    /// A key as menus write it (`⇧⌘P`), Medium while it differs from the
+    /// default.
+    Rest { label: SharedString, changed: bool },
+    /// The command has no key: `None`, muted.
+    Unbound,
+    /// Waiting for keys: *Type shortcut* breathing, or the modifiers held so
+    /// far (`⇧⌘…`).
+    Recording { held: Option<String> },
+}
+
+/// One key cell (docs/design/shortcuts.md, 3.2): a flat `secondary` fill,
+/// SM tall, `radius-md`; `input` while its row is `hot`; while recording a
+/// `background` fill in the accent ring. Not a Tab stop and not a button:
+/// the row is both. A new label rises in (not the first).
+pub fn keycap(cell: impl Fn() -> KeyCell + Copy + 'static, hot: impl Fn() -> bool + Copy + 'static) -> View {
+    let recording = move || matches!(cell(), KeyCell::Recording { .. });
+    let first = stored(true);
+    view()
+        .h(zpx(size::SM))
+        .px(zpx(8.0))
+        .min_w(zpx(40.0))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(radius::md)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .bg(move || {
+            if recording() {
+                theme().background
+            } else if hot() {
+                theme().input
+            } else {
+                theme().secondary
+            }
+        })
+        .style_with(move |s| if recording() { focus_ring(s).min_w(px(t::zf(112.0))) } else { s })
+        .child(dynamic(move || {
+            let shown = cell();
+            let animate = !first.replace(false);
+            untracked(|| match shown {
+                KeyCell::Rest { label, changed } => {
+                    let words = Type::Body
+                        .apply(text(label))
+                        .tabular_nums()
+                        .text_color(move || theme().foreground)
+                        .style_with(move |s| if changed { s.font_weight(FontWeight::MEDIUM) } else { s });
+                    if animate {
+                        let arrive = motion().entering(motion::rise());
+                        words.bind_motion(&arrive).into_element()
+                    } else {
+                        words.into_element()
+                    }
+                }
+                KeyCell::Unbound => Type::Body.apply(text("None")).text_color(move || theme().muted_foreground).into_element(),
+                KeyCell::Recording { held: None } => {
+                    let breath = motion();
+                    if reduce_motion() {
+                        breath.value(MotionChannel::Opacity).set(1.0);
+                    } else {
+                        breath.play(motion::breath());
+                    }
+                    Type::Meta.apply(text("Type shortcut")).text_color(move || theme().muted_foreground).bind_motion(&breath).into_element()
+                }
+                KeyCell::Recording { held: Some(held) } => view()
+                    .flex_row()
+                    .child(Type::Body.apply(text(held)).font_weight(FontWeight::MEDIUM).text_color(move || theme().foreground))
+                    .child(Type::Body.apply(text("…")).text_color(move || theme().muted_foreground))
+                    .into_element(),
+            })
+        }))
+}
+
+/// A line under a shortcut's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowLine {
+    /// The key is another command's: Replace or Cancel.
+    Conflict { text: SharedString, replace: SharedString },
+    /// The key cannot be used; the recorder keeps listening.
+    Blocked { text: SharedString },
+    /// Something to know about a key that works.
+    Note { text: SharedString },
+}
+
+/// What a [`shortcut_row`] says.
+pub struct ShortcutRow {
+    /// The command's stable name.
+    pub label: SharedString,
+    /// One cell per key, or one unbound or recording cell.
+    pub cells: Memo<Vec<KeyCell>>,
+    /// `Some("⌘K")` while the keys differ from the default (`"None"` for a
+    /// default with no key): the Reset button's words.
+    pub default_label: Memo<Option<SharedString>>,
+    /// `Fetch, Shift Command F`.
+    pub spoken: Memo<SharedString>,
+    /// Said for Reset: `Reset Fetch to Shift Command F`.
+    pub reset_spoken: Memo<SharedString>,
+    pub at: ElementRef,
+}
+
+/// What a [`shortcut_row`] follows.
+pub struct RowState {
+    /// The row has the keyboard: its selection fill and ring.
+    pub focused: Memo<bool>,
+    /// The list's one Tab stop.
+    pub stop: Memo<bool>,
+    /// Its cell is waiting for keys: every key is the recorder's.
+    pub recording: Memo<bool>,
+    /// The selection wash that shows once on a replaced row.
+    pub flash: Memo<bool>,
+    pub line: Memo<Option<RowLine>>,
+}
+
+/// What a [`shortcut_row`] does.
+#[allow(clippy::struct_field_names)]
+pub struct RowActions {
+    pub on_record: Rc<dyn Fn()>,
+    pub on_reset: Rc<dyn Fn()>,
+    pub on_remove: Rc<dyn Fn()>,
+    pub on_replace: Rc<dyn Fn()>,
+    pub on_cancel: Rc<dyn Fn()>,
+    pub on_key_down: Rc<dyn Fn(&KeyEvent)>,
+    pub on_key_up: Rc<dyn Fn(&KeyEvent)>,
+    pub on_focus: Rc<dyn Fn()>,
+    pub on_blur: Rc<dyn Fn()>,
+}
+
+/// A command of the Shortcuts page: 32 tall, its name (Body) on the page's
+/// spine, then Reset (only while changed) and its key cells, right-aligned;
+/// the fills bleed 8 past the spine. A press, or Return or Space on it,
+/// records a new key. With a line (a conflict, a blocked key, a note) it
+/// grows under the name, inside the same `selection` fill.
+pub fn shortcut_row(row: ShortcutRow, state: RowState, act: RowActions) -> View {
+    let hot = signal(false);
+    let ShortcutRow { label, cells, default_label, spoken, reset_spoken, at } = row;
+    let RowState { focused, stop, recording, flash, line } = state;
+    let RowActions { on_record, on_reset, on_remove, on_replace, on_cancel, on_key_down, on_key_up, on_focus, on_blur } = act;
+    let replace_at = element_ref();
+    let first_line = stored(true);
+    // The Replace button takes the keyboard as the conflict line opens.
+    effect(move || {
+        if matches!(line.get(), Some(RowLine::Conflict { .. })) && !first_line.replace(false) {
+            set_timeout(Duration::ZERO, move || replace_at.focus());
+        }
+        first_line.replace(false);
+    });
+    let focus_fill = selection_fill(move || focused.get(), move || focused.get());
+    let wash = selection_fill(move || flash.get(), || false);
+    let reset = {
+        let on_reset = on_reset.clone();
+        when(
+            move || default_label.get().is_some(),
+            move || {
+                let arrive = motion().entering(motion::rise());
+                let on_reset = on_reset.clone();
+                button(
+                    move || SharedString::from(format!("Reset to {}", default_label.get().unwrap_or_default())),
+                    Variant::Ghost,
+                    Size::Xs,
+                    move || on_reset(),
+                )
+                .focusable(false)
+                .accessibility_label(move || Some(reset_spoken.get()))
+                .bind_motion(&arrive)
+            },
+        )
+    };
+    let caps = view().flex_row().items_center().justify_end().gap(zpx(4.0)).flex_shrink_0().min_w(zpx(112.0)).child(each(
+        move || cells.get().into_iter().enumerate().collect::<Vec<_>>(),
+        |(i, _): &(usize, KeyCell)| *i,
+        move |item, _| {
+            let at = item.get_untracked().0;
+            keycap(move || cells.with(|c| c.get(at).cloned().unwrap_or(KeyCell::Unbound)), move || hot.get())
+        },
+    ));
+    let name = Type::Body.apply(text(label)).truncate().flex_1().min_w(px(0.0)).text_color(move || theme().foreground);
+    let top = view().flex_row().items_center().gap(zpx(8.0)).min_h(zpx(32.0)).child(name).child(reset).child(caps);
+    let line_view = dynamic(move || match line.get() {
+        None => view().into_element(),
+        Some(shown) => {
+            let on_replace = on_replace.clone();
+            let on_cancel = on_cancel.clone();
+            untracked(|| row_line(shown, replace_at, on_replace, on_cancel).into_element())
+        }
+    });
+    view()
+        .element_ref(&at)
+        .relative()
+        .overflow_hidden()
+        .mx(zpx(-8.0))
+        .px(zpx(8.0))
+        .rounded(radius::md)
+        .cursor_pointer()
+        .role(AccessibilityRole::Button)
+        .optional_label(move || Some(spoken.get()))
+        .hint("Press to record a new shortcut")
+        .accessibility_actions(vec![
+            nsh_core::AccessibilityActionDef { name: "reset".into(), label: Some("Reset to default".into()) },
+            nsh_core::AccessibilityActionDef { name: "remove".into(), label: Some("Remove shortcut".into()) },
+        ])
+        .on_accessibility_action({
+            let on_record = on_record.clone();
+            move |a: &str| match a {
+                "reset" => on_reset(),
+                "remove" => on_remove(),
+                "activate" => on_record(),
+                _ => {}
+            }
+        })
+        .focusable(move || stop.get())
+        .on_press(move || {
+            // A conflict is settled by Replace or Cancel, not by a new recording.
+            if !recording.get_untracked() && !matches!(line.get_untracked(), Some(RowLine::Conflict { .. })) {
+                on_record();
+            }
+        })
+        .on_mouse_enter(move |_: &MouseEvent| hot.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hot.set(false))
+        .on_key_down(move |e: &KeyEvent| on_key_down(e))
+        .on_key_up(move |e: &KeyEvent| on_key_up(e))
+        .capture_keys(move || if recording.get() { KeyCapture::All } else { KeyCapture::None })
+        .on_focus(move || on_focus())
+        .on_blur(move || on_blur())
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(move || theme().secondary))
+        .child(focus_fill)
+        .child(wash)
+        .child(top)
+        .child(line_view)
+}
+
+fn row_line(line: RowLine, replace_at: ElementRef, on_replace: Rc<dyn Fn()>, on_cancel: Rc<dyn Fn()>) -> View {
+    let arrive = motion().entering(motion::rise());
+    let body = view().pb(zpx(8.0)).gap(zpx(8.0)).bind_motion(&arrive);
+    match line {
+        RowLine::Conflict { text: words, replace } => {
+            body.child(Type::Meta.apply(text(words)).text_color(move || theme().foreground).role(AccessibilityRole::Alert)).child(
+                view()
+                    .flex_row()
+                    .gap(zpx(8.0))
+                    .child(
+                        button("Replace", Variant::Primary, Size::Sm, move || on_replace())
+                            .element_ref(&replace_at)
+                            .accessibility_label(replace),
+                    )
+                    .child(button("Cancel", Variant::Ghost, Size::Sm, move || on_cancel())),
+            )
+        }
+        RowLine::Blocked { text: words } => {
+            body.child(Type::Meta.apply(text(words)).text_color(move || theme().destructive).role(AccessibilityRole::Alert))
+        }
+        RowLine::Note { text: words } => body.child(Type::Meta.apply(text(words)).text_color(move || theme().muted_foreground)),
+    }
+}
+
+/// A command of the Shortcuts page whose key cannot change (FIXED): the
+/// same 32 pt row, its keys muted Meta with no cell, and the reason in
+/// Meta after the name. No hover, not focusable.
+pub fn fixed_row(label: &'static str, keys: &'static str, reason: &'static str, spoken: &'static str) -> View {
+    view()
+        .mx(zpx(-8.0))
+        .px(zpx(8.0))
+        .h(zpx(32.0))
+        .flex_row()
+        .items_center()
+        .gap(zpx(8.0))
+        .label(format!("{label}, {spoken}, can't be changed, {reason}"))
+        .hint("Can't be changed")
+        .child(Type::Body.apply(text(label)).truncate().min_w(px(0.0)).text_color(move || theme().foreground))
+        .child(Type::Meta.apply(text(reason)).truncate().flex_shrink_0().text_color(move || theme().muted_foreground))
+        .child(view().flex_1())
+        .child(Type::Meta.apply(text(keys)).flex_shrink_0().tabular_nums().text_color(move || theme().muted_foreground))
 }

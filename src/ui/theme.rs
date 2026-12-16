@@ -992,11 +992,21 @@ mod tests {
             // Ten colours a person tells apart, and none a status colour.
             for (i, a) in Accent::ALL.iter().enumerate() {
                 for b in &Accent::ALL[i + 1..] {
-                    let d = oklab(&at(&format!("accent-{}", a.key()))).iter().zip(oklab(&at(&format!("accent-{}", b.key())))).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt();
+                    let d = oklab(&at(&format!("accent-{}", a.key())))
+                        .iter()
+                        .zip(oklab(&at(&format!("accent-{}", b.key()))))
+                        .map(|(x, y)| (x - y).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
                     assert!(d >= 0.06, "{a:?} and {b:?} in {appearance}: {d:.3} apart");
                 }
                 for status in ["added", "modified", "deleted"] {
-                    let d = oklab(&at(&format!("accent-{}", a.key()))).iter().zip(oklab(&at(status))).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt();
+                    let d = oklab(&at(&format!("accent-{}", a.key())))
+                        .iter()
+                        .zip(oklab(&at(status)))
+                        .map(|(x, y)| (x - y).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
                     assert!(d >= 0.07, "{a:?} and {status} in {appearance}: {d:.3} apart");
                 }
             }

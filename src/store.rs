@@ -491,6 +491,9 @@ pub struct Focusing {
     /// The keyboard is in the details pane: Escape brings it back to the
     /// history before it clears the selection.
     pub in_details: Stored<bool>,
+    /// How many file lists have the keyboard (tracked: the history's keys
+    /// are not bound while any does, `shell::keys::bind_while`).
+    pub lists: Signal<usize>,
     /// A diff opened by Space in the history: its Back takes the keyboard,
     /// and closing it gives the keyboard back to the history.
     pub from_history: Stored<bool>,
@@ -807,6 +810,7 @@ impl Store {
                     instant: stored(false),
                     details: signal(0),
                     in_details: stored(false),
+                    lists: signal(0),
                     from_history: stored(false),
                 },
                 Progress {

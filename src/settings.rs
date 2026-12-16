@@ -178,11 +178,12 @@ pub enum Page {
     Repositories,
     Git,
     GitHub,
+    Shortcuts,
 }
 
 impl Page {
     /// In the order the list shows them.
-    pub const ALL: [Page; 4] = [Page::Appearance, Page::Repositories, Page::Git, Page::GitHub];
+    pub const ALL: [Page; 5] = [Page::Appearance, Page::Repositories, Page::Git, Page::GitHub, Page::Shortcuts];
 
     /// The page's name in the list, and its title.
     pub fn title(self) -> &'static str {
@@ -191,6 +192,7 @@ impl Page {
             Page::Repositories => "Repositories",
             Page::Git => "Git",
             Page::GitHub => "GitHub",
+            Page::Shortcuts => "Shortcuts",
         }
     }
 
@@ -337,9 +339,7 @@ pub mod sidebar {
     /// [`DEFAULT`].
     pub fn clamp(w: f32, row: Option<f32>) -> f32 {
         let w = if w.is_finite() { w } else { DEFAULT };
-        let cap = row
-            .filter(|r| r.is_finite())
-            .map_or(MAX, |r| (r - side_pane::MIN - side_pane::HISTORY_MIN).clamp(MIN, MAX));
+        let cap = row.filter(|r| r.is_finite()).map_or(MAX, |r| (r - side_pane::MIN - side_pane::HISTORY_MIN).clamp(MIN, MAX));
         w.clamp(MIN, cap)
     }
 }
@@ -614,10 +614,7 @@ mod tests {
         let (settings, note) = Settings::load(&file);
         assert_eq!(note, None, "one bad value never breaks the file");
         assert_eq!(settings.pull, PullStrategy::Rebase);
-        assert_eq!(
-            settings.repo_accents,
-            BTreeMap::from([("/a".to_owned(), Accent::Teal), ("/d".to_owned(), Accent::Graphite)])
-        );
+        assert_eq!(settings.repo_accents, BTreeMap::from([("/a".to_owned(), Accent::Teal), ("/d".to_owned(), Accent::Graphite)]));
         std::fs::write(&file, r#"{"repo_accents":["teal"]}"#).unwrap();
         assert_eq!(Settings::load(&file), (Settings::default(), None), "not a map: every repository on Auto");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
@@ -643,7 +640,9 @@ mod tests {
         let file = temp("sidebar");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         assert_eq!(Settings::default().sidebar_width, sidebar::DEFAULT);
-        for (written, read) in [("100", sidebar::MIN), ("5000", sidebar::MAX), ("-3.5", sidebar::MIN), ("301.5", 301.5), (r#""wide""#, 236.0), ("null", 236.0)] {
+        for (written, read) in
+            [("100", sidebar::MIN), ("5000", sidebar::MAX), ("-3.5", sidebar::MIN), ("301.5", 301.5), (r#""wide""#, 236.0), ("null", 236.0)]
+        {
             std::fs::write(&file, format!(r#"{{"sidebar_width":{written}}}"#)).unwrap();
             assert_eq!(Settings::load(&file).0.sidebar_width, read, "{written}");
         }

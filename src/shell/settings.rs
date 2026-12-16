@@ -13,12 +13,13 @@ use nsh_core::prelude::*;
 
 use crate::git::PullStrategy;
 use crate::github::SignIn;
+use crate::keymap::CommandId;
 use crate::prefs::{Prefs, prefs};
 use crate::settings::{AUTO_FETCH_MINUTES, Appearance, AuthorDisplay, GraphColors, Page};
 use crate::store::Load;
 use crate::ui::controls::{
     Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, page_list, radio, remote_row, repository_row, setting,
-    settings_page as page, swatch, swatch_auto, switch, tool_button, with_hint,
+    setting_bound, settings_page as page, swatch, swatch_auto, switch, tool_button, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
@@ -35,6 +36,7 @@ fn glyph(page: Page) -> Icon {
         Page::Repositories => Icon::Folder,
         Page::Git => Icon::Branch,
         Page::GitHub => Icon::Github,
+        Page::Shortcuts => Icon::Keyboard,
     }
 }
 
@@ -51,6 +53,10 @@ pub fn settings_page() -> impl IntoElement {
     // repository's handlers also stand down (`Prefs::shown`). A dialog
     // open over it closes first.
     on_key("escape", move |_| {
+        // A shortcut being recorded is Escape's own (Settings ▸ Shortcuts).
+        if prefs.recording.get_untracked() {
+            return;
+        }
         if let Some(store) = ws.current().map(|r| r.store)
             && (prompt_moves.leaving(store) || prompt_moves.close(store))
         {
@@ -103,6 +109,7 @@ pub fn settings_page() -> impl IntoElement {
                 Page::Repositories => repositories(prefs, ws),
                 Page::Git => git(prefs, ws),
                 Page::GitHub => github(prefs),
+                Page::Shortcuts => super::shortcuts::shortcuts(prefs),
             };
             scroll()
                 .flex_1()
@@ -139,6 +146,22 @@ fn note(prefs: Prefs) -> impl IntoElement {
             Type::Meta.apply(text(move || SharedString::from(message().unwrap_or_default()))).mt(zpx(8.0)).bind_motion(&arrive)
         },
     )
+}
+
+/// What Zoom says of its keys, written from the three zoom commands' first
+/// keys (tracked): the ones that have one.
+fn zoom_description() -> SharedString {
+    let key = crate::prefs::shortcut_label;
+    let steps: Vec<String> = [CommandId::ZoomIn, CommandId::ZoomOut].into_iter().filter_map(key).collect();
+    let steps = match steps.as_slice() {
+        [a, b] => Some(format!("{a} and {b} step through these")),
+        [a] => Some(format!("{a} steps through these")),
+        _ => None,
+    };
+    let actual = key(CommandId::ActualSize).map(|a| format!("{a} is 100%"));
+    let rest: Vec<String> = steps.into_iter().chain(actual).collect();
+    let words = "Makes everything in the window larger or smaller.";
+    if rest.is_empty() { words.into() } else { format!("{words} {}.", rest.join("; ")).into() }
 }
 
 fn appearance(prefs: Prefs) -> View {
@@ -209,7 +232,7 @@ fn appearance(prefs: Prefs) -> View {
         note(prefs),
         [
             view().child(looks),
-            setting("Zoom", Some("Makes everything in the window larger or smaller. ⌘+ and ⌘− step through these; ⌘0 is 100%."), zoom_mode),
+            setting_bound("Zoom", zoom_description, zoom_mode),
             setting("Author column", Some("How authors appear in the commit history."), author_mode),
             setting("Graph colors", Some("What a color in the commit graph follows: its lane, its branch, or its author."), colors_mode),
             view().child(stashes),
@@ -530,12 +553,20 @@ fn accent_row(prefs: Prefs, store: crate::store::Store, name: &str, dir: &std::p
     };
     let swatches = t::Accent::ALL.into_iter().map({
         let choose_hue = choose_hue.clone();
-        move |a| swatch(a, move || picked() == Some(a), { let choose_hue = choose_hue.clone(); move || choose_hue(a) }).into_element()
+        move |a| {
+            swatch(a, move || picked() == Some(a), {
+                let choose_hue = choose_hue.clone();
+                move || choose_hue(a)
+            })
+            .into_element()
+        }
     });
-    let words = move || SharedString::from(match picked() {
-        Some(a) => a.name().to_owned(),
-        None => format!("Auto · {}", resolved.name()),
-    });
+    let words = move || {
+        SharedString::from(match picked() {
+            Some(a) => a.name().to_owned(),
+            None => format!("Auto · {}", resolved.name()),
+        })
+    };
     // Under the name: the monogram's width and the gap after it.
     view()
         .flex_row()
@@ -553,14 +584,7 @@ fn accent_row(prefs: Prefs, store: crate::store::Store, name: &str, dir: &std::p
                 .child(auto)
                 .children(swatches.collect::<Vec<_>>()),
         )
-        .child(
-            Type::Meta
-                .apply(text(words))
-                .truncate()
-                .min_w(px(0.0))
-                .ml(zpx(12.0))
-                .accessibility_elements_hidden(true),
-        )
+        .child(Type::Meta.apply(text(words)).truncate().min_w(px(0.0)).ml(zpx(12.0)).accessibility_elements_hidden(true))
 }
 
 fn git(prefs: Prefs, ws: Workspace) -> View {

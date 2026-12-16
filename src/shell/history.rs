@@ -14,6 +14,7 @@ use crate::entrance;
 use crate::find::{self, Author, Branches};
 use crate::git::{Change, DiffSource, RefKind};
 use crate::graph::{self, Row, Seg};
+use crate::keymap::CommandId;
 use crate::prefs::Prefs;
 use crate::settings::{AuthorDisplay, HistoryColumns, history_cols};
 use crate::store::{Store, commits_text, store};
@@ -1693,28 +1694,48 @@ fn commit_list(
     };
     // A page: the rows wholly in view, less one kept for context.
     let page = move || visible.with(|v| v.map_or(10, |(a, b)| (b - a).max(1))) as isize;
-    let bind = move |key: &'static str, f: Box<dyn Fn()>| {
-        on_key_with(key, keys, move |_| {
+    // The same, tracked: the history binds its keys only while it is
+    // browsing, so the file view's and the diff's keys on the same
+    // combinations are never under a newer binding of the history's
+    // (see keys::bind_while).
+    let live = move || {
+        !prefs.shown.get()
+            && store.prompt.with(Option::is_none)
+            && store.diff.with(Option::is_none)
+            && store.inspect().open.with(Option::is_none)
+            && !super::palette::is_open()
+    };
+    // A file list with the keyboard has its own ↑ / ↓: only the history's
+    // single steps give way to it; a page, the first and the last row
+    // still move the history's selection, as before the keymap.
+    let stepping = move || live() && store.focus().lists.get() == 0;
+    let bind_step = move |id: CommandId, f: std::rc::Rc<dyn Fn()>| {
+        super::keys::bind_while(id, keys, stepping, move || {
             if browsing() {
                 f();
             }
         });
     };
-    bind("down", Box::new(move || store.step_selection(1)));
-    bind("up", Box::new(move || store.step_selection(-1)));
-    bind("pagedown", Box::new(move || store.step_selection(page())));
-    bind("pageup", Box::new(move || store.step_selection(-page())));
-    bind("mod+down", Box::new(move || store.select_end(true)));
-    bind("end", Box::new(move || store.select_end(true)));
+    let bind = move |id: CommandId, f: std::rc::Rc<dyn Fn()>| {
+        super::keys::bind_while(id, keys, live, move || {
+            if browsing() {
+                f();
+            }
+        });
+    };
+    bind_step(CommandId::HistoryNext, std::rc::Rc::new(move || store.step_selection(1)));
+    bind_step(CommandId::HistoryPrevious, std::rc::Rc::new(move || store.step_selection(-1)));
+    bind(CommandId::HistoryPageDown, std::rc::Rc::new(move || store.step_selection(page())));
+    bind(CommandId::HistoryPageUp, std::rc::Rc::new(move || store.step_selection(-page())));
+    bind(CommandId::HistoryLast, std::rc::Rc::new(move || store.select_end(true)));
     let first = move || {
         store.select_end(false);
         if store.selected.with_untracked(Option::is_none) {
             list.scroll_to_index(0, percentage(0.0), px(0.0), false);
         }
     };
-    bind("mod+up", Box::new(first));
-    bind("home", Box::new(first));
-    on_key_with("enter", keys, move |_| {
+    bind(CommandId::HistoryFirst, std::rc::Rc::new(first));
+    super::keys::bind_while(CommandId::HistoryOpenDetails, keys, live, move || {
         // Only while the history has the keyboard: elsewhere Return is
         // the focused control's. Into the details' files (a stash's, on its
         // row).
@@ -1727,7 +1748,7 @@ fn commit_list(
         }
     });
     // ⌘⌫ drops the selected stash, as on the sidebar's row.
-    on_key_with("mod+backspace", keys, move |_| {
+    super::keys::bind_while(CommandId::HistoryDropStash, keys, live, move || {
         if !(focused.get_untracked() && browsing()) {
             return;
         }
@@ -1735,7 +1756,7 @@ fn commit_list(
             super::stash::confirm_drop_in(store, id, true);
         }
     });
-    on_key_with("space", keys, move |_| {
+    super::keys::bind_while(CommandId::HistoryWholeDiff, keys, live, move || {
         if !(focused.get_untracked() && browsing()) {
             return;
         }

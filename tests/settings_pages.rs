@@ -53,7 +53,7 @@ fn settings_pages_remember_the_last_and_move_by_keyboard() -> Result<(), String>
     app.press_key("mod+,")?;
     app.wait_for_within("role:region[Appearance]", WAIT)?;
     assert!(app.screen().matches("role:tablist[Settings pages]")?);
-    for page in ["Appearance", "Repositories", "Git", "GitHub"] {
+    for page in ["Appearance", "Repositories", "Git", "GitHub", "Shortcuts"] {
         assert!(app.screen().matches(&format!("role:tab[{page}]"))?, "{page} in the list");
     }
     assert!(selected(&app, "role:tab[Appearance]")?);
@@ -77,16 +77,21 @@ fn settings_pages_remember_the_last_and_move_by_keyboard() -> Result<(), String>
     app.wait_for_within("role:radiogroup[Pull]", WAIT)?;
     assert!(!app.screen().matches("role:radiogroup[Appearance]")?);
 
-    // The keyboard is on the list's Git row: ↓ moves to GitHub, and stops
-    // there; ↑ goes back up.
+    // The keyboard is on the list's Git row: ↓ moves to GitHub, then to
+    // Shortcuts, and stops there; ↑ goes back up.
     app.wait(Duration::from_millis(300))?;
     app.press_key("down")?;
     app.wait_for_within("role:region[GitHub]", WAIT)?;
     app.wait_for_gone("role:radiogroup[Pull]", WAIT)?;
     assert!(selected(&app, "role:tab[GitHub]")?);
     app.press_key("down")?;
+    app.wait_for_within("role:region[Shortcuts]", WAIT)?;
+    assert!(selected(&app, "role:tab[Shortcuts]")?);
+    app.press_key("down")?;
     app.wait(Duration::from_millis(200))?;
-    assert!(app.screen().matches("role:region[GitHub]")?, "the last page stays");
+    assert!(app.screen().matches("role:region[Shortcuts]")?, "the last page stays");
+    app.press_key("up")?;
+    app.wait_for_within("role:region[GitHub]", WAIT)?;
     app.press_key("up")?;
     app.wait_for_within("role:region[Git]", WAIT)?;
     app.press_key("up")?;

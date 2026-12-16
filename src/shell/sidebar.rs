@@ -10,12 +10,13 @@ use nsh_core::prelude::*;
 
 use crate::actions::CommitAction;
 use crate::git::Ref;
+use crate::keymap::CommandId;
 use crate::shell::KeyRefs;
 use crate::shell::github;
 use crate::store::{RowFocus, Shared, Store, store};
 use crate::ui::controls::{
-    HeaderTabs, RowMeta, TabInto, empty_row, glide, keep_place_on_zoom, sidebar_row, sidebar_row_bound, sidebar_row_meta,
-    sidebar_row_meta_bound, skeleton, skeleton_bar, sticky_section_lazy, sticky_section_list, sidebar_field, with_double_click, with_hint,
+    HeaderTabs, RowMeta, TabInto, empty_row, glide, keep_place_on_zoom, sidebar_field, sidebar_row, sidebar_row_bound, sidebar_row_meta,
+    sidebar_row_meta_bound, skeleton, skeleton_bar, sticky_section_lazy, sticky_section_list, with_double_click, with_hint_bound,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
@@ -607,7 +608,7 @@ pub fn sidebar(edge: Edge) -> impl IntoElement {
     let (local_header, stashes_header) = (element_ref(), element_ref());
     let filter = element_ref();
     let prefs = crate::prefs::prefs();
-    on_key("alt+mod+f", move |_| {
+    super::keys::bind(CommandId::FilterBranches, KeyOptions::default(), move || {
         if !prefs.shown.get_untracked() {
             filter.focus();
         }
@@ -651,7 +652,9 @@ pub fn sidebar(edge: Edge) -> impl IntoElement {
                 .px(zpx(12.0))
                 .pt(zpx(12.0))
                 .pb(zpx(8.0))
-                .child(with_hint(sidebar_field("Filter", store.filter).pr(zpx(26.0)).element_ref(&filter), "Filter branches (⌘⌥F)"))
+                .child(with_hint_bound(sidebar_field("Filter", store.filter).pr(zpx(26.0)).element_ref(&filter), || {
+                    SharedString::from(crate::prefs::hinted("Filter branches", CommandId::FilterBranches))
+                }))
                 .child(
                     view()
                         .absolute()
