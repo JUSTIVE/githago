@@ -666,7 +666,10 @@ pub fn changes() -> impl IntoElement {
     let store = store();
     let prefs = crate::prefs::prefs();
     // ⌘↩ commits; while an operation is in progress, it continues it.
-    super::keys::bind(CommandId::Commit, KeyOptions::default(), move || {
+    // With the caret in the summary or the description too: nsh's default
+    // (`When::Auto`) gives Return-with-modifiers to a focused text input,
+    // which is exactly where the message is written.
+    super::keys::bind(CommandId::Commit, KeyOptions { when: nsh_core::keymap::When::Always, ..KeyOptions::default() }, move || {
         if prefs.shown.get_untracked() {
             return;
         }
