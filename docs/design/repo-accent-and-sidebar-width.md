@@ -580,9 +580,9 @@ its bottom border stays `border`.
 |---|---|---|---|---|---|
 | 1 | Tab press: the rail's selection fill slides | as 0.1.18 (unchanged) | `BASE` | at once | — |
 | 2 | Tab press: the accent tokens swap (`install_repo_accent`) | token swap in the **same commit as the pane** (frame N, §7.2), never in the press's commit | — | in the press's commit, with the pane (as today) | Keeps the slide's first frames clear (0.1.18 N) |
-| 3 | Tab press: the sidebar wash, old hue → new | `transition_colors` on a **wash underlay** (§7.2) | `FAST` 180, ease-out | 0 ms | A short colour change under the pane's fade, not a flash of `background` where the sidebar was |
+| 3 | Tab press: the sidebar wash, old hue → new | `transition_colors` on a **wash underlay** (§7.2), and on the toolbar's band under the title bar (0.1.32) | `RECOLOUR` 240, ease-in-out (0.1.34; was `FAST` ease-out) | 0 ms | A short colour change under the pane's fade, not a flash of `background` where the sidebar was |
 | 4 | Tab press: the new pane appears | as now: `motion().entering(fade())` | `FAST` | at once | — |
-| 5 | Accent swap: controls outside the pane (rail monograms do not change; Settings' controls when it is shown) | existing `transition_colors` | `INSTANT` | at once | — |
+| 5 | Accent swap: the rail (its strip, eyebrow, selection fill, the footer rows' icon squares) and controls outside the pane (rail monograms do not change; Settings' controls when it is shown) | `transition_colors` (§7.3) | rail: `RECOLOUR` 240, ease-in-out (0.1.34); others `INSTANT` | at once | Every surface that keeps living through the switch eases with the wash |
 | 6 | Settings: a swatch or Auto is picked | the check grows from 0.6 and fades in, the old one shrinks out (existing `swatch`; `swatch_auto` the same) | in `BASE` ease-out, out `FAST` ease-in | at once | Acknowledges the choice where the pointer is |
 | 7 | Settings: that repository's monograms (row, rail) recolour | `transition_colors` on `monogram` | `INSTANT` | at once | — |
 | 8 | Settings: the Meta name changes ("Auto · Violet" → "Teal") | text replaced, `motion::fade` | `FAST` | at once | — |
@@ -636,6 +636,27 @@ heavy tab). Report in §10:
 The swap must not move the slide's first movement, and must not add more
 than one frame (17 ms) to the slide's longest frame. If it does, do not
 move the swap into P. Report the numbers; the reviewer decides.
+
+### 7.3 The colour eases (0.1.34)
+
+Until 0.1.33 only the wash underlay eased on a switch: the rail, which
+stays mounted, jumped to the new hue in frame N while the wash beside it
+crossed over 180 ms. Now every surface that lives through the switch
+eases from the old hue to the new one together, over `motion::RECOLOUR`
+(240 ms, = `BASE`), ease-in-out, 0 under reduced motion:
+
+- the rail's strip (`rail`) and its REPOSITORIES eyebrow (`rail-muted`);
+- the rail's selection fill: its colour is a child of the sliding pill,
+  so the pill's own opacity transition (it fades out over Settings) keeps
+  working; one view takes one transition set;
+- the footer rows' icon squares (`rail-hover`, the glyph in `primary`);
+- the wash underlay and the toolbar's band (`window()`).
+
+The new pane still fades in over `FAST` from opacity 0, so its own
+surfaces (sidebar, toolbar, history) arrive in the new hue over the
+crossing underlays; they need no transition of their own. The rail's
+tabs keep their `INSTANT` colour transition (hover must stay quick), so
+their text crosses in 120 ms.
 
 ## 8. Acceptance criteria
 

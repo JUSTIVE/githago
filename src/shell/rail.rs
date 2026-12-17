@@ -329,7 +329,18 @@ fn selection(ws: Workspace, prefs: Prefs) -> impl IntoElement {
         .right(zpx(8.0))
         .h(zpx(TAB_H))
         .rounded(radius::md)
-        .bg(t::rail_selection)
+        // The fill is its own child, so its colour can ease on a switch
+        // while the pill itself fades with Settings (one transition each).
+        .child(
+            view()
+                .absolute()
+                .inset(px(0.0))
+                .rounded(radius::md)
+                .bg(t::rail_selection)
+                .transition_colors()
+                .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
+                .ease_in_out(),
+        )
         .accessibility_elements_hidden(true)
         .bind_translate_y(&y)
         .transition_opacity()
@@ -494,12 +505,19 @@ pub fn rail() -> impl IntoElement {
         .flex_shrink_0()
         .overflow_hidden()
         .bg(t::rail)
+        // A switch eases the rail into the new repository's hue.
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
+        .ease_in_out()
         .pt(move || title_bar().top.max(px(t::zf(t::TOOLBAR_H))))
         .window_drag(true)
         .child(
             Type::Eyebrow
                 .apply(text("REPOSITORIES"))
                 .text_color(t::rail_muted)
+                .transition_colors()
+                .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
+                .ease_in_out()
                 .number_of_lines(1)
                 .px(zpx(16.0))
                 .pb(zpx(8.0))

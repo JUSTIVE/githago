@@ -3443,6 +3443,10 @@ fn rail_row(
                 // than the strip, the glyph in the accent itself.
                 .bg(t::rail_hover)
                 .text_color(move || theme().primary)
+                // Eases into the next repository's hue with the rail.
+                .transition_colors()
+                .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
+                .ease_in_out()
                 .child(icon(glyph, size::GLYPH_SM)),
         )
         .child(fold.words(

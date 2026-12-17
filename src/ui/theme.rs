@@ -1055,6 +1055,10 @@ pub mod motion {
     pub const FAST: f32 = 180.0;
     /// Moving into place: a glyph settling, a selection sliding.
     pub const BASE: f32 = 240.0;
+    /// The accent crossing to the shown repository's on a switch: the
+    /// rail, the selection and the wash under the pane ease from the old
+    /// hue to the new one together (docs/design/repo-accent-and-sidebar-width.md §7.3).
+    pub const RECOLOUR: f32 = BASE;
     /// Reveals: a menu or dialog opening.
     pub const SLOW: f32 = 360.0;
     /// Unhurried: a skeleton's half breath is 2×.
