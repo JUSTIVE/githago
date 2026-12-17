@@ -461,15 +461,20 @@ pub fn lane(i: usize) -> AdaptiveColor {
 }
 
 /// The fill of a ref chip on lane `i`: the lane's hue at [`LANE_TINT`],
-/// twice that for HEAD's. Its text is `foreground`, so it reads in both
-/// appearances.
+/// [`LANE_TINT_HEAD`] for HEAD's. Its text is `foreground`, so it reads in
+/// both appearances.
 pub fn lane_tint(i: usize, head: bool) -> AdaptiveColor {
-    let k = if head { 2.0 } else { 1.0 };
+    let (light, dark) = if head { LANE_TINT_HEAD } else { LANE_TINT };
     let base = lane(i);
-    AdaptiveColor { light: base.opacity(LANE_TINT.0 * k).light, dark: base.opacity(LANE_TINT.1 * k).dark }
+    AdaptiveColor { light: base.opacity(light).light, dark: base.opacity(dark).dark }
 }
-/// The strength of [`lane_tint`], `(light, dark)`; a HEAD chip takes twice it.
-pub const LANE_TINT: (f32, f32) = (0.24, 0.16);
+/// The strength of [`lane_tint`], `(light, dark)`. Dark was 0.16 until
+/// 0.1.36, where a remote branch's chip (`origin/…`) all but sank into the
+/// background; 0.30 gives it a body as clear as light's 0.24.
+pub const LANE_TINT: (f32, f32) = (0.24, 0.30);
+/// A HEAD chip's: twice light's rest. Dark stays at the same 0.48 rather
+/// than twice its rest, so `foreground` on it keeps its contrast.
+pub const LANE_TINT_HEAD: (f32, f32) = (0.48, 0.48);
 
 /// The band a history row lays behind its graph, from its node to the
 /// graph column's trailing edge, in lane `i`'s hue
