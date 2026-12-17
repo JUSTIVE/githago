@@ -93,6 +93,31 @@ starts at x 196 unfolded and at x 78 folded: never under the controls.
 The rail stays a window drag region; the tabs keep their order and
 ⌘1…⌘9.
 
+## 3. The strip's hue and the shown tab
+
+The strip takes the shown repository's accent, well deeper than the
+sidebar's wash, so the window's left edge reads as that repository's.
+`theme::RAIL_MIX` mixes the accent's base into the ground (`#ffffff`
+light, `#121214` dark):
+
+| role | light | dark |
+|---|---|---|
+| `rail` (the strip) | 22 % | 26 % |
+| `rail-hover` (a tab's or row's hover and press) | 29 % | 33 % |
+| `rail-selection` (the shown tab's fill) | white, as before | 36 % |
+
+The strip is deep enough that `muted-foreground` fades on it, so the
+rail's quiet text (a tab's branch, its rows, the eyebrow) takes
+`rail-muted`: 62 % of `foreground` over the strip. It keeps at least
+4.1:1 on the strip and 3.6:1 on the shown tab's fill, and the fill
+stands at least 1.2:1 off the strip (tests in `ui::theme`).
+
+The shown tab is a little larger than the others: its mark scales to
+`1.12` around its centre and its name and branch to `1.05` from their
+leading edge (a transform, so nothing reflows and the fill keeps its
+place). It grows and shrinks over `BASE` as the fill slides, at once
+under reduced motion. Folded, only the mark shows, so only the mark grows.
+
 ## Motion inventory
 
 | change | tool | timing | reduced motion |
@@ -104,6 +129,7 @@ The rail stays a window drag region; the tabs keep their order and
 | The step opening | the card grows from the row: opacity 0 → 1, scale `ENTER` → 1, x −`SLIDE` → 0 (`motion().entering`) | `FAST` ease-out | appears at once |
 | The step closing | leaves at once, as a native menu does | — | — |
 | Highlight in the card | the palette row's wash | `INSTANT` | at once |
+| The shown tab's size | mark `1` → `1.12`, words `1` → `1.05` (`transition_transform`) | `BASE` | at once |
 
 The history and the sidebar only reflow to the new width once, in the
 glide's single layout change; nothing re-measures per frame.

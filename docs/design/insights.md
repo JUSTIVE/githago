@@ -73,10 +73,12 @@ of figures.
   pressed `input` and `PRESS` scale, focus ring), `skeleton_block` (new:
   a skeleton bar of any height), `empty_state`, `icon_button`, `skeleton`.
 - `charts::bar_chart`, `charts::heatmap`, `charts::share_bar` (new).
-- Colour: the series is `lane-0`; the hovered bar stays full while the
-  others fall to 45 %; heatmap cells are `lane-0` from 20 % (one commit)
-  to 100 % (the busiest cell), an empty cell `secondary`; share bars use
-  the author's lane (`hue_of(email)`, the avatar's); the baseline is
+- Colour: the series is the shown repository's accent (`primary`, docs/design/repo-accent-and-sidebar-width.md); the hovered bar stays full while the
+  others fall to 45 %; heatmap cells are that accent from 15 % (one commit)
+  to 100 % (the busiest cell) along a square root of the count, so quiet
+  hours still stand off empty ones, an empty cell `secondary`; an author's share
+  bar uses the author's lane (`hue_of(email)`, the avatar's), a path's
+  (Most changed) the accent; the baseline is
   `border`. No new token. No gradient, no shadow.
 
 ## 5. Data
@@ -162,7 +164,7 @@ the limited ranges 24–31 ms. The budget is 300 ms.
 - [ ] The header names the repository; both choosers show their choice.
 - [ ] Totals: commits, contributors, first and latest dates, branches and
       tags, numbers in Hero over Meta labels, three columns.
-- [ ] Bars by week (by month over a year), in `lane-0`, rising once;
+- [ ] Bars by week (by month over a year), in the repository's accent, rising once;
       hovering a bar says its week and count in the line above.
 - [ ] Top ten contributors with avatar, name, share bar and count; a
       press opens the history filtered to that author.

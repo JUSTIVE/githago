@@ -26,6 +26,9 @@ use crate::workspace::{Recent, Repo, Workspace, workspace};
 /// A tab's height, and the gap between tabs.
 const TAB_H: f32 = 44.0;
 const TAB_GAP: f32 = 2.0;
+/// The shown tab's mark and words, a little larger than the others'.
+const ACTIVE_MARK: f32 = 1.12;
+const ACTIVE_WORDS: f32 = 1.05;
 
 /// The rail's fold, following Settings' `rail_collapsed`: folding, the
 /// words fade out (`FAST`), then the rail narrows (a `BASE` glide of the
@@ -122,6 +125,7 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
         }
     };
     let fade = if reduce_motion() { 0.0 } else { motion::FAST };
+    let grow = if reduce_motion() { 0.0 } else { motion::BASE };
     view().tooltip(hint_if(hinted, move || fold.narrow.get())).child(
         button()
             .cursor_pointer()
@@ -147,31 +151,44 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
             .hover(move |s| {
                 // The shown tab has no hover fill of its own: the selection's
                 // shows through (docs/design/rail-first-show.md §3).
-                s.bg(move || if active() { AdaptiveColor::TRANSPARENT } else { theme().secondary })
+                s.bg(move || if active() { AdaptiveColor::TRANSPARENT } else { t::rail_hover() })
             })
             .focus_visible(focus_ring)
             .child(
-                view().relative().flex_shrink_0().child(monogram(&name, move || prefs.accent_for(store), size::SM)).child(
-                    // Folded, the work in progress is a dot on the mark.
-                    view()
-                        .absolute()
-                        .top(zpx(-3.0))
-                        .right(zpx(-3.0))
-                        .size(zpx(10.0))
-                        .rounded_full()
-                        .bg(t::modified)
-                        .border_2()
-                        .border_color(t::rail)
-                        .accessibility_elements_hidden(true)
-                        .transition_opacity()
-                        .duration(fade)
-                        .opacity(move || if changed() && !fold.labels.get() { 1.0_f32 } else { 0.0 }),
-                ),
+                view()
+                    .relative()
+                    .flex_shrink_0()
+                    // The shown tab's mark is a little larger (docs/design/rail.md §3).
+                    .scale(move || if active() { ACTIVE_MARK } else { 1.0 })
+                    .transition_transform()
+                    .duration(grow)
+                    .child(monogram(&name, move || prefs.accent_for(store), size::SM))
+                    .child(
+                        // Folded, the work in progress is a dot on the mark.
+                        view()
+                            .absolute()
+                            .top(zpx(-3.0))
+                            .right(zpx(-3.0))
+                            .size(zpx(10.0))
+                            .rounded_full()
+                            .bg(t::modified)
+                            .border_2()
+                            .border_color(t::rail)
+                            .accessibility_elements_hidden(true)
+                            .transition_opacity()
+                            .duration(fade)
+                            .opacity(move || if changed() && !fold.labels.get() { 1.0_f32 } else { 0.0 }),
+                    ),
             )
             .child(
                 fold.words(
                     view()
                         .gap(zpx(2.0))
+                        // Its words too, from their leading edge.
+                        .origin_left()
+                        .scale(move || if active() { ACTIVE_WORDS } else { 1.0 })
+                        .transition_transform()
+                        .duration(grow)
                         .child(
                             Type::Body
                                 .apply(text(name.clone()))
@@ -183,7 +200,7 @@ fn tab(ws: Workspace, prefs: Prefs, fold: RailFold, id: u64, store: Store) -> im
                                 .flex_row()
                                 .items_center()
                                 .gap(zpx(4.0))
-                                .text_color(move || theme().muted_foreground)
+                                .text_color(t::rail_muted)
                                 // A tab not shown yet has not been read: no branch
                                 // until it is.
                                 .transition_opacity()
@@ -471,6 +488,7 @@ pub fn rail() -> impl IntoElement {
         .child(
             Type::Eyebrow
                 .apply(text("REPOSITORIES"))
+                .text_color(t::rail_muted)
                 .number_of_lines(1)
                 .px(zpx(16.0))
                 .pb(zpx(8.0))

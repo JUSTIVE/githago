@@ -1,5 +1,5 @@
 //! Charts (docs/design/insights.md): a bar chart and a heatmap, drawn on
-//! a canvas in the lane colours, flat (no gradient, no shadow), with what
+//! a canvas in the repository's accent, flat (no gradient, no shadow), with what
 //! they show in words for screen readers.
 
 use std::rc::Rc;
@@ -12,9 +12,11 @@ use super::theme::zpx;
 use super::theme::{self as t, motion, radius, typography::Type};
 use crate::stats::Tip;
 
-/// The series' colour: the first lane's.
+/// The series' colour: the shown repository's accent (`primary`, which
+/// `theme::install_repo_accent` sets), so Insights reads as that
+/// repository's, as its sidebar and rail do.
 fn series() -> AdaptiveColor {
-    t::lane(0)
+    theme().primary
 }
 
 /// Each bar's (added, removed) lines, once counted.
@@ -466,6 +468,16 @@ fn step_cell(now: Option<(usize, usize)>, busiest: (usize, usize), key: &str) ->
     })
 }
 
+/// A heatmap cell's share of the accent: 15 % for one commit up to 100 %
+/// for the busiest cell, along a square root, so the quiet hours still
+/// stand off the empty ones and the busy ones stand off each other (a
+/// straight line left most cells of a repository with one busy hour
+/// faint, docs/design/insights.md).
+fn heat_alpha(n: usize, max: usize) -> f32 {
+    let share = (n as f32 / max.max(1) as f32).clamp(0.0, 1.0);
+    0.15 + 0.85 * share.sqrt()
+}
+
 fn paint_heat(heat: &[[usize; 24]; 7], max: usize, datum: Option<(usize, usize)>) -> Painter {
     let z = t::z();
     let mut p = Painter::new().scale(z, z);
@@ -473,7 +485,7 @@ fn paint_heat(heat: &[[usize; 24]; 7], max: usize, datum: Option<(usize, usize)>
     let r = (radius::sm().0 / z).min(3.0);
     for (d, hours) in heat.iter().enumerate() {
         for (h, &n) in hours.iter().enumerate() {
-            let ink = if n == 0 { theme().secondary } else { series().opacity(0.2 + 0.8 * n as f32 / max as f32) };
+            let ink = if n == 0 { theme().secondary } else { series().opacity(heat_alpha(n, max)) };
             p = p
                 .begin_path()
                 .round_rect(Bounds::new(Point::new(px(h as f32 * pitch), px(d as f32 * pitch)), Size::new(px(CELL), px(CELL))), px(r))
@@ -561,13 +573,23 @@ fn tip_card(tip: &Tip) -> View {
 /// An author's share, as a bar `secondary` to the end with `share` (0 to
 /// 1) of it in lane `hue`'s colour, the avatar's.
 pub fn share_bar(share: f32, hue: usize) -> View {
+    bar(share, move || t::lane(hue))
+}
+
+/// A path's share, as [`share_bar`] in the repository's accent (the
+/// series' colour): a path has no avatar of its own.
+pub fn accent_bar(share: f32) -> View {
+    bar(share, series)
+}
+
+fn bar(share: f32, ink: impl Fn() -> AdaptiveColor + 'static) -> View {
     view()
         .h(zpx(4.0))
         .rounded(radius::sm)
         .bg(move || theme().secondary)
         .overflow_hidden()
         .accessibility_elements_hidden(true)
-        .child(view().h_full().w(percentage(share.clamp(0.0, 1.0))).rounded(radius::sm).bg(move || t::lane(hue)))
+        .child(view().h_full().w(percentage(share.clamp(0.0, 1.0))).rounded(radius::sm).bg(ink))
 }
 
 /// The bars' rise on first show: from the baseline to full height over

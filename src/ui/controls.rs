@@ -1592,7 +1592,7 @@ pub fn path_row(
         .items_center()
         .gap(zpx(12.0))
         .flex_shrink_0()
-        .child(super::charts::share_bar(share, 0).w(zpx(PATH_BAR_W)).flex_shrink_0())
+        .child(super::charts::accent_bar(share).w(zpx(PATH_BAR_W)).flex_shrink_0())
         .child(Type::Meta.apply(text(count.to_owned())).tabular_nums().text_right().w(zpx(PATH_COL_W)).flex_shrink_0())
         .child(match lines {
             Some((a, r)) => view()
@@ -3148,13 +3148,13 @@ fn rail_row(
         .mx(zpx(8.0))
         .px(zpx(8.0))
         .rounded(radius::md)
-        .text_color(move || theme().muted_foreground)
+        .text_color(t::rail_muted)
         .transition_colors()
         .duration(motion::FAST)
-        .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
-        // The rail stays neutral: a press deepens `secondary`, not the
-        // shown repository's sidebar wash.
-        .active(|s| s.bg(move || theme().input))
+        .hover(|s| s.bg(t::rail_hover).text_color(move || theme().foreground))
+        // The rail is in the shown repository's hue: hover and press take
+        // its own deeper step, not the neutral `secondary`.
+        .active(|s| s.bg(t::rail_hover))
         .style_with(move |s| if selected() { s.bg(t::rail_selection).text_color(move || theme().foreground) } else { s })
         .focus_visible(focus_ring)
         .child(

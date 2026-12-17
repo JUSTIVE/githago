@@ -137,8 +137,59 @@ fn themed(accent: Accent) -> Result<String, String> {
             let value = vars.get(&key).cloned().ok_or_else(|| format!("no {key} in {appearance}"))?;
             vars.insert(role.to_owned(), value);
         }
+        rail_roles(vars, accent, appearance == "dark")?;
     }
     serde_json::to_string(&theme).map_err(|e| e.to_string())
+}
+
+/// How much of the accent's base each rail role mixes into the
+/// appearance's ground (docs/design/rail.md §3):
+/// the strip well deeper than the sidebar's wash, a tab's hover a step
+/// deeper still. In light the shown tab's fill stays white; in dark it
+/// takes more of the hue, so it still stands clear of the tinted strip.
+pub const RAIL_MIX: [(&str, f32, f32); 3] = [("rail", 0.22, 0.26), ("rail-hover", 0.29, 0.33), ("rail-selection", 0.0, 0.36)];
+
+/// How much of `foreground` the rail's quiet text (`rail-muted`) mixes
+/// into the strip: `muted-foreground` is too faint on a strip this deep.
+pub const RAIL_MUTED: f32 = 0.62;
+
+/// The rail's roles in `accent`'s hue: each a share of its base over the
+/// ground (`#ffffff` light, `#121214` dark); a share of 0 keeps the
+/// theme's own value.
+fn rail_roles(vars: &mut serde_json::Map<String, serde_json::Value>, accent: Accent, dark: bool) -> Result<(), String> {
+    let key = format!("accent-{}", accent.key());
+    let base = vars.get(&key).and_then(serde_json::Value::as_str).and_then(rgb).ok_or_else(|| format!("no {key}"))?;
+    let ground = if dark { [0x12, 0x12, 0x14] } else { [0xff, 0xff, 0xff] };
+    for (role, light_share, dark_share) in RAIL_MIX {
+        let share = if dark { dark_share } else { light_share };
+        if share > 0.0 {
+            vars.insert(role.to_owned(), serde_json::Value::String(hex(mix(base, ground, share))));
+        }
+    }
+    let colour = |k: &str| vars.get(k).and_then(serde_json::Value::as_str).and_then(rgb).ok_or_else(|| format!("no {k}"));
+    let quiet = mix(colour("foreground")?, colour("rail")?, RAIL_MUTED);
+    vars.insert("rail-muted".to_owned(), serde_json::Value::String(hex(quiet)));
+    Ok(())
+}
+
+/// `#rrggbb` as its channels.
+fn rgb(s: &str) -> Option<[u8; 3]> {
+    let s = s.strip_prefix('#')?;
+    if s.len() != 6 {
+        return None;
+    }
+    let c = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
+    Some([c(0)?, c(2)?, c(4)?])
+}
+
+fn hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+/// `share` of `a` over `b`, per channel.
+fn mix(a: [u8; 3], b: [u8; 3], share: f32) -> [u8; 3] {
+    let m = |x: u8, y: u8| (f32::from(x) * share + f32::from(y) * (1.0 - share)).round() as u8;
+    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
 }
 
 /// A custom token, or the neutral `muted_foreground` when the theme has
@@ -179,6 +230,14 @@ pub fn rail() -> AdaptiveColor {
 /// hover (`secondary`) in both appearances.
 pub fn rail_selection() -> AdaptiveColor {
     token("rail-selection")
+}
+/// Quiet text on the rail (a tab's branch, its rows, the eyebrow).
+pub fn rail_muted() -> AdaptiveColor {
+    token("rail-muted")
+}
+/// A rail tab's hover: a step deeper than the strip, in its hue.
+pub fn rail_hover() -> AdaptiveColor {
+    token("rail-hover")
 }
 pub fn selection() -> AdaptiveColor {
     theme().selection()
@@ -931,6 +990,31 @@ mod tests {
             }
         }
         assert!(nsh_base::tokens_of(Some(&themed(Accent::Teal).unwrap())).is_ok());
+    }
+
+    #[test]
+    fn the_rail_takes_the_accent_deeper_than_the_sidebar_and_still_reads() {
+        for accent in Accent::ALL {
+            let json: serde_json::Value = serde_json::from_str(&themed(accent).unwrap()).unwrap();
+            for appearance in ["light", "dark"] {
+                let at = |k: &str| json["cssVars"][appearance][k].as_str().unwrap_or_else(|| panic!("no {k}")).to_owned();
+                let light = appearance == "light";
+                let id = format!("{accent:?} {appearance}");
+                let (rail, hover, chosen) = (at("rail"), at("rail-hover"), at("rail-selection"));
+                let (fg, muted, wash) = (at("foreground"), at("muted-foreground"), at("sidebar"));
+                let quiet = at("rail-muted");
+                let _ = muted;
+                assert!(contrast(&quiet, &rail) >= 4.1, "{id}: quiet text on the rail");
+                assert!(contrast(&quiet, &chosen) >= 3.6, "{id}: quiet text on the shown tab");
+                assert!(contrast(&fg, &chosen) >= 7.0, "{id}: foreground on the shown tab");
+                assert!(contrast(&fg, &hover) >= 7.0, "{id}: foreground on a hovered tab");
+                assert!(contrast(&chosen, &rail) >= 1.2, "{id}: the shown tab off the rail");
+                // Deeper than the sidebar's wash: darker in light, lighter in dark.
+                let y = |h: &str| oklab(h)[0];
+                let ramp = [y(&wash), y(&rail), y(&hover)];
+                assert!(ramp.windows(2).all(|w| if light { w[0] > w[1] } else { w[0] < w[1] }), "{id}: wash, rail, hover {ramp:?}");
+            }
+        }
     }
 
     /// `#rrggbb` as 0–1 channels.
