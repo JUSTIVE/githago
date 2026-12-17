@@ -10,7 +10,7 @@ use nsh_core::prelude::*;
 use crate::git::{self, DiffSource, FileChange, StashOp};
 use crate::shell::details::{file_list, first_files, glyph_of, loading, pane_header, path_of, show_all};
 use crate::store::{Load, Prompt, PromptField, Store, store};
-use crate::ui::controls::{Size, Variant, button, file_row_bound, glyph_button, icon_button};
+use crate::ui::controls::{Size, Variant, button, file_row_at, glyph_button, icon_button};
 use crate::ui::icons::Icon;
 use crate::ui::theme::zpx;
 use crate::ui::theme::{motion, typography::Type};
@@ -131,6 +131,7 @@ fn row_menu(store: Store, id: &str, in_history: bool) -> Vec<nsh_core::element::
 
 fn stash_file(
     store: Store,
+    crowd: Memo<bool>,
     id: String,
     file: Memo<Option<FileChange>>,
     row_ref: ElementRef,
@@ -139,9 +140,21 @@ fn stash_file(
     refs.bound_at(row_ref, move || path_of(file)().to_string());
     let source = computed(move || file.with(|f| f.as_ref().map(|f| DiffSource::Stash { id: id.clone(), path: Some(f.path.clone()) })));
     let (glyph, tone) = glyph_of(file);
-    file_row_bound(
-        glyph,
-        tone,
+    let repo = super::flight::repo_id(store);
+    let twin: crate::ui::controls::MakeTwin = std::rc::Rc::new(move |name| {
+        let repo = repo.clone();
+        super::flight::twin(
+            store,
+            move || source.with(|s| s.as_ref().and_then(|s| super::flight::name_key_of(&repo, s))),
+            name,
+            false,
+            move || crowd.get(),
+        )
+        .into_element()
+    });
+    file_row_at(
+        || None,
+        (glyph, tone),
         path_of(file),
         move || source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
         move || {
@@ -150,6 +163,7 @@ fn stash_file(
             }
         },
         Vec::new(),
+        Some((twin, super::flight::arming(row_ref))),
     )
     .element_ref(&row_ref)
 }
@@ -273,12 +287,15 @@ fn body(store: Store, id: String) -> impl IntoElement {
                                 .element_ref(&view_all),
                             ),
                     )
-                    .child(
+                    .child({
+                        let crowd = computed(move || super::flight::crowded(files.with(Vec::len)));
                         view()
                             .pb(zpx(8.0))
-                            .child(file_list(first_files(files, all_files), move |f, at| stash_file(store, row_id.clone(), f, at, &refs)))
-                            .child(show_all(files, all_files)),
-                    ),
+                            .child(file_list(first_files(files, all_files), move |f, at| {
+                                stash_file(store, crowd, row_id.clone(), f, at, &refs)
+                            }))
+                            .child(show_all(files, all_files))
+                    }),
             ),
     )
 }

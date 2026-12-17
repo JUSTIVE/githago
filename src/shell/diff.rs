@@ -21,6 +21,7 @@ use crate::keymap::CommandId;
 use crate::operation::Operation;
 use crate::shell::KeyRefs;
 use crate::shell::details::pane_header;
+use crate::shell::flight;
 use crate::store::{Lens, Load, Return, Store, store};
 use crate::ui::controls::{
     self, Size, Variant, after_delay, button, conflict_diff_styles, hunk_header, icon_button, icon_button_bound, image_version,
@@ -952,10 +953,15 @@ impl Folder {
 /// the folder gives way and the name never runs over what follows). The
 /// folder is shown whole, cut at its head, as `…/` or not at all, by the
 /// room the header measures for it, never as a lone letter.
+///
+/// `flight` makes the name the destination of a flight from a row for the
+/// commit the header is made in; `fade` fades the folder in place.
 pub(super) fn path_group(
     squeeze: Squeeze,
     dir: impl Fn() -> String + Copy + 'static,
     name: impl Fn() -> String + Copy + 'static,
+    flight: Option<flight::NameFlight>,
+    fade: bool,
 ) -> impl IntoElement {
     let name_w = squeeze.name;
     // The folder's width uncut, from an invisible copy laid out unclamped.
@@ -994,7 +1000,7 @@ pub(super) fn path_group(
                     }
                 })),
         )
-        .child(
+        .child(flight::fade_in(
             Type::Body
                 .apply(text(move || if mode.get() == Folder::Dots { "…/".to_owned() } else { dir() }))
                 .number_of_lines(1u32)
@@ -1010,14 +1016,21 @@ pub(super) fn path_group(
                 })
                 .style_when(move || mode.get() == Folder::Gone, Styled::hidden)
                 .text_color(move || theme().muted_foreground),
-        )
-        .child(Type::Heading.apply(text(name)).truncate().flex_shrink_0().on_layout(move |b: &Bounds<Points>| {
-            let w = b.size.width.0;
-            if (name_w.get_untracked() - w).abs() > 0.5 {
-                name_w.set(w);
-                squeeze.update();
+            fade,
+        ))
+        .child({
+            let name = Type::Heading.apply(text(name)).truncate().flex_shrink_0().on_layout(move |b: &Bounds<Points>| {
+                let w = b.size.width.0;
+                if (name_w.get_untracked() - w).abs() > 0.5 {
+                    name_w.set(w);
+                    squeeze.update();
+                }
+            });
+            match &flight {
+                Some(f) => f.wrap(name).into_element(),
+                None => name.into_element(),
             }
-        }))
+        })
 }
 
 /// Puts a diff view at the offset `y` it was read at, once, as the view
@@ -1090,7 +1103,13 @@ fn history_pair(shown: Shown, squeeze: Squeeze) -> impl IntoElement {
         ))
 }
 
-fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
+fn header(
+    shown: Shown,
+    close: impl Fn() + 'static,
+    entry: flight::Entry,
+    name_flight: Option<flight::NameFlight>,
+    pane: Motion,
+) -> impl IntoElement {
     let store = shown.store();
     let squeeze = shown.squeeze;
     let path = move || store.diff.with(|d| d.as_ref().and_then(|d| d.path().map(str::to_owned)));
@@ -1109,12 +1128,12 @@ fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
                 .unwrap_or_default()
         })
     };
-    pane_header(true)
-        .style_with(move |s| s.gap(zpx(if squeeze.fold.get() { 4.0 } else { 8.0 })))
-        .on_layout(squeeze.watch())
-        .child(icon_button(Icon::Back, "Back to history", close).element_ref(&shown.back))
-        .child(path_group(squeeze, dir, name))
-        .child(
+    let parts = entry.fades_parts();
+    // Back, the path and its origin are one view, so they move as one.
+    let lead = flight::lead(store, path, move || squeeze.fold.get(), move || flight::read("diff-pane", pane))
+        .child(flight::fade_in(icon_button(Icon::Back, "Back to history", close).element_ref(&shown.back), parts))
+        .child(path_group(squeeze, dir, name, name_flight, parts))
+        .child(flight::fade_in(
             Type::Meta
                 .apply(text(origin_text))
                 .truncate()
@@ -1123,11 +1142,16 @@ fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
                 .on_layout(squeeze.watch_origin())
                 // All or nothing: too narrow for it, it is hidden, no gap.
                 .style_when(move || squeeze.gone.get(), Styled::hidden),
-        )
+            parts,
+        ));
+    pane_header(true)
+        .style_with(move |s| s.gap(zpx(if squeeze.fold.get() { 4.0 } else { 8.0 })))
+        .on_layout(squeeze.watch())
+        .child(lead)
         .child(view().flex_1())
         // Everything right of the spacer keeps its size: the folder, then
         // the origin, give way first.
-        .child(
+        .child(flight::fade_in(
             view()
                 .flex_row()
                 .items_center()
@@ -1146,7 +1170,8 @@ fn header(shown: Shown, close: impl Fn() + 'static) -> impl IntoElement {
                 .child(discard_action(shown))
                 .child(file_action(shown))
                 .child(conflict_actions(shown)),
-        )
+            parts,
+        ))
 }
 
 /// The file's menu ([⋯]: File History, Blame, Open in Editor, Copy Path),
@@ -1326,15 +1351,37 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
     // Back from the file view: the same diff stays still; another fades.
     let returned = store.inspect().back.replace(Return::Enter);
     let first = stored(Some(returned));
+    // How the pane comes in (docs/design/shared-element-transitions.md,
+    // 4): where a view of it flies in, its root plays nothing, or the
+    // flying view would carry the pane's opacity and slide with it.
+    let repo = flight::repo_id(store);
+    let source = store.diff.get_untracked();
+    let file = source.as_ref().and_then(|d| d.path().map(str::to_owned));
+    let name_key = source.as_ref().and_then(|d| flight::name_key_of(&repo, d));
+    let entry = if flight::on() {
+        match returned {
+            Return::Still => flight::Entry::Rest,
+            Return::Fade => flight::Entry::RestFade,
+            Return::Enter if name_key.as_ref().is_some_and(|k| flight::shown(k)) => flight::Entry::Fly,
+            // The file view this diff replaces: its leading group flies in.
+            Return::Enter if file.as_ref().is_some_and(|p| flight::shown(&flight::lead_key(&repo, p))) => flight::Entry::RestFade,
+            Return::Enter => flight::Entry::Slide,
+        }
+    } else {
+        flight::Entry::Today
+    };
+    let name_flight =
+        if entry == flight::Entry::Fly { flight::NameFlight::of(name_key, move || flight::read("diff-pane", moves.pane)) } else { None };
     effect(move || {
         store.diff_opens.get();
         let back = first.replace(None);
         if back.is_some() || moves.closing.with(|c| c.is_some()) {
-            untracked(|| match back {
+            untracked(|| match (back, entry) {
                 // The same diff: at rest where it was, even when an exit
-                // was playing as the file view took its place.
-                Some(Return::Still) => moves.rest(),
-                Some(Return::Fade) => moves.fade_in(),
+                // was playing as the file view took its place. So is a pane
+                // a view of which flies in: its own root plays nothing.
+                (Some(_), flight::Entry::Fly | flight::Entry::Rest | flight::Entry::RestFade) | (Some(Return::Still), _) => moves.rest(),
+                (Some(Return::Fade), _) => moves.fade_in(),
                 _ => moves.enter(),
             });
         }
@@ -1441,8 +1488,8 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
         .min_w(px(0.0))
         .bind_motion(&moves.pane)
         .bg(move || theme().background)
-        .child(header(shown, move || moves.close(store)))
-        .child(
+        .child(header(shown, move || moves.close(store), entry, name_flight, moves.pane))
+        .child(flight::fade_in(
             view()
                 .relative()
                 .flex_1()
@@ -1469,7 +1516,8 @@ pub fn diff_pane(moves: DiffMotion) -> impl IntoElement {
                 )
                 .child(image_versions(store).style_when(move || !images(), Styled::hidden))
                 .child(notice(shown)),
-        )
+            entry.fades_body(),
+        ))
 }
 
 /// An image's old and new versions side by side, each with its size and

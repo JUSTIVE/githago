@@ -274,6 +274,7 @@ pub fn resolve_menu(store: Store, path: String, at: Point<Points>, resolving: im
 /// carries `row_ref`.
 fn conflict_row(
     store: Store,
+    crowd: Memo<bool>,
     file: Memo<Option<FileChange>>,
     focusing: RowFocusing,
     depth: Option<Memo<usize>>,
@@ -322,10 +323,21 @@ fn conflict_row(
         )
         .disabled(move || store.busy.get()),
     ];
+    let repo = super::flight::repo_id(store);
+    let twin: crate::ui::controls::MakeTwin = std::rc::Rc::new(move |name| {
+        let repo = repo.clone();
+        super::flight::twin(
+            store,
+            move || source.with(|s| s.as_ref().and_then(|s| super::flight::name_key_of(&repo, s))),
+            name,
+            false,
+            move || crowd.get(),
+        )
+        .into_element()
+    });
     let row = file_row_at(
         move || depth.map(|d| d.get()),
-        || Icon::Conflict,
-        || theme().destructive,
+        (|| Icon::Conflict, || theme().destructive),
         path,
         move || source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
         move || {
@@ -334,6 +346,7 @@ fn conflict_row(
             }
         },
         actions,
+        Some((twin, super::flight::arming(row_ref))),
     )
     .accessibility_label(move || Some(SharedString::from(format!("{}, conflicted", path()))))
     .element_ref(&row_ref)
@@ -353,6 +366,7 @@ fn conflict_row(
 /// carries `row_ref`.
 fn change_row(
     store: Store,
+    crowd: Memo<bool>,
     side: Side,
     file: Memo<Option<FileChange>>,
     focusing: RowFocusing,
@@ -390,10 +404,21 @@ fn change_row(
         );
     }
     actions.push(action);
+    let repo = super::flight::repo_id(store);
+    let twin: crate::ui::controls::MakeTwin = std::rc::Rc::new(move |name| {
+        let repo = repo.clone();
+        super::flight::twin(
+            store,
+            move || source.with(|s| s.as_ref().and_then(|s| super::flight::name_key_of(&repo, s))),
+            name,
+            false,
+            move || crowd.get(),
+        )
+        .into_element()
+    });
     let row = file_row_at(
         move || depth.map(|d| d.get()),
-        glyph,
-        tone,
+        (glyph, tone),
         path,
         move || source.with(|s| s.is_some() && store.diff.with(|d| d == s)),
         move || {
@@ -402,6 +427,7 @@ fn change_row(
             }
         },
         actions,
+        Some((twin, super::flight::arming(row_ref))),
     );
     // The file's menu (a right-click, ⌃↩): File History, Blame, Open in
     // Editor, Copy Path.
@@ -518,11 +544,12 @@ fn file_group(store: Store, side: Side, files: Memo<Vec<FileChange>>, open: Sign
                 .child(when(move || !store.loaded.get() && !store.quiet().get(), skeleton_rows))
                 .child(dynamic(move || {
                     let shown = first_files(files, all);
+                    let crowd = computed(move || super::flight::crowded(files.with(Vec::len)));
                     let row = move |f, depth, at| {
                         if side == Side::Conflicted {
-                            conflict_row(store, f, focusing, depth, at).into_element()
+                            conflict_row(store, crowd, f, focusing, depth, at).into_element()
                         } else {
-                            change_row(store, side, f, focusing, depth, at).into_element()
+                            change_row(store, crowd, side, f, focusing, depth, at).into_element()
                         }
                     };
                     match store.file_view() {

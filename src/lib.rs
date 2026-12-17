@@ -5,6 +5,9 @@ mod commands;
 pub mod diff_options;
 mod entrance;
 mod find;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod flight_probe;
 pub mod git;
 pub mod github;
 pub mod graph;

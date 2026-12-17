@@ -9,6 +9,7 @@ mod diff;
 mod dock;
 mod file_menu;
 mod file_view;
+pub(crate) mod flight;
 mod github;
 mod history;
 mod insights;

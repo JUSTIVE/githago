@@ -400,13 +400,14 @@ impl PartialEq for Lines {
 }
 
 /// A commit's file: in the Path look (`depth` `None`), or in its tree.
+/// `row` is the cell's ref and whether the list it is in is crowded (no twin).
 fn commit_file(
     store: Store,
     in_file: Option<InFile>,
     commit: &Commit,
     file: Memo<Option<FileChange>>,
     depth: Option<Memo<usize>>,
-    row_ref: ElementRef,
+    (row_ref, crowd): (ElementRef, Memo<bool>),
     refs: &crate::shell::KeyRefs<String>,
     lines: Memo<Lines>,
 ) -> View {
@@ -416,10 +417,21 @@ fn commit_file(
     });
     let (glyph, tone) = glyph_of(file);
     refs.bound_at(row_ref, move || path_of(file)().to_string());
+    let repo = super::flight::repo_id(store);
+    let twin: crate::ui::controls::MakeTwin = std::rc::Rc::new(move |name| {
+        let repo = repo.clone();
+        super::flight::twin(
+            store,
+            move || source.with(|s| s.as_ref().and_then(|s| super::flight::name_key_of(&repo, s))),
+            name,
+            false,
+            move || crowd.get(),
+        )
+        .into_element()
+    });
     let row = file_row_at(
         move || depth.map(|d| d.get()),
-        glyph,
-        tone,
+        (glyph, tone),
         path_of(file),
         move || match in_file {
             Some(f) => file.with(|file| file.as_ref().is_some_and(|file| f.path.with(|p| *p == file.path))),
@@ -438,6 +450,7 @@ fn commit_file(
             }
         },
         Vec::new(),
+        Some((twin, super::flight::arming(row_ref))),
     )
     // Its lines added and removed, at the row's end.
     .child(file_lines_bound(move || {
@@ -525,7 +538,10 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
     let rise = in_file.is_none_or(|f| f.rise);
     // One scroll for the message and the files: a long message must not
     // push the files out of reach.
-    scroll().flex_1().when(rise, |v| v.bind_motion(&arrive)).child(
+    let pane = element_ref();
+    #[cfg(debug_assertions)]
+    super::scene::perf_files(pane, refs.clone(), store);
+    scroll().flex_1().element_ref(&pane).when(rise, |v| v.bind_motion(&arrive)).child(
         view()
             // Room for the dock when it covers the pane.
             .pb(super::dock::pane_clearance(0.0))
@@ -608,9 +624,12 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
                             .child(dynamic(move || {
                                 let (row_commit, refs) = (row_commit.clone(), refs.clone());
                                 let shown = first_files(files, all_files);
+                                let crowd = computed(move || super::flight::crowded(files.with(Vec::len)));
                                 match store.file_view() {
                                     FileView::Path => untracked(|| {
-                                        file_list(shown, move |f, at| commit_file(store, in_file, &row_commit, f, None, at, &refs, lines))
+                                        file_list(shown, move |f, at| {
+                                            commit_file(store, in_file, &row_commit, f, None, (at, crowd), &refs, lines)
+                                        })
                                     })
                                     .into_element(),
                                     // A commit's folders open and close for
@@ -630,7 +649,9 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
                                                 });
                                             },
                                             |_, _| Vec::new(),
-                                            move |f, depth, at| commit_file(store, in_file, &row_commit, f, Some(depth), at, &refs, lines),
+                                            move |f, depth, at| {
+                                                commit_file(store, in_file, &row_commit, f, Some(depth), (at, crowd), &refs, lines)
+                                            },
                                             None,
                                         )
                                     })

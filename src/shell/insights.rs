@@ -593,6 +593,7 @@ fn changed_row(store: Store, c: &Changed, by: Group, top: usize) -> AnyElement {
     let pressable = by == Group::Files && c.exists;
     let spoken = if pressable { format!("{said}. Show its history") } else { said };
     let path = c.path.clone();
+    let twin_path = c.path.clone();
     path_row(
         folder,
         name,
@@ -602,6 +603,23 @@ fn changed_row(store: Store, c: &Changed, by: Group, top: usize) -> AnyElement {
         Some((c.added, c.removed)),
         spoken.into(),
         pressable.then(|| Box::new(move || store.open_file(path.clone(), Lens::History)) as Box<dyn Fn()>),
+        // A file's name flies to the file view's header as it opens.
+        pressable.then(|| {
+            let key = super::flight::open_key(&super::flight::repo_id(store), &twin_path, "");
+            Rc::new(move |name| {
+                super::flight::twin(
+                    store,
+                    {
+                        let key = key.clone();
+                        move || Some(key.clone())
+                    },
+                    name,
+                    true,
+                    || false,
+                )
+                .into_element()
+            }) as crate::ui::controls::MakeTwin
+        }),
     )
 }
 

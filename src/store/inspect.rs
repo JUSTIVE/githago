@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 use super::{Load, Store};
 use crate::find::{self, Blame, FileCommit};
 use crate::git::{self, Commit, CommitDetail, DiffSource, Stop};
-use crate::ui::controls::glide;
+use crate::ui::controls::{glide, glide_frames};
 use crate::ui::theme::motion;
 
 /// What the file view's middle pane shows.
@@ -288,8 +288,10 @@ impl Store {
         inspect.scroll.replace(if from.is_some() { inspect.scrolled() } else { None });
         inspect.seeking.set(at.is_some());
         // The column arrives while the diff glides to its new width.
+        // (Frames only: a create or delete fade would fade the diff's leading
+        // group, which flies to the file view's header.)
         if from.is_some() {
-            glide(motion::BASE);
+            glide_frames(motion::BASE);
         }
         batch(|| {
             if from.is_none() {
@@ -353,7 +355,7 @@ impl Store {
     pub fn open_in_changes(&self) {
         let Some(path) = self.inspect().open.with_untracked(|o| o.as_ref().map(|o| o.path.clone())) else { return };
         let unstaged = self.snapshot.with_untracked(|s| s.unstaged.iter().any(|u| u.path == path));
-        glide(motion::BASE);
+        glide_frames(motion::BASE);
         self.leave_file();
         self.select(None);
         self.open_diff(if unstaged { DiffSource::Unstaged(path) } else { DiffSource::Staged(path) });
@@ -400,7 +402,7 @@ impl Store {
         let scrolled = inspect.scrolled();
         // The column goes while the diff glides back to its width.
         if restore && from.is_some() {
-            glide(motion::BASE);
+            glide_frames(motion::BASE);
         }
         batch(|| {
             inspect.open.set(None);

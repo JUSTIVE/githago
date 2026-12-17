@@ -48,6 +48,21 @@ pub fn glide(ms: f32) {
     }
 }
 
+/// [`glide`] for a commit that moves a shared element
+/// (docs/design/shared-element-transitions.md): the layout changes of the
+/// commit this call goes out with glide over `ms`, and nothing else. A
+/// view made or removed in it appears and goes at once, so neither a create
+/// fade over the new header nor a delete fade left in the old one touches
+/// the element flying between them. Nothing under reduced motion.
+pub fn glide_frames(ms: f32) {
+    if !reduce_motion() {
+        animate_layout(LayoutAnimation {
+            update: Some(LayoutTransition::new(LayoutCurve::EaseInEaseOut, ms)),
+            ..LayoutAnimation::default()
+        });
+    }
+}
+
 /// The views the commit this call goes out with removes fade out over
 /// `ms` (a tip going away); the rest of it changes at once. Nothing
 /// under reduced motion: they go at once.
@@ -1309,24 +1324,6 @@ fn row_of_sidebar(
     )
 }
 
-/// A file of the changes or of a commit: its change glyph on the 12 pt
-/// spine, its directory (muted, truncating first) and name, and actions
-/// at the end (discard, stage, unstage) revealed on hover, on the
-/// keyboard's focus or while the row is selected. A press opens its diff.
-///
-/// Made for a `list` cell, which shows other files as it is
-/// reused: its glyph, tone and path follow the closures.
-pub fn file_row_bound(
-    glyph: impl Fn() -> Icon + 'static,
-    tone: impl Fn() -> AdaptiveColor + 'static,
-    path: impl Fn() -> SharedString + 'static,
-    selected: impl Fn() -> bool + 'static,
-    on_open: impl Fn() + 'static,
-    actions: Vec<nsh_base::ButtonElement>,
-) -> nsh_base::ButtonElement {
-    file_row_at(|| None, glyph, tone, path, selected, on_open, actions)
-}
-
 /// How far a tree's row at `depth` is indented: the 12 pt spine and a
 /// [`TREE_STEP`] per level.
 fn tree_inset(depth: usize) -> Points {
@@ -1336,22 +1333,48 @@ fn tree_inset(depth: usize) -> Points {
 /// A level of a folder tree, in points.
 pub const TREE_STEP: f32 = 12.0;
 
-/// [`file_row_bound`] in a folder tree while `depth()` is `Some`: indented
-/// [`TREE_STEP`] per level, only the file's name shown (screen readers
-/// still hear the full path). `None` is the Path look.
+/// Makes the twin of a file row's name from the name's words: an element
+/// laid over the name ([`flight_twin`] inside whatever mounts it).
+pub type MakeTwin = Rc<dyn Fn(Rc<dyn Fn() -> SharedString>) -> AnyElement>;
+
+/// A file of the changes or of a commit: its change glyph on the 12 pt
+/// spine, its directory (muted, truncating first) and name, and actions
+/// at the end (discard, stage, unstage) revealed on hover, on the
+/// keyboard's focus or while the row is selected. A press opens its diff.
+/// In a folder tree while `depth()` is `Some`: indented [`TREE_STEP`] per
+/// level, only the file's name shown (screen readers still hear the full
+/// path). `None` is the Path look.
+///
+/// `twin` (with the signal of the keyboard's focus being in the row) makes
+/// the twin placed over the name's leading edge, a source for the name of
+/// the diff the row opens (docs/design/shared-element-transitions.md);
+/// `None` has no extra view. The twin is made only while the pointer is on
+/// the row (heard here) or the keyboard's focus is (the caller's signal,
+/// `flight::arming`), each its own signal so neither undoes the other, and
+/// a list holds a twin or two, not one in every cell.
+///
+/// Made for a `list` cell, which shows other files as it is reused: its
+/// glyph, tone and path follow the closures.
 pub fn file_row_at(
     depth: impl Fn() -> Option<usize> + 'static,
-    glyph: impl Fn() -> Icon + 'static,
-    tone: impl Fn() -> AdaptiveColor + 'static,
+    (glyph, tone): (impl Fn() -> Icon + 'static, impl Fn() -> AdaptiveColor + 'static),
     path: impl Fn() -> SharedString + 'static,
     selected: impl Fn() -> bool + 'static,
     on_open: impl Fn() + 'static,
     actions: Vec<nsh_base::ButtonElement>,
+    twin: Option<(MakeTwin, Signal<bool>)>,
 ) -> nsh_base::ButtonElement {
     let depth = computed(depth);
     let selected = computed(selected);
     let selected = move || selected.get();
     let path = computed(path);
+    let (twin, focused) = twin.unzip();
+    let focused = focused.unwrap_or_else(|| signal(false));
+    let hovered = signal(false);
+    // Whether the pointer or the keyboard's focus is on the row: only then
+    // does it hold a twin, so a list holds one (at most two) rather than a
+    // twin in every cell it builds.
+    let armed = computed(move || hovered.get() || focused.get());
     // The folder (to its last slash) and the file's name; in a tree, the
     // folder is its row's.
     let split = move |dir: bool| {
@@ -1365,6 +1388,8 @@ pub fn file_row_at(
     base_button()
         .cursor_pointer()
         .on_press(on_open)
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .accessibility_label(move || Some(path.get()))
         .selected(selected)
         .group()
@@ -1395,7 +1420,16 @@ pub fn file_row_at(
                         .truncate()
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(Type::Body.apply(text(move || split(false))).flex_shrink_0()),
+                .child(match twin {
+                    // The name, with its twin laid over its leading edge.
+                    Some(twin) => view()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(Type::Body.apply(text(move || split(false))))
+                        .child(when(move || armed.get(), move || twin(Rc::new(move || split(false)))))
+                        .into_element(),
+                    None => Type::Body.apply(text(move || split(false))).flex_shrink_0().into_element(),
+                }),
         )
         .children(actions.into_iter().map(move |a| {
             a.opacity(0.0)
@@ -1406,6 +1440,30 @@ pub fn file_row_at(
                 .focus_visible(|s| s.opacity(1.0))
                 .style_when(selected, |s| s.opacity(1.0))
         }))
+}
+
+/// The twin of a file's name: a copy of it set in Heading (the role of the
+/// header name it flies to, so both ends are the same size), laid over the
+/// name's leading edge, never drawn (opacity 0), never hit and never
+/// heard. It is keyed with `key` so the header name that comes in as the
+/// row's diff opens starts where the row's name is. It has no states.
+pub fn flight_twin(
+    key: impl Fn() -> Option<std::sync::Arc<str>> + 'static,
+    name: Rc<dyn Fn() -> SharedString>,
+    me: ElementRef,
+    laid: impl Fn(&Bounds<Points>) + 'static,
+) -> View {
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .opacity(0.0)
+        .pointer_events(nsh_core::PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .element_ref(&me)
+        .on_layout(laid)
+        .shared_element(key)
+        .child(Type::Heading.apply(text(move || name())).truncate().flex_shrink_0())
 }
 
 /// What a folder row of a tree shows now: its name (`src/shell` for a
@@ -1610,8 +1668,17 @@ pub fn path_row(
     lines: Option<(usize, usize)>,
     spoken: SharedString,
     on_press: Option<Box<dyn Fn()>>,
+    twin: Option<MakeTwin>,
 ) -> AnyElement {
-    let path = path_label(folder, name);
+    // A twin only while the pointer or the keyboard's focus is on the row,
+    // as in [`file_row_at`]; a row that is not pressed has none.
+    let (hovered, focused, row) = (signal(false), signal(false), element_ref());
+    let twin = twin.filter(|_| on_press.is_some()).map(|twin| {
+        row.on_focus_in(move || focused.set(true));
+        row.on_focus_out(move || focused.set(false));
+        (twin, computed(move || hovered.get() || focused.get()))
+    });
+    let path = path_label(folder, name, twin);
     let columns = view()
         .flex_row()
         .items_center()
@@ -1640,6 +1707,9 @@ pub fn path_row(
             .accessibility_label(spoken)
             .cursor_pointer()
             .on_press(on_press)
+            .element_ref(&row)
+            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+            .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
             .transition_colors()
             .duration(motion::INSTANT)
             .hover(|s| s.bg(move || theme().secondary))
@@ -1666,7 +1736,9 @@ pub fn path_row(
 
 /// A path as two tones on one line: the folder muted, the name in the
 /// foreground; it gives way from its head (`…`), never the name's end.
-fn path_label(folder: &str, name: &str) -> View {
+fn path_label(folder: &str, name: &str, twin: Option<(MakeTwin, Memo<bool>)>) -> View {
+    let shown: SharedString = name.to_owned().into();
+    let words = shown.clone();
     // The folder part shrinks and clips at its start; the name keeps its
     // width.
     view()
@@ -1683,7 +1755,25 @@ fn path_label(folder: &str, name: &str) -> View {
                 .min_w(px(0.0))
                 .flex_shrink(1.0),
         )
-        .child(Type::Body.apply(text(name.to_owned())).number_of_lines(1).flex_shrink_0().max_w(percentage(1.0)))
+        .child(match twin {
+            // The name, with its twin laid over its leading edge.
+            Some((twin, armed)) => view()
+                .relative()
+                .flex_shrink_0()
+                .max_w(percentage(1.0))
+                .child(Type::Body.apply(text(shown)).number_of_lines(1))
+                .child(when(
+                    move || armed.get(),
+                    move || {
+                        twin(Rc::new({
+                            let words = words.clone();
+                            move || words.clone()
+                        }))
+                    },
+                ))
+                .into_element(),
+            None => Type::Body.apply(text(shown)).number_of_lines(1).flex_shrink_0().max_w(percentage(1.0)).into_element(),
+        })
 }
 
 /// A branch row (28 tall) of Branches and tags: a glyph, the name

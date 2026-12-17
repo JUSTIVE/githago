@@ -48,6 +48,11 @@
 //! | `settings-repos` | Settings on its Repositories page: each repository's accent row |
 //! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
 //! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
+//! | `flight-file` | `commit` (or `GITHAGO_SCENE_COMMIT`'s), then the first CHANGED FILES row wholly on show focused (which mounts its twin) and, once the twin rests, its diff opened (T4: its file name flies from the row to the diff's header; docs/design/shared-element-transitions.md) |
+//! | `flight-history` | `file-diff`, then History (T7: the header's leading group flies right), then Back after 1 s (T8) |
+//! | `flight-slow` | `file-diff`, then History once the diff's leading group has settled (1.5 s plus the flight's length: with `GITHAGO_FLIGHT_MS=60000` about 62 s), so it flies (T7). Shoot it with `GITHAGO_FLIGHT_MS=60000` from a window-server capture taken after that: the move is held for a minute, so the capture is mid-flight |
+//! | `flight-storm` | `file-diff`, then History and Back alternated every 120 ms for 3 s and a zoom step at 2 s; the probe says what was raised when it ends |
+//! | `flight-scroll` | `commit`, then from 3.5 s the details pane scrolled down 28 pt every 16 ms for 3 s, then up for 3 s, with the first row on show focused at 3 s: CHANGED FILES scrolls holding one twin, the focused row's (run with `NSH_FPS=hidden`) |
 //! | `perf-scroll` | the history scrolled down 40 pt every 16 ms for 3 s, from 1.5 s after the load, then up for 3 s (docs/design/perf-pass.md; run with `NSH_FPS=hidden`) |
 //! | `perf-sidebar` | REMOTE opened, then TAGS, TAGS scrolled to its end, then the filter set to `f`, `fe`, `fea`, `feat` and empty, 300 ms apart (same) |
 //! | `insights-loading` | the Insights page with its first read held for good: the skeleton |
@@ -252,7 +257,8 @@ pub fn apply(store: Store) {
                 store.select_and_reveal(&target);
             }
         }
-        "commit" => store.select_row(Some(0)),
+        "commit" | "flight-scroll" => store.select_row(Some(0)),
+        "flight-file" => flight_file(store, 600),
         "diff" | "split" => {
             if scene == "split"
                 && let Some(prefs) = prefs
@@ -280,7 +286,7 @@ pub fn apply(store: Store) {
             store.open_diff(DiffSource::Unstaged(f.path.clone()));
             set_timeout(Duration::from_millis(1500), move || store.open_file(f.path, crate::store::Lens::History));
         }
-        "file-diff" | "file-diff-history" | "file-diff-deep" => {
+        "file-diff" | "file-diff-history" | "file-diff-deep" | "flight-history" | "flight-slow" | "flight-storm" => {
             let Some(c) = store.commit_at(0) else { return };
             store.select(Some(c.id.clone()));
             // Once the commit's files are read.
@@ -297,6 +303,28 @@ pub fn apply(store: Store) {
                 store.open_diff(DiffSource::Commit { id: c.id.clone(), parent: c.parents.first().cloned(), path: Some(path.clone()) });
                 if scene == "file-diff-history" {
                     set_timeout(Duration::from_millis(1500), move || store.open_file(path, crate::store::Lens::History));
+                } else if scene == "flight-slow" {
+                    // The diff's leading group is a source only once it has
+                    // settled (`flight::life`: the flight's length and a
+                    // moment), which `GITHAGO_FLIGHT_MS` makes long too.
+                    let settle = 1500 + crate::ui::theme::motion::flight_ms() as u64 + 60;
+                    set_timeout(Duration::from_millis(settle), move || {
+                        crate::flight_probe::note("event history");
+                        store.open_file(path, crate::store::Lens::History);
+                    });
+                } else if scene == "flight-history" {
+                    set_timeout(Duration::from_millis(1500), move || {
+                        crate::flight_probe::note("event history");
+                        crate::flight_probe::watch("history", 400.0, 16.7);
+                        store.open_file(path, crate::store::Lens::History);
+                        set_timeout(Duration::from_secs(1), move || {
+                            crate::flight_probe::note("event back");
+                            crate::flight_probe::watch("back", 400.0, 16.7);
+                            store.close_file();
+                        });
+                    });
+                } else if scene == "flight-storm" {
+                    set_timeout(Duration::from_millis(1500), move || storm(store, path, prefs));
                 }
             });
         }
@@ -380,6 +408,205 @@ pub fn apply(store: Store) {
             }
         }
         _ => {}
+    });
+}
+
+thread_local! {
+    /// The newest commit details' CHANGED FILES: their scroll and the refs
+    /// of their rows by path (`flight-file`, `flight-scroll`).
+    static FILE_ROWS: std::cell::RefCell<Option<(ElementRef, super::KeyRefs<String>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The commit `flight-file` opens: `GITHAGO_SCENE_COMMIT` (a commit id or
+/// its start, one the history lists) or the first row's.
+fn scene_commit(store: Store) -> Option<crate::git::Commit> {
+    match std::env::var("GITHAGO_SCENE_COMMIT") {
+        Ok(id) if !id.is_empty() => store.with_listed_untracked(|c| c.iter().find(|c| c.id.starts_with(&id)).cloned()),
+        _ => store.commit_at(0),
+    }
+}
+
+/// `flight-file`: the commit (`scene_commit`, asked again each 100 ms until
+/// the history lists it) is selected; its files are pressed as below.
+fn flight_file(store: Store, tries: u32) {
+    match scene_commit(store) {
+        Some(c) => {
+            store.select(Some(c.id.clone()));
+            spawn(press_first_file(store, c));
+        }
+        None if tries > 0 => {
+            // A commit further down than the history's first page: the
+            // history reads pages until it lists it (asked again each 2 s).
+            if tries.is_multiple_of(20)
+                && let Ok(id) = std::env::var("GITHAGO_SCENE_COMMIT")
+            {
+                store.select_and_reveal(&id);
+            }
+            drop(set_timeout(Duration::from_millis(100), move || flight_file(store, tries - 1)));
+        }
+        None => crate::flight_probe::note("event no-commit"),
+    }
+}
+
+/// The topmost CHANGED FILES row wholly inside the details' scroll (rows a
+/// list keeps made beside its viewport are not rows the user can press):
+/// its path and ref.
+async fn first_shown_row(store: Store) -> Option<(String, ElementRef)> {
+    let (pane, refs) = FILE_ROWS.with(|f| f.borrow().clone())?;
+    let files: Vec<String> = store.detail.with_untracked(|d| match d {
+        crate::store::Load::Ready(d) => d.files.iter().take(super::details::FILES_SHOWN).map(|f| f.path.clone()).collect(),
+        _ => Vec::new(),
+    });
+    let view = pane.measure().await?;
+    let (top, bottom) = (view.page.y.0, view.page.y.0 + view.frame.size.height.0);
+    let mut best: Option<(f32, String, ElementRef)> = None;
+    for path in files {
+        let Some(row) = refs.get(&path) else { continue };
+        let Some(m) = row.measure().await else { continue };
+        let (y, h) = (m.page.y.0, m.frame.size.height.0);
+        if h > 0.0 && y >= top && y + h <= bottom && best.as_ref().is_none_or(|b| y < b.0) {
+            best = Some((y, path, row));
+        }
+    }
+    best.map(|(_, p, r)| (p, r))
+}
+
+/// `flight-file`: once the commit's files are read, the first row wholly on
+/// show (CHANGED FILES is below the message and the checks: `perf_files`
+/// scrolls the pane to its end meanwhile) takes the keyboard's focus, as Tab
+/// or ↩ would give it. That arms the row (`flight::arming`): its twin is
+/// mounted and keyed a frame later. Once the twin rests (flights on), or
+/// the same moment later (flights off), the row is opened as a press on it
+/// would. A twin mounts only under the pointer or the focus, so without the
+/// focus the scene would wait for a twin that never comes.
+async fn press_first_file(store: Store, c: crate::git::Commit) {
+    use crate::flight_probe as probe;
+    let step = || timer(Duration::from_millis(100));
+    // The files, read and laid out; two seconds for `perf_files` to scroll.
+    let mut waited = 0;
+    while waited < 20 || !store.detail.with_untracked(|d| matches!(d, crate::store::Load::Ready(_))) {
+        step().await;
+        waited += 1;
+    }
+    let mut found = None;
+    for _ in 0..100 {
+        found = first_shown_row(store).await;
+        if found.is_some() {
+            break;
+        }
+        step().await;
+    }
+    let Some((path, row)) = found else {
+        probe::note("event no-row");
+        return;
+    };
+    row.focus();
+    probe::note(format!("event focus-row {path}"));
+    let key = super::flight::open_key(&super::flight::repo_id(store), &path, "");
+    // A moment after the twin rests: the probe measures it a frame later.
+    let mut seen = 0;
+    for _ in 0..100 {
+        step().await;
+        if super::flight::off() || super::flight::shown(&key) {
+            seen += 1;
+        }
+        if seen >= 4 {
+            break;
+        }
+    }
+    if seen < 4 {
+        probe::note("event no-twin");
+        return;
+    }
+    probe::note("event press-row");
+    probe::watch("press-row", 400.0, 16.7);
+    store.open_diff(DiffSource::Commit { id: c.id.clone(), parent: c.parents.first().cloned(), path: Some(path) });
+}
+
+/// `flight-storm`: History and Back alternated every 120 ms for 3 s (the
+/// first is History) and a zoom step at 2 s. A window resize at 1 s is the
+/// test host's (`app.setViewport`: the app cannot size its own window).
+/// Once it ends the probe says how much is still raised 300 ms after the
+/// last event.
+fn storm(store: Store, path: String, prefs: Option<crate::prefs::Prefs>) {
+    use crate::flight_probe as probe;
+    let steps = 3000 / 120;
+    for i in 0..steps {
+        let path = path.clone();
+        set_timeout(Duration::from_millis(120 * i), move || {
+            if i % 2 == 0 {
+                probe::note("event history");
+                store.open_file(path, crate::store::Lens::History);
+            } else {
+                probe::note("event back");
+                store.close_file();
+            }
+        });
+    }
+    if let Some(prefs) = prefs {
+        set_timeout(Duration::from_secs(2), move || {
+            probe::note("event zoom");
+            prefs.zoom_by(crate::ui::theme::zoom::bigger);
+        });
+    }
+    // Back to the diff, whatever the last step was.
+    set_timeout(Duration::from_millis(120 * steps), move || {
+        if store.inspect().open.with_untracked(Option::is_some) {
+            store.close_file();
+        }
+    });
+    set_timeout(Duration::from_millis(120 * steps + 300 + 400), move || {
+        let at = probe::ms();
+        probe::note(format!(
+            "storm idle: raised={} at {:.0} ms ({:.0} ms after the last move began)",
+            probe::raised_at(at),
+            at,
+            at - probe::last_t0()
+        ));
+    });
+}
+
+/// The details' CHANGED FILES scroll (`pane`) and row refs, for
+/// `flight-file` and `flight-scroll`. `flight-scroll`: at 3 s after the load
+/// (the commit's files are read) the first row wholly on show takes the
+/// keyboard's focus, which mounts its twin (one twin in the list, as with a
+/// user on a row); from 3.5 s the pane is scrolled down 28 pt (a row) every
+/// 16 ms for 3 s, then up for 3 s.
+pub(super) fn perf_files(pane: ElementRef, refs: super::KeyRefs<String>, store: Store) {
+    FILE_ROWS.with(|f| *f.borrow_mut() = Some((pane, refs)));
+    // `flight-file`: the files are below the message and the checks.
+    if std::env::var("GITHAGO_SCENE").as_deref() == Ok("flight-file") {
+        for i in 1..=4 {
+            set_timeout(Duration::from_millis(500 * i), move || pane.scroll_to_end(false));
+        }
+    }
+    if std::env::var("GITHAGO_SCENE").as_deref() != Ok("flight-scroll") {
+        return;
+    }
+    set_timeout(Duration::from_secs(3), move || {
+        spawn(async move {
+            if let Some((path, row)) = first_shown_row(store).await {
+                row.focus();
+                crate::flight_probe::note(format!("event focus-row {path}"));
+            }
+        });
+    });
+    let tick = stored(0u32);
+    set_timeout(Duration::from_millis(3500), move || {
+        drop(set_interval(Duration::from_millis(16), move || {
+            let n = tick.replace(tick.with(|n| *n) + 1);
+            let down = 3000 / 16;
+            let at = if n < down {
+                Some(n)
+            } else if n < 2 * down {
+                Some(2 * down - n)
+            } else {
+                None
+            };
+            if let Some(at) = at {
+                pane.scroll_to_offset(px(at as f32 * 28.0), false);
+            }
+        }));
     });
 }
 

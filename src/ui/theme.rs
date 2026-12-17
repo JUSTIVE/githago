@@ -951,6 +951,26 @@ pub mod motion {
             .values(MotionChannel::TranslateY, [rise_dist(), 0.0])
     }
 
+    /// A shared element's move (docs/design/shared-element-transitions.md):
+    /// the file's name, or a header's leading group, travelling from where
+    /// it showed to its place in the view that replaces it. `BASE`, eased in
+    /// and out as a `glide` is, so it lands with the layout it moves beside.
+    /// nsh places it at once under reduced motion.
+    pub fn flight() -> nsh_core::LayoutTransition {
+        nsh_core::LayoutTransition::new(nsh_core::LayoutCurve::EaseInEaseOut, flight_ms())
+    }
+
+    /// How long a flight lasts: [`BASE`]. Debug builds read
+    /// `GITHAGO_FLIGHT_MS` (the `flight-slow` capture holds a move for a
+    /// minute so a screenshot can catch it).
+    pub fn flight_ms() -> f32 {
+        #[cfg(debug_assertions)]
+        if let Some(ms) = std::env::var("GITHAGO_FLIGHT_MS").ok().and_then(|v| v.parse::<f32>().ok()) {
+            return ms;
+        }
+        BASE
+    }
+
     /// A plain fade in: a sibling cross-fading in.
     pub fn fade() -> MotionSpec {
         enter(FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0)])

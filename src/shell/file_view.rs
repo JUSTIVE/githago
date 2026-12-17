@@ -14,6 +14,7 @@ use crate::find::{self, Blame, FileCommit};
 use crate::git::DiffSource;
 use crate::shell::details::pane_header;
 use crate::shell::diff::DiffMotion;
+use crate::shell::flight;
 use crate::store::{Lens, Load, Store, store};
 use crate::ui::controls::{
     self, BlameLineParts, Size, Variant, after_delay, blame_gutter, blame_line, button, commit_line, icon_button, skeleton, skeleton_bar,
@@ -61,7 +62,14 @@ fn back(store: Store, moves: DiffMotion) {
 /// The middle header: Back, the path (its folder muted, its name in
 /// Heading), where it comes from, Unified/Split (History), the
 /// History/Blame segments and the file's [⋯].
-fn header(store: Store, moves: DiffMotion, back_ref: ElementRef) -> impl IntoElement {
+fn header(
+    store: Store,
+    moves: DiffMotion,
+    back_ref: ElementRef,
+    entry: flight::Entry,
+    name_flight: Option<flight::NameFlight>,
+    root: (f32, f32),
+) -> impl IntoElement {
     let inspect = store.inspect();
     let squeeze = crate::shell::diff::Squeeze::new();
     let path = move || open_path(store);
@@ -90,36 +98,50 @@ fn header(store: Store, moves: DiffMotion, back_ref: ElementRef) -> impl IntoEle
     let more = element_ref();
     let history = move || lens(store) == Lens::History;
     let from_diff = computed(move || inspect.open.with(|o| o.as_ref().is_some_and(|o| o.from.is_some())));
+    let parts = entry.fades_parts();
+    // Back, the path and its origin are one view, so they move as one.
+    let lead = flight::lead(
+        store,
+        move || Some(open_path(store)).filter(|p| !p.is_empty()),
+        move || squeeze.fold.get(),
+        move || flight::intended(entry, "file-pane", root),
+    )
+    .child(dynamic(move || {
+        untracked(|| {
+            if from_diff.get() {
+                flight::fade_in(
+                    icon_button(Icon::Back, "Back to diff", move || back(store, moves))
+                        .accessibility_label(move || Some(SharedString::from(format!("Back to diff of {}", from_name(store)))))
+                        .element_ref(&back_ref),
+                    parts,
+                )
+                .into_element()
+            } else {
+                flight::fade_in(icon_button(Icon::Back, "Back to history", move || back(store, moves)).element_ref(&back_ref), parts)
+                    .into_element()
+            }
+        })
+    }))
+    .child(crate::shell::diff::path_group(squeeze, dir, name, name_flight, parts))
+    .child(flight::fade_in(
+        Type::Meta
+            .apply(text(origin))
+            .truncate()
+            .min_w(px(0.0))
+            .flex_shrink(1.0)
+            .on_layout(squeeze.watch_origin())
+            // All or nothing: too narrow for it, it is hidden, no gap.
+            .style_when(move || squeeze.gone.get(), Styled::hidden),
+        parts,
+    ));
     pane_header(true)
         .style_with(move |s| s.gap(zpx(if squeeze.fold.get() { 4.0 } else { 8.0 })))
         .on_layout(squeeze.watch())
-        .child(dynamic(move || {
-            untracked(|| {
-                if from_diff.get() {
-                    icon_button(Icon::Back, "Back to diff", move || back(store, moves))
-                        .accessibility_label(move || Some(SharedString::from(format!("Back to diff of {}", from_name(store)))))
-                        .element_ref(&back_ref)
-                        .into_element()
-                } else {
-                    icon_button(Icon::Back, "Back to history", move || back(store, moves)).element_ref(&back_ref).into_element()
-                }
-            })
-        }))
-        .child(crate::shell::diff::path_group(squeeze, dir, name))
-        .child(
-            Type::Meta
-                .apply(text(origin))
-                .truncate()
-                .min_w(px(0.0))
-                .flex_shrink(1.0)
-                .on_layout(squeeze.watch_origin())
-                // All or nothing: too narrow for it, it is hidden, no gap.
-                .style_when(move || squeeze.gone.get(), Styled::hidden),
-        )
+        .child(lead)
         .child(view().flex_1())
         // Everything right of the spacer keeps its size: the folder, then
         // the origin, give way first.
-        .child(
+        .child(flight::fade_in(
             view()
                 .flex_row()
                 .items_center()
@@ -172,7 +194,8 @@ fn header(store: Store, moves: DiffMotion, back_ref: ElementRef) -> impl IntoEle
                     )
                     .element_ref(&more),
                 ),
-        )
+            parts,
+        ))
 }
 
 /// A line in the middle of a pane, for one that has nothing to draw.
@@ -503,17 +526,41 @@ pub fn file_pane(moves: DiffMotion) -> impl IntoElement {
     // it neither travels nor fades. A work-tree file's diff may differ, so
     // its body fades in place; a stash's file (and the history's) enters.
     let from = store.inspect().open.with_untracked(|o| o.as_ref().and_then(|o| o.from.clone()));
-    let travels = matches!(from, None | Some(DiffSource::Stash { .. }));
     let still = matches!(from, Some(DiffSource::Commit { .. }));
+    // Where a view of it flies in (docs/design/shared-element-transitions.md,
+    // 4), its root plays nothing, or the flying view would carry the pane's
+    // opacity and slide with it: the diff's leading group flies (T7), or a
+    // file's name from the row of Insights' list (T11).
+    let repo = flight::repo_id(store);
+    let name_key = flight::open_key(&repo, &untracked(|| open_path(store)), "");
+    let entry = if !flight::on() {
+        flight::Entry::Today
+    } else if from.is_some() {
+        flight::Entry::Rest
+    } else if flight::shown(&name_key) {
+        flight::Entry::Fly
+    } else {
+        flight::Entry::Slide
+    };
+    let name_flight = if entry == flight::Entry::Fly {
+        flight::NameFlight::of(Some(name_key), move || flight::intended(entry, "file-pane", (1.0, 0.0)))
+    } else {
+        None
+    };
+    let travels = match entry {
+        flight::Entry::Today | flight::Entry::Slide => matches!(from, None | Some(DiffSource::Stash { .. })),
+        _ => false,
+    };
     let first = stored(true);
     let back_ref = element_ref();
     let lens = computed(move || lens(store));
+    let root = if travels { (0.0, motion::travel()) } else { (1.0, 0.0) };
     view()
         .flex_1()
         .min_w(px(0.0))
         .when(travels, |v| v.bind_motion(&arrive))
         .bg(move || theme().background)
-        .child(header(store, moves, back_ref))
+        .child(header(store, moves, back_ref, entry, name_flight, root))
         .child(dynamic(move || match lens.get() {
             Lens::History => {
                 let quiet = first.replace(false) && still;
