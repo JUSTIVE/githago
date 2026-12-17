@@ -685,18 +685,33 @@ impl Store {
         let rows = computed(move || {
             #[cfg(debug_assertions)]
             git::probe::graph_ran(&probe_dir);
-            let layout = |commits: &[Commit]| {
-                graph::layout_wips(commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some(), c.worktree.is_some())))
+            // Lane 0 is HEAD's (docs/design/head-lane.md): kept for it in
+            // the history even while its commit is on a page not yet
+            // loaded, so paging moves no lane; in a search's results only
+            // when they list it.
+            let head = narrow.head_id.get();
+            let layout = |commits: &[Commit], head: Option<&str>| {
+                graph::layout_wips(
+                    commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some(), c.worktree.is_some())),
+                    head,
+                )
+            };
+            let history = |commits: &[Commit]| {
+                let more = narrow.more.get();
+                layout(commits, head.as_deref().filter(|h| more || commits.iter().any(|c| c.id == *h)))
             };
             let limited = search.shown.with(|r| r.as_ref().map(|r| r.query.limited()));
             match limited {
                 Some(true) => search.shown.with(|r| {
                     r.as_ref().map_or_else(Vec::new, |r| r.commits.iter().map(|c| graph::Row::mark_only(c.parents.len())).collect())
                 }),
-                Some(false) => search.shown.with(|r| r.as_ref().map_or_else(Vec::new, |r| layout(&r.commits))),
+                Some(false) => search.shown.with(|r| {
+                    r.as_ref()
+                        .map_or_else(Vec::new, |r| layout(&r.commits, head.as_deref().filter(|h| r.commits.iter().any(|c| c.id == *h))))
+                }),
                 None => woven.with(|w| match w {
-                    Some(w) => layout(w),
-                    None => narrow.commits.with(|c| layout(c)),
+                    Some(w) => history(w),
+                    None => narrow.commits.with(|c| history(c)),
                 }),
             }
         });

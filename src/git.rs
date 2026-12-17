@@ -3245,7 +3245,7 @@ mod tests {
         assert_eq!(woven[0].parents, ["c0"]);
         let woven = weave_stashes(&commits, &[stash("not-loaded")], true).unwrap();
         assert!(woven[0].parents.is_empty());
-        let rows = crate::graph::layout_kinds(woven.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some())));
+        let rows = crate::graph::layout_kinds(woven.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some())), None);
         assert!(rows.iter().all(|r| r.bottom & !1 == 0 && r.top & !1 == 0), "no second lane open anywhere: the graph does not widen");
     }
 

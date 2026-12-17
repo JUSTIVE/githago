@@ -2932,11 +2932,23 @@ mod tests {
         // stash@{0} (newer than HEAD, on it), HEAD, then its parent.
         let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
         let list = [own("s", &["h"]), own("h", &["a"]), own("a", &[])];
-        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)));
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)), None);
         let head = 1;
         assert!(wip_clear(&rows, head, rows[head].lane as usize), "HEAD's lane is free above it");
         // A lane in use above HEAD's own is no obstacle; HEAD's own is.
         assert!(!wip_clear(&rows, head, rows[0].lane as usize));
+    }
+
+    #[test]
+    fn the_work_in_progress_line_runs_down_lane_0_past_newer_branches() {
+        // main (m) is newer than HEAD (h, on a feature off b): HEAD keeps
+        // lane 0 (docs/design/head-lane.md), so the line from the work in
+        // progress reaches it.
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("m", &["b"]), own("h", &["b"]), own("b", &[])];
+        let rows = layout_kinds(list.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false)), Some("h"));
+        assert_eq!(rows[1].lane, 0);
+        assert!(wip_clear(&rows, 1, 0));
     }
 
     #[test]

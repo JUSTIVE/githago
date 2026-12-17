@@ -70,6 +70,9 @@ pub struct Narrow {
     pub tags: Memo<Shared<Vec<Ref>>>,
     pub worktrees: Memo<Shared<Vec<Worktree>>>,
     pub trunk: Memo<Option<String>>,
+    /// The commit HEAD is at: the graph keeps lane 0 for its line
+    /// (docs/design/head-lane.md), so a checkout lays it out again.
+    pub head_id: Memo<Option<String>>,
     /// The remote branches' names, to tell them from local branches with a
     /// slash in their name.
     pub remote_names: Memo<Shared<HashSet<String>>>,
@@ -87,6 +90,7 @@ impl Narrow {
             tags: narrow(snapshot, |s| &s.tags),
             worktrees: narrow(snapshot, |s| &s.worktrees),
             trunk: computed(move || snapshot.with(|s| s.trunk.clone())),
+            head_id: computed(move || snapshot.with(|s| s.head_id.clone())),
             remote_names: computed(move || remote.with(|r| Shared(Rc::new(r.iter().map(|r| r.name.clone()).collect())))),
         }
     }

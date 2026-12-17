@@ -66,20 +66,30 @@ impl Row {
 /// Lays out commits given newest first, in topological order, as
 /// `(id, parents)`.
 pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) -> Vec<Row> {
-    layout_kinds(commits.into_iter().map(|(id, parents)| (id, parents, false)))
+    layout_kinds(commits.into_iter().map(|(id, parents)| (id, parents, false)), None)
 }
 
 /// [`layout`] with each entry's kind: `(id, parents, stash)`. A stash is
 /// laid out as a commit that nothing waits for, so it opens a lane of its
 /// own, which runs dashed to its base.
-pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool)>) -> Vec<Row> {
-    // Each lane holds the id of the commit it is waiting for.
-    let mut lanes: Vec<Option<&str>> = Vec::new();
+///
+/// `head` is the commit HEAD is at (docs/design/head-lane.md): lane 0 is
+/// kept for it and its first parents, from the top of the graph down, so
+/// the current branch is the leftmost line. Above HEAD's row lane 0 stays
+/// empty (nothing else takes it), unless a merge above forks into HEAD's
+/// commit, whose line then runs down it. `None` lays out as before.
+pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool)>, head: Option<&'a str>) -> Vec<Row> {
+    // Each lane holds the id of the commit it is waiting for. Lane 0 waits
+    // for HEAD's commit from the start, and then, as each of its commits
+    // takes the lane it waits in (the lowest), for the next first parent.
+    let mut lanes: Vec<Option<&str>> = head.map(|h| vec![Some(h)]).unwrap_or_default();
+    // Lane 0 is reserved for HEAD with no line drawn in it yet.
+    let mut reserved = u64::from(head.is_some());
     // The lanes that began at a stash and are still on their way down.
     let mut dashing = 0u64;
     let mut rows = Vec::new();
     for (id, parents, stash) in commits {
-        let top = mask(&lanes);
+        let top = mask(&lanes) & !reserved;
         let from_above = dashing;
         let waiting: Vec<usize> = (0..lanes.len()).filter(|&i| lanes[i] == Some(id)).collect();
         // A commit takes a lane some other commit waits in. When only
@@ -120,7 +130,12 @@ pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String]
         while lanes.last() == Some(&None) {
             lanes.pop();
         }
-        let bottom = mask(&lanes);
+        // HEAD's commit takes its lane; a merge forking into it draws its
+        // line down the lane from here.
+        if lane == 0 || forks_out & 1 != 0 {
+            reserved = 0;
+        }
+        let bottom = mask(&lanes) & !reserved;
         let own = bit(lane);
         // Lanes that ended here or were taken again are no longer a
         // stash's; a stash's own lane begins one.
@@ -150,14 +165,19 @@ pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String]
 /// their HEAD commit's row) is fitted onto the lanes the history already
 /// uses (docs/design/worktree-wip.md, section 2.3): the empty lane right of
 /// the commit's lane, else the empty one left of it, else the commit's own
-/// lane. A WIP never opens a lane, so no lane and no width moves.
-pub fn layout_wips<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool, bool)>) -> Vec<Row> {
+/// lane. A WIP never opens a lane, so no lane and no width moves. `head`
+/// keeps lane 0 for HEAD's line, as in [`layout_kinds`]: a WIP above HEAD's
+/// row is not fitted onto lane 0 beside its commit.
+pub fn layout_wips<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool, bool)>, head: Option<&'a str>) -> Vec<Row> {
     let entries: Vec<_> = commits.into_iter().collect();
-    let mut rows = layout_kinds(entries.iter().filter(|e| !e.3).map(|e| (e.0, e.1, e.2)));
+    let mut rows = layout_kinds(entries.iter().filter(|e| !e.3).map(|e| (e.0, e.1, e.2)), head);
     if entries.iter().all(|e| !e.3) {
         return rows;
     }
     let n = width(&rows);
+    // Lane 0 is kept for HEAD's line down to its row: no WIP above it is
+    // fitted there (HEAD unlisted: none at all).
+    let head_row = head.map(|h| entries.iter().filter(|e| !e.3).position(|e| e.0 == h).unwrap_or(usize::MAX));
     let mut out = Vec::with_capacity(entries.len());
     let mut at = 0; // the next laid-out row
     let mut i = 0;
@@ -180,8 +200,9 @@ pub fn layout_wips<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String],
         // Nearest the commit first: the last of the run.
         let mut lane_of = vec![base; run];
         let mut taken = 0u64;
+        let reserved = head_row.is_some_and(|h| at <= h);
         for k in (0..run).rev() {
-            let free = |c: usize| c < n && passing & bit(c) == 0 && taken & bit(c) == 0;
+            let free = |c: usize| c < n && passing & bit(c) == 0 && taken & bit(c) == 0 && !(reserved && c == 0);
             if let Some(c) = [Some(base + 1), base.checked_sub(1)].into_iter().flatten().find(|&c| free(c)) {
                 lane_of[k] = c;
                 taken |= bit(c);
@@ -901,7 +922,7 @@ mod tests {
         // s hangs off b on its own lane; main (c, b, a) is lane 0.
         let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
         let list = [own("c", &["b"]), own("s", &["b"]), own("b", &["a"]), own("a", &[])];
-        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 1)));
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 1)), None);
         let s = rows[1];
         assert!(s.stash);
         assert_eq!(s.lane, 1, "its own lane, beside main's");
@@ -930,7 +951,7 @@ mod tests {
     fn a_stash_without_its_base_stands_alone() {
         let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
         let list = [own("s", &[]), own("a", &[])];
-        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)));
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)), None);
         assert_eq!((rows[0].top, rows[0].bottom, rows[0].dashed), (0, 0, 0));
         assert!(rows[0].stash);
     }
@@ -939,7 +960,7 @@ mod tests {
     fn two_stashes_on_one_base_take_adjacent_lanes() {
         let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
         let list = [own("s0", &["b"]), own("s1", &["b"]), own("b", &[])];
-        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i < 2)));
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i < 2)), None);
         assert_eq!((rows[0].lane, rows[1].lane), (1, 2));
         assert_eq!(rows[1].dashed, 0b110, "the first stash's lane passes, dashed, and its own begins");
         assert_eq!(rows[2].lane, 0, "the base keeps its own lane");
@@ -951,7 +972,7 @@ mod tests {
         // h (HEAD), b, a with a stash newer than all of them, on h.
         let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
         let list = [own("s", &["h"]), own("h", &["b"]), own("b", &["a"]), own("a", &[])];
-        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)));
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)), None);
         let (s, h) = (rows[0], rows[1]);
         assert_ne!(s.lane, h.lane);
         assert_eq!(h.lane, 0, "the branch keeps its column");
@@ -961,7 +982,7 @@ mod tests {
         assert!(rows[2..].iter().all(|r| r.lane == 0 && r.dashed == 0));
         // With a newer commit above, nothing changes for the base.
         let list = [own("n", &["h"]), own("s", &["h"]), own("h", &[])];
-        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 1)));
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 1)), None);
         assert_ne!(rows[1].lane, rows[2].lane);
         assert_eq!(rows[2].lane, 0);
     }
@@ -999,7 +1020,7 @@ mod tests {
         // s: a stash on feature's tip b; m: main (x) merging feature (b).
         let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
         let list = [own("s", &["b"]), own("m", &["x", "b"]), own("b", &["x"]), own("x", &[])];
-        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)));
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)), None);
         let stash = rows[0].lane as usize;
         assert_ne!(rows[0].lane, rows[2].lane, "the stash is on its base's lane");
         assert_ne!(rows[2].merges_in & bit(stash), 0, "the stash's connector turns in at its base");
@@ -1017,7 +1038,7 @@ mod tests {
         list.push(own("c", &["base"]));
         list.push(own("base", &[]));
         let stash_at = [20, 21];
-        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), stash_at.contains(&i))));
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), stash_at.contains(&i))), None);
         let g = Geometry { pitch: 30.0, row_h: 34.0, inset: 12.0, edge: 10.0 };
         for at in stash_at {
             let row = rows[at];
@@ -1038,7 +1059,7 @@ mod tests {
     fn wip_rows(list: &[(&str, &[&str])]) -> Vec<Row> {
         let own: Vec<(String, Vec<String>)> =
             list.iter().map(|(id, p)| ((*id).to_owned(), p.iter().map(|p| (*p).to_owned()).collect())).collect();
-        layout_wips(own.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false, id.starts_with("wip"))))
+        layout_wips(own.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false, id.starts_with("wip"))), None)
     }
 
     #[test]
@@ -1134,6 +1155,137 @@ mod tests {
             }
         }
         assert_eq!(width(&with), width(&without));
+    }
+
+    // ---- HEAD's lane (docs/design/head-lane.md) ----
+
+    fn with_head(list: &[(&str, &[&str])], head: &str) -> Vec<Row> {
+        let owned: Vec<(String, Vec<String>)> =
+            list.iter().map(|(id, p)| ((*id).to_owned(), p.iter().map(|s| (*s).to_owned()).collect())).collect();
+        layout_kinds(owned.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false)), Some(head))
+    }
+
+    /// No row above `at` draws in lane 0 or sits on it.
+    fn lane_0_clear_above(rows: &[Row], at: usize) -> bool {
+        rows[..at].iter().all(|r| r.lane != 0 && (r.top | r.bottom | r.links) & 1 == 0) && rows[at].top & 1 == 0
+    }
+
+    #[test]
+    fn head_on_a_side_branch_is_lane_0_with_main_to_its_right() {
+        // main (m2, m1) is newer than the feature HEAD is on (f2, f1); both
+        // come from b.
+        let list: &[(&str, &[&str])] = &[("m2", &["m1"]), ("m1", &["b"]), ("f2", &["f1"]), ("f1", &["b"]), ("b", &["a"]), ("a", &[])];
+        assert_eq!(run(list)[2].lane, 1, "without HEAD, the newest line takes lane 0");
+        let rows = with_head(list, "f2");
+        let lanes: Vec<u8> = rows.iter().map(|r| r.lane).collect();
+        assert_eq!(lanes, [1, 1, 0, 0, 0, 0], "HEAD's first parents down to the root are lane 0");
+        assert!(lane_0_clear_above(&rows, 2), "nothing above HEAD's tip takes lane 0: {rows:?}");
+        assert_eq!(rows[4].merges_in, 0b10, "main joins HEAD's line at the base");
+        assert_eq!(width(&rows), 2, "no lane is added");
+    }
+
+    #[test]
+    fn head_on_a_merge_keeps_its_first_parents_on_lane_0() {
+        // HEAD is a merge of x into its own line (a); x's line forks right.
+        let list: &[(&str, &[&str])] = &[("n", &["a"]), ("h", &["a", "x"]), ("x", &["a"]), ("a", &["r"]), ("r", &[])];
+        let rows = with_head(list, "h");
+        assert_eq!(rows[0].lane, 1, "a newer commit on another line");
+        assert_eq!((rows[1].lane, rows[3].lane, rows[4].lane), (0, 0, 0));
+        assert_ne!(rows[1].forks_out, 0, "HEAD forks to its second parent");
+        assert_eq!(rows[1].forks_out & 1, 0);
+        assert_ne!(rows[2].lane, 0);
+        assert!(lane_0_clear_above(&rows, 1));
+        assert_eq!(rows[3].merges_in.count_ones(), 2, "both lines join at a");
+    }
+
+    #[test]
+    fn a_merge_above_head_runs_its_line_down_lane_0_into_head() {
+        // main merged the feature HEAD is on (M's second parent), then went on.
+        let list: &[(&str, &[&str])] = &[("m", &["d", "f"]), ("d", &["b"]), ("f", &["b"]), ("b", &[])];
+        let rows = with_head(list, "f");
+        assert_eq!(rows[0].lane, 1, "main's merge is right of HEAD");
+        assert_eq!(rows[0].forks_out, 0b01, "it forks into HEAD's lane");
+        assert_eq!(rows[0].bottom & 1, 1, "and its line runs down it");
+        assert_eq!(rows[1].top & rows[1].bottom & 1, 1, "past main's next commit");
+        assert_eq!((rows[2].lane, rows[2].top & 1), (0, 1), "to HEAD's node");
+        assert_eq!(rows[3].lane, 0);
+    }
+
+    #[test]
+    fn detached_head_below_newer_commits_is_lane_0() {
+        // HEAD detached at h, three commits behind origin/main (o3..o1),
+        // with a feature (t) newer still.
+        let list: &[(&str, &[&str])] = &[("t", &["a"]), ("o3", &["o2"]), ("o2", &["o1"]), ("o1", &["h"]), ("h", &["a"]), ("a", &[])];
+        let rows = with_head(list, "h");
+        assert!(lane_0_clear_above(&rows, 4), "{rows:?}");
+        assert_eq!((rows[4].lane, rows[5].lane), (0, 0));
+        assert_ne!(rows[4].merges_in, 0, "main's newer commits join HEAD from the right");
+        assert!(rows[..4].iter().all(|r| r.lane >= 1));
+    }
+
+    #[test]
+    fn head_on_a_page_not_yet_loaded_keeps_lane_0_free() {
+        let list: &[(&str, &[&str])] = &[("m2", &["m1"]), ("m1", &["m0"])];
+        let rows = with_head(list, "h");
+        assert!(rows.iter().all(|r| r.lane == 1 && r.top & 1 == 0 && r.bottom & 1 == 0));
+        // The page with HEAD lands: the rows above keep their lanes.
+        let more: &[(&str, &[&str])] = &[("m2", &["m1"]), ("m1", &["m0"]), ("h", &["m0"]), ("m0", &[])];
+        let next = with_head(more, "h");
+        assert_eq!(&next[..2], &rows[..], "loading on moves no row above");
+        assert_eq!((next[2].lane, next[3].lane), (0, 0));
+    }
+
+    #[test]
+    fn a_wip_above_head_is_not_fitted_onto_heads_lane() {
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        // main's x on m and y beside it; another worktree's WIP on m, whose
+        // right lane carries y's line and whose left one is HEAD's (h).
+        let list = [own("x", &["m"]), own("y", &["b"]), own("wip", &["m"]), own("m", &["b"]), own("h", &["b"]), own("b", &[])];
+        let rows = layout_wips(list.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false, id == "wip")), Some("h"));
+        assert_eq!((rows[4].lane, rows[5].lane), (0, 0), "HEAD and its parent: {rows:?}");
+        assert!(rows[..4].iter().all(|r| r.lane != 0 && (r.top | r.bottom | r.links) & 1 == 0), "{rows:?}");
+        assert_eq!(rows[2].lane, rows[3].lane, "the WIP stays on its commit's lane, not HEAD's");
+    }
+
+    #[test]
+    fn a_stash_on_head_turns_in_at_lane_0() {
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("s", &["h"]), own("m", &["b"]), own("h", &["b"]), own("b", &[])];
+        let rows = layout_kinds(list.iter().enumerate().map(|(i, (id, p))| (id.as_str(), p.as_slice(), i == 0)), Some("h"));
+        assert_eq!((rows[2].lane, rows[3].lane), (0, 0));
+        assert!(lane_0_clear_above(&rows, 2), "{rows:?}");
+        assert_ne!(rows[2].merges_in & bit(rows[0].lane as usize), 0, "the stash's connector turns in at HEAD");
+        assert_ne!(rows[2].dashed & bit(rows[0].lane as usize), 0);
+    }
+
+    #[test]
+    fn branch_colors_follow_head_onto_lane_0() {
+        let list = [
+            c("d2", &["d1"], &["develop"], "a", ""),
+            c("d1", &["base"], &[], "a", ""),
+            c("f1", &["base"], &["HEAD -> feature/x"], "a", ""),
+            c("base", &[], &[], "a", ""),
+        ];
+        let rows = layout_kinds(list.iter().map(|x| (x.id, x.parents.as_slice(), false)), Some("f1"));
+        assert_eq!((rows[0].lane, rows[2].lane), (1, 0));
+        let metas: Vec<Meta<'_>> = list
+            .iter()
+            .map(|x| Meta {
+                id: x.id,
+                parents: &x.parents,
+                refs: &x.refs,
+                email: x.email,
+                author: "n",
+                summary: "",
+                stash: false,
+                wip: false,
+            })
+            .collect();
+        let inks = inks(GraphColors::Branch, &rows, &metas, Some("develop"), &[], fake_hue);
+        let node = |i: usize| inks.row_ink(i, &rows[i]).node();
+        assert_eq!(node(2), 1 + fake_hue("feature/x") % 7, "HEAD's lane is its branch's colour");
+        assert_eq!((node(0), node(1)), (0, 0), "develop keeps the trunk's, right of it");
+        assert_eq!(node(3), 0, "below the fork, the trunk's line carries on in lane 0");
     }
 
     // ---- Graph colors (docs/design/graph-colors.md) ----
