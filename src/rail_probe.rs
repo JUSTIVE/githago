@@ -11,7 +11,8 @@ use nsh_core::time::{Instant, now};
 /// One thing that happened.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    /// `press`, `target`, `mount`, `tab`, `y`, `land`, `rows`, `ready`.
+    /// `press`, `target`, `mount`, `tab`, `y`, `land`, `rows`, `ready`, and the
+    /// history's `prefetch` (a range) and GitHub `batch` asked.
     pub kind: &'static str,
     /// Milliseconds since the last `press`.
     pub ms: f64,

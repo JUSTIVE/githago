@@ -30,10 +30,68 @@ pub struct Hubbing {
     /// Its detail.
     pub pull_detail: Signal<Load<PullDetail>>,
     asking: Stored<Asking>,
+    /// The portraits the list's prefetch has warmed or is waiting for.
+    warm: Stored<Warm>,
 }
 
 /// The portraits kept before the ones nobody listed shows are let go.
 const AVATARS_MAX: usize = 4096;
+
+/// The portraits the history's prefetch (`on_prefetch`: the rows a few
+/// past those rendered) warms ahead of the scroll, so a row arrives with
+/// its portrait loaded and not a monogram that turns into a face
+/// (docs/design/nsh-0.10.md, 4.4).
+#[derive(Default)]
+struct Warm {
+    /// The URLs asked for ahead, once each, until the portraits are let go.
+    urls: HashSet<String>,
+    /// The authors (lower-case e-mails) of the rows ahead whose portrait
+    /// was not known when the rows came into the lookahead: warmed when an
+    /// answer brings it.
+    waiting: HashSet<String>,
+}
+
+impl Warm {
+    /// The rows ahead are by `emails`: the URLs to warm now (each once);
+    /// the authors without a portrait yet wait for an answer.
+    fn rows(&mut self, emails: &[String], avatars: &HashMap<String, String>) -> Vec<String> {
+        let mut warm = Vec::new();
+        for email in emails {
+            match avatars.get(email) {
+                Some(url) => {
+                    if self.urls.insert(url.clone()) {
+                        warm.push(url.clone());
+                    }
+                }
+                None => {
+                    self.waiting.insert(email.clone());
+                }
+            }
+        }
+        warm
+    }
+
+    /// An answer brought portraits: the URLs of the waiting authors that
+    /// have one now.
+    fn answered(&mut self, avatars: &HashMap<String, String>) -> Vec<String> {
+        let mut warm = Vec::new();
+        self.waiting.retain(|email| match avatars.get(email) {
+            Some(url) => {
+                if self.urls.insert(url.clone()) {
+                    warm.push(url.clone());
+                }
+                false
+            }
+            None => true,
+        });
+        warm
+    }
+
+    /// Portraits were let go: those URLs may be warmed again.
+    fn forget(&mut self) {
+        self.urls.clear();
+    }
+}
 
 /// What has been asked about checks, and what waits.
 #[derive(Default)]
@@ -42,6 +100,9 @@ struct Asking {
     asked: HashSet<String>,
     /// The ids to ask in the next batch, in the order they came into view.
     waiting: Vec<String>,
+    /// The ids of the rows a few past those in view (`want_ahead`): asked
+    /// only after everything in view, in the same batches.
+    ahead: Vec<String>,
     /// A batch is in flight: one at a time, so a scroll's rows gather
     /// into the next.
     running: bool,
@@ -90,9 +151,37 @@ impl Asking {
         for id in ids {
             if self.asked.insert(id.clone()) {
                 self.waiting.push(id);
+            } else if let Some(at) = self.ahead.iter().position(|a| *a == id) {
+                // Scrolled into view before its turn: it goes first.
+                self.ahead.remove(at);
+                self.waiting.push(id);
             }
         }
-        !self.waiting.is_empty() && !self.running
+        self.work()
+    }
+
+    /// `ids` are the rows just past those in view: those not asked yet
+    /// wait behind everything in view. Whether a batch should start now.
+    fn want_ahead(&mut self, ids: Vec<String>) -> bool {
+        if self.quiet {
+            return false;
+        }
+        for id in ids {
+            if self.asked.insert(id.clone()) {
+                self.ahead.push(id);
+            }
+        }
+        self.work()
+    }
+
+    /// Something waits, and no batch is in flight.
+    fn work(&self) -> bool {
+        self.queued() && !self.running
+    }
+
+    /// Ids wait, in view or ahead.
+    fn queued(&self) -> bool {
+        !self.waiting.is_empty() || !self.ahead.is_empty()
     }
 
     /// Everything is asked again, the ids in view first; quiet no more.
@@ -101,6 +190,7 @@ impl Asking {
         self.generation += 1;
         self.asked.clear();
         self.waiting.clear();
+        self.ahead.clear();
         self.quiet = false;
         self.slug = None;
         self.looked = false;
@@ -109,15 +199,19 @@ impl Asking {
                 self.waiting.push(id);
             }
         }
-        !self.waiting.is_empty() && !self.running
+        self.work()
     }
 
     /// The next batch: its ids, the slug if looked up, its generation.
     fn take(&mut self) -> (Vec<String>, Lookup, u64) {
         self.running = true;
+        // Those in view first, then the rows ahead, to fill the batch.
         let n = self.waiting.len().min(CHECKS_BATCH);
+        let mut ids: Vec<String> = self.waiting.drain(..n).collect();
+        let room = CHECKS_BATCH - ids.len();
+        ids.extend(self.ahead.drain(..room.min(self.ahead.len())));
         let lookup = if self.looked { Lookup::Known(self.slug.clone()) } else { Lookup::Unknown };
-        (self.waiting.drain(..n).collect(), lookup, self.generation)
+        (ids, lookup, self.generation)
     }
 
     /// The batch of `generation` ended with `answer`: whether it counts
@@ -135,12 +229,13 @@ impl Asking {
                     }
                     self.quiet = true;
                     self.waiting.clear();
+                    self.ahead.clear();
                 }
             }
         }
         // An answer from before a refresh is dropped; what the refresh
         // queued is asked now.
-        (current, !self.quiet && !self.waiting.is_empty())
+        (current, !self.quiet && self.queued())
     }
 
     /// Only the ids in `keep` stay asked: one evicted is asked again
@@ -161,6 +256,22 @@ fn evict_avatars(avatars: &mut HashMap<String, String>, keep: &HashSet<String>, 
     }
 }
 
+/// Debug builds only: `GITHAGO_PREFETCH=off` makes the list's prefetch do
+/// nothing, for measuring it against the same build with it on.
+#[cfg(debug_assertions)]
+fn prefetch_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("GITHAGO_PREFETCH").is_ok_and(|v| v == "off"))
+}
+
+/// Loads the portraits at `urls` ahead of their rows (a failed one is
+/// silent: the row asks for it as it shows, as without the prefetch).
+fn warm_portraits(urls: Vec<String>) {
+    for url in urls {
+        drop(prefetch_image(url));
+    }
+}
+
 /// Only the ids in `keep` stay in `checks`.
 fn evict(checks: &mut HashMap<String, Option<CommitChecks>>, keep: &HashSet<String>) {
     checks.retain(|id, _| keep.contains(id));
@@ -175,6 +286,7 @@ impl Hubbing {
             pull: signal(None),
             pull_detail: signal(Load::Loading),
             asking: stored(Asking::default()),
+            warm: stored(Warm::default()),
         }
     }
 
@@ -198,21 +310,50 @@ impl Store {
     /// The history's rows in view are `ids`: those not asked yet are
     /// asked, in batches of [`CHECKS_BATCH`], one batch at a time.
     pub fn want_checks(&self, ids: Vec<String>) {
-        self.ask_for(ids, true);
+        self.ask_for(ids, true, false);
+    }
+
+    /// The history's list will need the rows in `range` next (`on_prefetch`):
+    /// their checks and portraits are asked for behind those in view, and
+    /// the portraits already known are loaded now, so each row arrives
+    /// complete. Nothing off GitHub (not looked up, signed out, offline).
+    pub fn prefetch_rows(&self, range: std::ops::RangeInclusive<usize>) {
+        #[cfg(debug_assertions)]
+        if prefetch_off() {
+            return;
+        }
+        let h = self.hubbing();
+        if !h.on_github.get_untracked() {
+            return;
+        }
+        // Never a stash's or the work tree's: GitHub has neither.
+        let (ids, emails) = self.with_listed_untracked(|c| {
+            let last = (*range.end()).min(c.len().saturating_sub(1));
+            let rows = c.get(*range.start()..=last).unwrap_or_default();
+            let rows = rows.iter().filter(|c| c.stash.is_none() && c.worktree.is_none());
+            let ids: Vec<String> = rows.clone().map(|c| c.id.clone()).collect();
+            let emails: Vec<String> = rows.map(|c| c.email.trim().to_lowercase()).filter(|e| !e.is_empty()).collect();
+            (ids, emails)
+        });
+        #[cfg(debug_assertions)]
+        crate::rail_probe::record("prefetch", format!("rows {}..={}", range.start(), range.end()));
+        let warm = h.avatars.with_untracked(|a| h.warm.with(|w| w.rows(&emails, a)));
+        warm_portraits(warm);
+        self.ask_for(ids, false, true);
     }
 
     /// The selected commit's details show its checks: asked if they have
     /// not been (a commit selected from outside the rows in view).
     pub fn want_checks_of(&self, id: String) {
-        self.ask_for(vec![id], false);
+        self.ask_for(vec![id], false, false);
     }
 
-    fn ask_for(&self, ids: Vec<String>, in_view: bool) {
+    fn ask_for(&self, ids: Vec<String>, in_view: bool, ahead: bool) {
         // No repository yet: nothing is marked asked that could not be.
         if self.root().as_os_str().is_empty() {
             return;
         }
-        if self.hubbing().asking.with(|a| a.want(ids, in_view)) {
+        if self.hubbing().asking.with(|a| if ahead { a.want_ahead(ids) } else { a.want(ids, in_view) }) {
             self.ask_checks();
         }
     }
@@ -259,6 +400,8 @@ impl Store {
             return;
         }
         let (shas, slug, generation) = h.asking.with(Asking::take);
+        #[cfg(debug_assertions)]
+        crate::rail_probe::record("batch", format!("{} ids", shas.len()));
         let this = *self;
         let owner = self.owner.with(|o| *o);
         owner.run(|| {
@@ -293,11 +436,17 @@ impl Store {
                     if let Some(github::Checked { checks: map, avatars }) = found {
                         if !avatars.is_empty() {
                             h.avatars.update(|a| a.extend(avatars));
+                            // The authors of the rows ahead that this answer
+                            // brought a portrait for.
+                            let warm = h.avatars.with_untracked(|a| h.warm.with(|w| w.answered(a)));
+                            warm_portraits(warm);
                             // The listed authors are gathered only when the
                             // map is over its bound (rarely: crepe has 58).
                             if h.avatars.with_untracked(|a| a.len() > AVATARS_MAX) {
                                 let authors = this.listed_authors();
                                 h.avatars.update(|a| evict_avatars(a, &authors, AVATARS_MAX));
+                                // A portrait let go may be warmed again.
+                                h.warm.with(Warm::forget);
                             }
                         }
                         let keep = this.kept_checks();
@@ -394,6 +543,61 @@ mod tests {
         assert!(!a.refresh());
         assert_eq!(a.finish(old, Answer::Failed(Lookup::Known(None))), (false, true), "dropped; the refresh's batch goes next");
         assert!(!a.quiet, "an old failure does not quiet the new generation");
+    }
+
+    #[test]
+    fn rows_ahead_are_asked_behind_those_in_view() {
+        let mut a = Asking::default();
+        // The rows ahead alone start a batch, when nothing is in flight.
+        assert!(a.want_ahead(ids(&["c5", "c6"])));
+        // In view meanwhile: asked first, in the batch before the rows
+        // ahead; an id already ahead moves up to them.
+        assert!(a.want(ids(&["c1", "c6"]), true));
+        let (shas, _, g) = a.take();
+        assert_eq!(shas, ids(&["c1", "c6", "c5"]));
+        // Each id once: asking ahead again for what was asked does nothing.
+        assert!(!a.want_ahead(ids(&["c5", "c1"])));
+        assert_eq!(a.finish(g, Answer::Answered(None)), (true, false));
+        // Quiet: nothing ahead is asked either, and a refresh forgets them.
+        assert!(a.want_ahead(ids(&["c7"])));
+        assert!(a.refresh(), "the rows in view are asked again");
+        assert!(a.ahead.is_empty(), "those ahead are not");
+        let (_, _, g) = a.take();
+        a.finish(g, Answer::Failed(Lookup::Known(None)));
+        assert!(!a.want_ahead(ids(&["c8"])));
+    }
+
+    #[test]
+    fn rows_ahead_fill_a_batch_after_the_rows_in_view() {
+        let mut a = Asking::default();
+        let many: Vec<String> = (0..CHECKS_BATCH + 10).map(|i| format!("c{i}")).collect();
+        a.want_ahead(many[..30].to_vec());
+        a.want(many[30..].to_vec(), true);
+        let (shas, _, _) = a.take();
+        assert_eq!(shas.len(), CHECKS_BATCH);
+        assert_eq!(&shas[..many.len() - 30], &many[30..], "those in view lead");
+        assert_eq!(a.ahead.len(), 30 - (CHECKS_BATCH - (many.len() - 30)));
+    }
+
+    #[test]
+    fn each_portrait_is_warmed_once() {
+        let mut w = Warm::default();
+        let mut avatars: HashMap<String, String> = HashMap::new();
+        avatars.insert("a@x".into(), "u/a".into());
+        // Known: warmed now, once, however often the row is ahead.
+        assert_eq!(w.rows(&ids(&["a@x", "b@x"]), &avatars), ids(&["u/a"]));
+        assert_eq!(w.rows(&ids(&["a@x"]), &avatars), Vec::<String>::new());
+        // `b` waits for an answer; a second author with the same portrait
+        // does not warm it twice.
+        assert!(w.answered(&avatars).is_empty());
+        avatars.insert("b@x".into(), "u/b".into());
+        avatars.insert("c@x".into(), "u/a".into());
+        assert_eq!(w.rows(&ids(&["c@x"]), &avatars), Vec::<String>::new());
+        assert_eq!(w.answered(&avatars), ids(&["u/b"]));
+        assert!(w.answered(&avatars).is_empty(), "no longer waiting");
+        // Let go with the evicted portraits: warmed again.
+        w.forget();
+        assert_eq!(w.rows(&ids(&["a@x"]), &avatars), ids(&["u/a"]));
     }
 
     #[test]

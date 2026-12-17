@@ -350,3 +350,30 @@ hold off for 250 ms after the last strip wheel. Not re-measured on the
 macOS host in this round; the headless tests
 (`a_burst_of_wheels_over_a_strip_scrolls_as_far_as_beside`) report each step
 at once, so they cannot show the in-flight case.
+
+### nsh 0.10 (0.1.30), checked again
+
+githago moved to nsh 0.10.0 (docs/design/nsh-0.10.md, sections 3.1 and 4.3).
+Re-checked in `nsh-core-0.10.0` and `nsh-platform-macos-0.10.0`:
+
+- There is still no public relative scroll (`scroll_by`): the only
+  `scroll_by` is the core's own for a `ScrollHost`. `ElementRef` gained only
+  `layout_rtl`. The strip keeps aiming from the last target it sent.
+- `on_wheel` keeps its contract (`input::wheel_listener` is identical): the
+  nearest listener that is not a scroll view takes the wheel, so the hold and
+  the wheel count (`ListScroll` `hold`, `wheels`, `WHEEL_HOLD`) stay, as do
+  `specs/StripWheel*.tla`. `wheel_along` passes wheels only to scroll views
+  around the element, and the strip is the list's sibling.
+- The headless runner still reports a scroll in the same step. JS `app.wheel`
+  is new but headless only. The in-flight case is still covered by the
+  specs and not by a test.
+- **Changed here:** `ListScroll.rows` and the `fresh` test are gone.
+  `List::on_content_size_change` (new in 0.10, once per commit) writes
+  `content` as the list lays out, and the history's own `on_layout` writes
+  `viewport`, so a strip wheel clamps to the true bottom even right after a
+  page loaded and before any scroll. Before, a long wheel down aimed past the
+  old bottom (no clamp while `rows` differed) and the wheel up that followed
+  spent its first steps unwinding it: the list did not move. New test
+  `a_strip_wheel_up_after_a_page_loads_moves_the_list_on_its_first_step`
+  (A8f) fails on 0.1.29's code (0 pt) and passes now (40 pt).
+

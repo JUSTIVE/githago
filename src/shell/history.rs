@@ -1811,6 +1811,11 @@ fn commit_list(
         .label(label)
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
+        // The list's height, for the strips to find its bottom before it
+        // has scrolled.
+        .on_layout(move |b: &Bounds<Points>| {
+            scrolled.try_with(|s| s.viewport = b.size.height.0);
+        })
         .child(
             nsh_core::element::list(
                 move || store.with_listed(<[crate::git::Commit]>::len),
@@ -1825,6 +1830,18 @@ fn commit_list(
                 if in_view.get_untracked() != v.viewable {
                     in_view.set(v.viewable);
                 }
+            })
+            // The list's content size, as it lays out (a page loading in
+            // makes it taller) and not only as it scrolls, so a strip's
+            // wheel always clamps to the true bottom.
+            .on_content_size_change(move |size: &nsh_core::Size<Points>| {
+                scrolled.try_with(|s| s.content = size.height.0);
+            })
+            // The rows just past those rendered: their checks and portraits
+            // are asked for behind those in view, and the portraits known
+            // loaded, so the rows arrive complete.
+            .on_prefetch(move |range: &std::ops::RangeInclusive<usize>| {
+                store.prefetch_rows(range.clone());
             })
             // Near the end of a history (or results) cut at its page:
             // the next page.
@@ -1866,7 +1883,6 @@ fn commit_list(
                         wheels: s.wheels + u64::from(foreign),
                         content: e.content_size.height.0,
                         viewport: e.size.height.0,
-                        rows: store.with_listed_untracked(<[crate::git::Commit]>::len),
                         ..*s
                     };
                 });
@@ -2120,9 +2136,6 @@ struct ListScroll {
     offset: f32,
     content: f32,
     viewport: f32,
-    /// Rows the list had when `content` was reported: more now means
-    /// `content` is stale (a page loaded in).
-    rows: usize,
     /// A strip wheel's target is in flight: the list's own reports do not
     /// move `offset`, which would roll the target back.
     holding: bool,
@@ -2186,20 +2199,14 @@ fn col_resize_handle(edges: ColumnEdges, edge: Edge) -> View {
 /// at the same boundary, the whole height of the list. It draws nothing;
 /// its edge's header grip lights while the pointer is on it. A wheel over
 /// it scrolls the list, which is not under it in the view tree.
-fn col_resize_strip(
-    edges: ColumnEdges,
-    edge: Edge,
-    list: ElementRef,
-    scrolled: Stored<ListScroll>,
-    rows: impl Fn() -> usize + Copy + 'static,
-) -> View {
+fn col_resize_strip(edges: ColumnEdges, edge: Edge, list: ElementRef, scrolled: Stored<ListScroll>) -> View {
     edges.wire(grip_frame(edge).test_id(edge.body_id()).focusable(false).accessibility_elements_hidden(true), edge, true).on_wheel(
         move |e: &WheelEvent| {
             let by = e.delta.points(px(untracked(|| t::zf(t::ROW_H)))).y.0;
             let s = scrolled.get();
-            // The bottom is only known while `content` is current.
-            let fresh = s.content > 0.0 && s.rows == rows();
-            let top = if fresh { (s.content - s.viewport).max(0.0) } else { f32::MAX };
+            // The bottom is known once the list has laid out (its content
+            // size, kept current as a page loads in, and its height).
+            let top = if s.content > 0.0 && s.viewport > 0.0 { (s.content - s.viewport).max(0.0) } else { f32::MAX };
             let to = (s.offset + by).clamp(0.0, top);
             if (to - s.offset).abs() >= 0.01 {
                 list.scroll_to_offset(px(to), false);
@@ -2250,16 +2257,10 @@ fn column_cell(col: Col, fit: Fit) -> View {
 
 /// Over the body, under the dock: a strip at each shown boundary, laid out
 /// as the header's cells are. Only the strips take the pointer.
-fn column_edges(
-    edges: ColumnEdges,
-    fit: Fit,
-    list: ElementRef,
-    scrolled: Stored<ListScroll>,
-    rows: impl Fn() -> usize + Copy + 'static,
-) -> View {
+fn column_edges(edges: ColumnEdges, fit: Fit, list: ElementRef, scrolled: Stored<ListScroll>) -> View {
     cleanup(move || edges.strips_gone());
     let none = |c: View| c.pointer_events(PointerEvents::BoxNone);
-    let strip = move |edge| col_resize_strip(edges, edge, list, scrolled, rows);
+    let strip = move |edge| col_resize_strip(edges, edge, list, scrolled);
     view()
         .absolute()
         .top(px(0.0))
@@ -2409,8 +2410,8 @@ pub fn history() -> impl IntoElement {
         }
         let end = entrance.t.timing(1.0, motion::ENTRANCE, Easing::Linear);
         spawn(async move {
-            // Timed from the first frame it draws: under nsh 0.9 that comes
-            // a little after it is asked for, while the window first shows.
+            // Timed from the first frame it draws, not from the ask: that
+            // frame comes a little after it, while the window first shows.
             let first = entrance.t.value().await;
             let began = nsh_core::time::now();
             #[cfg(debug_assertions)]
@@ -2537,10 +2538,7 @@ pub fn history() -> impl IntoElement {
                 // The column edges, over the rows (and the dock's place),
                 // for the commits only (a failed first read leaves none; a later
                 // failed one leaves the commits, and the strips).
-                .child(when(
-                    move || shows.get() == Shows::Commits,
-                    move || column_edges(edges, fit, list, scrolled, move || store.with_listed_untracked(<[crate::git::Commit]>::len)),
-                ))
+                .child(when(move || shows.get() == Shows::Commits, move || column_edges(edges, fit, list, scrolled)))
                 // Over the rows while it hands off to them.
                 .child(when(
                     move || veiled.get() && !store.quiet().get(),

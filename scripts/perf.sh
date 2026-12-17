@@ -15,7 +15,7 @@ repo=$1 small=$2 copy=${3:-} runs=${4:-5}
 target=${CARGO_TARGET_DIR:-$here/target}
 cargo build --quiet --release --example perf --manifest-path "$here/Cargo.toml"
 bin="$target/release/examples/perf"
-for flow in startup tab_switch select_commit open_tags filter_type refresh_status refresh_fetch search insights; do
+for flow in startup tab_switch select_commit open_diff open_tags filter_type refresh_status refresh_fetch search insights; do
   arg=$repo
   case $flow in
     refresh_*) [ -n "$copy" ] || continue; arg=$copy ;;

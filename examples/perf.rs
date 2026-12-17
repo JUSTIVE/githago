@@ -5,7 +5,7 @@
 //!     cargo run --release --example perf -- <flow> <repository> [small-repository]
 //!
 //! flows: `startup`, `tab_switch` (wants a small repository too),
-//! `select_commit`, `open_tags`, `filter_type`, `refresh_status`,
+//! `select_commit`, `open_diff`, `open_tags`, `filter_type`, `refresh_status`,
 //! `refresh_fetch`, `search`, `insights`.
 //! `refresh_status` and `refresh_fetch` write to the repository (a file, a
 //! scratch ref): give them a copy (`cp -c -R`), never the real one.
@@ -161,6 +161,26 @@ fn main() -> Result<(), String> {
             app.press(&format!("label:/^{}, /", regex_escape(subject)))?;
             app.wait_until("the first file", WAIT, |s| s.shows(&file))?;
             println!("select_commit={:.0}", ms(begin));
+            done(&items);
+        }
+        "open_diff" => {
+            // The newest commit selected, then its first CHANGED FILES row
+            // pressed, until the diff shows its first hunk header.
+            let first = git(&repo, &["log", "--branches", "--remotes", "--tags", "HEAD", "--topo-order", "-n", "1", "--format=%H"]);
+            let file = git(&repo, &["show", "--first-parent", "--name-only", "--format=", &first]);
+            let file = file.lines().next().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_owned();
+            let begin = Instant::now();
+            app.press(&format!("label:/^{}, /", regex_escape(&summary)))?;
+            app.wait_until("the first file", WAIT, |s| s.shows(&file))?;
+            println!("select_commit={:.0}", ms(begin));
+            // The items and the biggest batch are the diff's own.
+            app.settle();
+            items.take();
+            let opened = Instant::now();
+            app.press(&format!("label:/{}/ >> nth=0", regex_escape(&file)))?;
+            app.wait_for_within("text:/^Lines \\d/", WAIT)?;
+            println!("open_diff={:.0}", ms(opened));
+            println!("select_and_open={:.0}", ms(begin));
             done(&items);
         }
         "open_tags" => {

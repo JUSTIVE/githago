@@ -236,11 +236,15 @@ fn a_long_folder_in_a_narrow_header_leaves_no_gap() -> Result<(), String> {
         let name = nodes.iter().find(|n| text(n).as_deref() == Some("Analytics.tsx") && n.bounds.origin.y.0 < 80.0).ok_or("no name")?;
         // Not the zero-size box the header measures the folder's own width in.
         let measuring = |n: &nsh_testing::LayoutNode| nodes.iter().any(|p| p.id == n.parent && p.bounds.size.width.0 == 0.0);
-        let folder = nodes.iter().find(|n| {
-            text(n).is_some_and(|t| (t.contains('…') || t.contains("yoshi")) && t.ends_with('/'))
-                && n.bounds.origin.y.0 < 80.0
-                && !measuring(n)
-        });
+        // The folder's text and `…/` are views of their own: the one shown.
+        let folder = nodes
+            .iter()
+            .filter(|n| {
+                text(n).is_some_and(|t| (t.contains('…') || t.contains("yoshi")) && t.ends_with('/'))
+                    && n.bounds.origin.y.0 < 80.0
+                    && !measuring(n)
+            })
+            .max_by(|a, b| a.bounds.size.width.0.total_cmp(&b.bounds.size.width.0));
         let name_x = name.bounds.origin.x.0;
         let folder_w = folder.map_or(0.0, |f| f.bounds.size.width.0);
         if wide {
@@ -311,6 +315,47 @@ fn the_commit_pane_keeps_its_commit_when_the_file_changes() -> Result<(), String
     app.wait_for_within(&pane, WAIT)?;
     assert_eq!(rows(&app), before, "the Commit pane's body was made again for the same commit");
 
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// The file view's header keeps its folder (or `…/`) after History from a
+/// diff: the folder's mode is worked out again once the flight lets go of
+/// the name, never left at "not at all" by a measure taken mid-flight.
+#[test]
+fn the_file_view_header_keeps_its_folder_after_history_from_a_diff() -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = repo("folder");
+    let deep = "backend/src/services/account";
+    std::fs::create_dir_all(dir.join(deep)).unwrap();
+    std::fs::write(dir.join(deep).join("enforcement.service.ts"), "x\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "--quiet", "-m", "deep"]);
+    let mut app = start(&dir)?;
+    app.wait_for_within("label:/^deep, Test, /", WAIT)?;
+    app.press("label:/^deep, Test, /")?;
+    app.wait_for_within("label:/enforcement.service.ts/", WAIT)?;
+    app.press("label:/enforcement.service.ts/")?;
+    app.wait_for_within("label:Show history of enforcement.service.ts", WAIT)?;
+    app.press("label:Show history of enforcement.service.ts")?;
+    app.wait_for_within("label:Back to diff of enforcement.service.ts", WAIT)?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let nodes = app.screen().layout_nodes();
+    let text = |n: &nsh_testing::LayoutNode| {
+        n.text.as_ref().map(|t| format!("{t:?}").split("text: \"").nth(1).unwrap_or("").split('"').next().unwrap_or("").to_owned())
+    };
+    let measuring = |n: &nsh_testing::LayoutNode| nodes.iter().any(|p| p.id == n.parent && p.bounds.size.width.0 == 0.0);
+    let folder = nodes
+        .iter()
+        .filter(|n| {
+            text(n).is_some_and(|t| (t.contains('…') || t.contains("backend")) && t.ends_with('/'))
+                && n.bounds.origin.y.0 < 80.0
+                && !measuring(n)
+        })
+        .max_by(|a, b| a.bounds.size.width.0.total_cmp(&b.bounds.size.width.0));
+    let w = folder.map_or(0.0, |f| f.bounds.size.width.0);
+    assert!(w >= 10.0, "the header's folder is {w} wide at rest");
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

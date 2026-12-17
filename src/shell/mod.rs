@@ -27,6 +27,7 @@ mod sidebar;
 mod stash;
 mod toolbar;
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_base::theme;
@@ -193,6 +194,65 @@ fn auto_fetch(ws: crate::workspace::Workspace, prefs: crate::prefs::Prefs) {
     });
 }
 
+/// What the mouse's Back button does in the repository shown: the pane
+/// there sets it while it lives (`repository`), and the window, which hears
+/// the button over every pane, calls it. The token is the pane's, so a pane
+/// going away never clears the one that replaced it.
+#[derive(Clone, Copy)]
+struct MouseBack(Stored<Option<BackSlot>>);
+
+/// A pane's Back and its token.
+struct BackSlot {
+    token: u64,
+    back: Rc<dyn Fn()>,
+}
+
+impl MouseBack {
+    fn new() -> Self {
+        Self(stored(None))
+    }
+
+    /// The shown pane's: returns its token.
+    fn set(self, back: impl Fn() + 'static) -> u64 {
+        let token = self.0.with(|b| b.as_ref().map_or(0, |s| s.token)) + 1;
+        self.0.replace(Some(BackSlot { token, back: Rc::new(back) }));
+        token
+    }
+
+    fn clear(self, token: u64) {
+        self.0.try_with(|b| {
+            if b.as_ref().is_some_and(|s| s.token == token) {
+                *b = None;
+            }
+        });
+    }
+
+    /// The mouse's Back button was pressed (docs/design/nsh-0.10.md, 4.1):
+    /// the same as the on-screen Back of the page shown. Nothing with the
+    /// palette or the Clone dialog up (a stray button never dismisses what
+    /// asks a question), and never what Escape clears (a search, a selection).
+    fn press(self, ws: crate::workspace::Workspace, prefs: crate::prefs::Prefs) {
+        if untracked(palette::is_open) || ws.cloning.get_untracked() {
+            return;
+        }
+        // Settings' own dialog (Add remote, Remove) is the repository's
+        // prompt, and a shortcut being recorded is Escape's too: Back
+        // leaves both alone.
+        if prefs.recording.get_untracked()
+            || ws.current().is_some_and(|r| r.store.prompt.with_untracked(Option::is_some))
+        {
+            return;
+        }
+        if prefs.shown.get_untracked() {
+            prefs.close();
+            return;
+        }
+        if let Some(back) = self.0.with(|b| b.as_ref().map(|s| s.back.clone())) {
+            back();
+        }
+    }
+}
+
 /// The window: the repository tabs down the left, and the open
 /// repository beside them, made again (cross-fading in) when another tab
 /// is shown. Settings covers the repository, which stays mounted under it
@@ -200,6 +260,8 @@ fn auto_fetch(ws: crate::workspace::Workspace, prefs: crate::prefs::Prefs) {
 pub fn window() -> impl IntoElement {
     let ws = workspace();
     let prefs = prefs();
+    let mouse_back = MouseBack::new();
+    provide_context(mouse_back);
     // The title bar is as tall as the toolbar band, so the window's
     // controls stay centred in it as the zoom steps. It is set once, at
     // the zoom read at launch; a step sets it again on the next frame
@@ -300,6 +362,13 @@ pub fn window() -> impl IntoElement {
         .flex_row()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
+        // The mouse's Back button, over every pane; Forward and the others
+        // do nothing here.
+        .on_aux_click(move |e: &AuxClickEvent| {
+            if e.button == AuxClickButton::Back {
+                mouse_back.press(ws, prefs);
+            }
+        })
         .child(rail::rail())
         .child(
             view()
@@ -638,6 +707,24 @@ fn repository() -> impl IntoElement {
     let prompt_moves = prompt::PromptMotion::new();
     // Another tab shown while the diff's exit plays: it still closes.
     cleanup(move || diff_moves.finish(store));
+    // The mouse's Back button: the Back of the diff, the file view or
+    // Insights, whichever is shown; never a dialog's.
+    if let Some(back) = use_context::<MouseBack>() {
+        let token = back.set(move || {
+            // A dialog asks a question: a stray button does not answer it.
+            if store.prompt.with_untracked(Option::is_some) {
+                return;
+            }
+            if store.insights().open.get_untracked() {
+                store.close_insights();
+            } else if store.inspect().open.with_untracked(Option::is_some) {
+                file_view::back(store, diff_moves);
+            } else if store.diff.with_untracked(Option::is_some) {
+                diff_moves.close(store);
+            }
+        });
+        cleanup(move || back.clear(token));
+    }
     // Escape steps back: the dialog, then the diff, then the selection.
     let prefs = prefs();
     on_key("escape", move |_| {

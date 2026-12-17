@@ -665,3 +665,69 @@ fn a_strip_wheel_after_another_move_inside_the_hold_starts_from_the_list() -> Re
     assert!((on - beside).abs() <= 0.5, "strip, beside, strip moved {on}, three wheels beside {beside}");
     Ok(())
 }
+
+/// A repository one page and a little more long, made at once with
+/// `git fast-import`: "Commit 2050" down to "Commit 2", then "Oldest commit".
+fn long_repository(base: &Path) -> PathBuf {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+    let dir = base.join("work");
+    init(&dir);
+    let total = githago::git::HISTORY_PAGE + 50;
+    let mut stream = String::new();
+    for i in 1..=total {
+        let message = if i == 1 { "Oldest commit".to_owned() } else { format!("Commit {i}") };
+        let _ = write!(
+            stream,
+            "commit refs/heads/main\nmark :{i}\ncommitter Test Person <test@example.com> {} +0000\ndata {}\n{message}\n",
+            1_700_000_000 + i,
+            message.len()
+        );
+        if i > 1 {
+            let _ = writeln!(stream, "from :{}", i - 1);
+        }
+        stream.push('\n');
+    }
+    let mut child =
+        Command::new("git").arg("-C").arg(&dir).args(["fast-import", "--quiet"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(stream.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    git(&dir, &["reset", "--quiet", "--hard", "main"]);
+    dir
+}
+
+/// A8f: a page of history loaded in, and no scroll since: the first strip
+/// wheel knows the list's true bottom (nsh's content-size report, not the
+/// last scroll's), so a wheel up that follows a long wheel down moves the
+/// list at once, as one beside the strip does. Before, the long wheel aimed
+/// past the old bottom and the wheel up spent its step unwinding it.
+#[test]
+fn a_strip_wheel_up_after_a_page_loads_moves_the_list_on_its_first_step() -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let base = base("page");
+    let dir = long_repository(&base);
+    let mut run = start(&dir, &base, Some(0.67), true)?;
+    let total = githago::git::HISTORY_PAGE + 50;
+    run.app.wait_for_within(&format!("text:Commit {total}"), WAIT)?;
+    // The page's last row (⌘↓), the next page loading under it.
+    run.app.press_key("mod+down")?;
+    run.app.wait_for_within(&format!("text:Commit {}", total - githago::git::HISTORY_PAGE + 1), WAIT)?;
+    run.app.wait_until("the next page", WAIT, |s| !s.shows("Loading older commits…"))?;
+    run.app.run_for(Duration::from_millis(1500))?;
+    let strip = "id:col-body-edge-graph";
+    let wheel = |run: &mut Run, on: &str, dy: f32, ms: u64| -> Result<(), String> {
+        run.app.wheel(on, Point { x: Points(0.0), y: Points(dy) })?;
+        run.app.run_for(Duration::from_millis(ms))
+    };
+    // The first thing after the load: down as far as it goes, and 40 pt up
+    // inside the same hold.
+    wheel(&mut run, strip, 1_000_000.0, 60)?;
+    wheel(&mut run, strip, -40.0, 800)?;
+    let y = |run: &Run| run.bounds("text:Oldest commit").map(|b| b.origin.y.0);
+    let up = y(&run)?;
+    // The bottom itself, by a long wheel down once the list has reported.
+    wheel(&mut run, strip, 1_000_000.0, 800)?;
+    let bottom = y(&run)?;
+    assert!((up - bottom - 40.0).abs() <= 1.0, "the wheel up moved the list by {} pt, not 40", up - bottom);
+    Ok(())
+}

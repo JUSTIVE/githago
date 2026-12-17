@@ -156,6 +156,12 @@ loaded machine.
 No virtualization of our own is needed. Blame as the source costs 30–50 ms
 warm (`git show` would be 17 ms): not worth a second read path.
 
+nsh 0.10 (0.1.30): the `perf-markdown` numbers above are from 0.9 and were
+not re-measured for the migration (the machine's load average was 25 to 400
+for the whole session, which makes a 100 ms first layout meaningless).
+nsh's 0.10 notes say `TextView` got faster (quadratic paths removed, search in
+one pass). Selection and rendering were re-checked in a shot (docs/design/nsh-0.10.md, 15).
+
 ## 9. Open
 
 - Relative links (`docs/guide.md`) and anchors could open the file in the

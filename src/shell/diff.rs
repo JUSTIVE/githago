@@ -1002,19 +1002,30 @@ pub(super) fn path_group(
         )
         .child(flight::fade_in(
             Type::Body
-                .apply(text(move || if mode.get() == Folder::Dots { "…/".to_owned() } else { dir() }))
+                .apply(text(dir))
                 .number_of_lines(1u32)
                 .text_overflow(nsh_core::EllipsizeMode::Head)
                 .min_w(px(0.0))
                 .flex_shrink(FOLDER_SHRINK)
+                // No box and no room (and while it is `…/`): nothing of it.
                 .style_with(move |s| match mode.get() {
-                    // `…/` is drawn whole: no clamp to cut it again.
-                    Folder::Dots => s.max_w(zpx(DOTS_W + 4.0)),
-                    // No box and no room: nothing is left of it.
-                    Folder::Gone => s.max_w(px(0.0)),
                     Folder::Text => s.max_w(px(squeeze.room.get().max(0.0))),
+                    Folder::Dots | Folder::Gone => s.max_w(px(0.0)),
                 })
-                .style_when(move || mode.get() == Folder::Gone, Styled::hidden)
+                .style_when(move || mode.get() != Folder::Text, Styled::hidden)
+                .text_color(move || theme().muted_foreground),
+            fade,
+        ))
+        // `…/` is a view of its own, its text never changing: the one text
+        // that was `…/` after a flight (the folder's own view, its text
+        // changed while the header's leading group flew) drew nothing in
+        // nsh 0.10. It is drawn whole, with no clamp to cut it again.
+        .child(flight::fade_in(
+            Type::Body
+                .apply(text("…/"))
+                .number_of_lines(1u32)
+                .flex_shrink_0()
+                .style_when(move || mode.get() != Folder::Dots, Styled::hidden)
                 .text_color(move || theme().muted_foreground),
             fade,
         ))

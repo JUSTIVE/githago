@@ -5,7 +5,8 @@
 \*   there and sets `holding` (`scrolled.replace(ListScroll { offset: to,
 \*   holding: true, .. })`);
 \* - while `holding`, commit_list's on_scroll keeps `offset` (it takes
-\*   content, viewport and rows only);
+\*   content and viewport only; since 0.1.30 `rows` is gone, the list's
+\*   content size comes from `on_content_size_change`);
 \* - `WHEEL_HOLD` (250 ms) after the last strip wheel a timer sets
 \*   `holding = false` -- and nothing else: `offset` stays the last target.
 \* StripWheel.tla's Settle resyncs (`known' = pos`); the code does not.

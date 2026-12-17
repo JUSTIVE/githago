@@ -4307,6 +4307,7 @@ pub fn pane_divider(label: &'static str, divider: Divider) -> View {
                 max: Some(max),
                 now: Some(now),
                 text: Some(format!("{} points", now.round()).into()),
+                ..nsh_core::AccessibilityValue::default()
             })
         })
         .accessibility_actions(vec![action("increment"), action("decrement")])

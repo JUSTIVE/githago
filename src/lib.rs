@@ -270,8 +270,9 @@ pub fn App() -> impl IntoElement {
     ui::controls::provide_editing();
     provide_context(workspace::Workspace::new(tabs, tabs_file));
     shell::follow_settings();
-    // From nsh 0.9 a Rust root declares its desktop window itself: the core
-    // makes no implicit one, and off the desktops the view is the screen.
+    // A Rust root declares its desktop window itself (so since nsh 0.9, and
+    // still in 0.10): the core makes no implicit one, and off the desktops
+    // the view is the screen.
     if os().is_desktop() && idiom() != nsh_core::platform::Idiom::Terminal {
         let given = launch_size();
         let (w, h) = given.unwrap_or((1440, 900));

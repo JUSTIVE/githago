@@ -34,6 +34,10 @@ fn repo(name: &str) -> PathBuf {
 }
 
 const WAIT: Duration = Duration::from_secs(10);
+
+/// One window at a time: the repositories to open and the settings file
+/// are the process's.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Where macOS's window controls end, from the window's leading edge.
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
@@ -76,6 +80,7 @@ fn settings_row_right(app: &Headless) -> Result<f32, String> {
 
 #[test]
 fn the_rail_folds_to_its_marks_and_remembers() -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (alpha, beta) = (repo("alpha"), repo("beta"));
     let settings = base().join("support/settings.json");
     githago::use_settings_file(&settings);
@@ -131,5 +136,43 @@ fn the_rail_folds_to_its_marks_and_remembers() -> Result<(), String> {
     drop(app);
 
     let _ = std::fs::remove_dir_all(base());
+    Ok(())
+}
+
+/// A middle click closes a repository tab, as its × does, folded or not
+/// (docs/design/nsh-0.10.md, 4.2); on the rail's other rows it does nothing.
+#[test]
+fn a_middle_click_closes_a_tab_and_nothing_else() -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (alpha, beta, gamma) = (repo("alpha-m"), repo("beta-m"), repo("gamma-m"));
+    let settings = base().join("support-middle/settings.json");
+    githago::use_settings_file(&settings);
+    githago::open_repository(&alpha);
+    githago::open_repository(&beta);
+    githago::open_repository(&gamma);
+    let mut app = start()?;
+    app.wait_for_within("First of alpha-m", WAIT)?;
+    assert!(laid(&app, "gamma-m"));
+
+    // The other rows: nothing happens.
+    let before = app.screen().texts().len();
+    for row in ["Open repository", "Clone from GitHub", "Settings"] {
+        app.press_button(&format!("role:button[{row}]"), None, nsh_core::MouseButton::Middle)?;
+        app.wait(Duration::from_millis(300))?;
+    }
+    assert_eq!(app.screen().texts().len(), before, "a middle click on the other rows changes nothing");
+    assert!(!app.screen().matches("role:group[Settings]")?, "Settings did not open");
+    assert!(laid(&app, "beta-m") && laid(&app, "gamma-m"), "no tab closed");
+
+    // A tab: unfolded, then folded.
+    app.press_button("role:tab[beta-m]", None, nsh_core::MouseButton::Middle)?;
+    app.wait_until("beta closed", WAIT, |s| !s.texts().contains(&"beta-m"))?;
+    assert!(laid(&app, "gamma-m") && laid(&app, "alpha-m"), "only that tab closed");
+    app.press("label:Collapse repositories")?;
+    app.wait_for_within("label:Expand repositories", WAIT)?;
+    app.wait(Duration::from_millis(400))?;
+    app.press_button("role:tab[gamma-m]", None, nsh_core::MouseButton::Middle)?;
+    app.wait_until("gamma closed", WAIT, |s| !s.matches("role:tab[gamma-m]").unwrap_or(true))?;
+    assert!(app.screen().matches("role:tab[alpha-m, on main]")?, "alpha is left");
     Ok(())
 }

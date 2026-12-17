@@ -978,6 +978,7 @@ impl Edge {
                     max: Some(sidebar::clamp(sidebar::MAX, row)),
                     now: Some(now),
                     text: Some(format!("{} points", now.round()).into()),
+                    ..nsh_core::AccessibilityValue::default()
                 })
             })
             .accessibility_actions(vec![action("increment"), action("decrement")])

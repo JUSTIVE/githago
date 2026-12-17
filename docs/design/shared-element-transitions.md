@@ -57,6 +57,33 @@ The task's fallback (an overlay driven by `animated_value` from an
 `ElementRef`'s bounds) is **not used**. Native pairing does the work on the
 layer, with no per-frame engine cost, and honours reduced motion itself.
 
+### What nsh 0.10 changes (0.1.30; checked in `nsh-core-0.10.0/src/core/shared.rs`)
+
+githago moved to nsh 0.10.0 and the twins stay. What the release did to
+shared elements, and what it means here:
+
+- **Unchanged:** a pair is still made within one commit (the source must
+  leave in the commit that makes the destination); a flight still starts
+  from the layout frame, not from where a moving view is drawn; text is
+  still not scaled; there is still no way to key a view for one commit
+  only. These are the limits the twins (`controls::flight_twin`,
+  `glide_frames`) work around, so the workaround stands.
+- **New in 0.10:** pairs are made only within one layout root (#5464); a
+  start frame is right inside a zoomed scroll view (#5828); **the commit's
+  own layout animation resumes after a pair** (0.9 reset it to none); and a
+  **hero pairing** for `animation="shared"` NavStack pages, where the source
+  stays on the page below.
+- **Why the hero pairing is not used:** it pairs a NavStack page with the
+  page below it. githago has no NavStack, and its sources (CHANGED FILES
+  rows) are in the side pane, not on a page below the diff. Moving the middle
+  column into pages would change its layout and every pane entrance for
+  nothing the user sees. There is no matched-geometry or "source stays"
+  pairing outside NavStack pages.
+- **Effect on the `glide_frames` commits:** the other frames in the same
+  commit now glide as the commit asked, where 0.9 cut them off. Start and
+  target frames are the same as under 0.9 (checked: `tests/flight.rs`, and
+  the `flight-file`, `flight-history` and `flight-slow` shots).
+
 ## 2. Every transition in the app, and which ones carry a shared element
 
 Found from the code: every `open_diff`, `open_file`, `switch_file`,

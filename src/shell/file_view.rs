@@ -62,7 +62,7 @@ fn rendered(store: Store) -> bool {
 
 /// Leaves the file view: the diff it came from returns; else the history
 /// fades back as after a diff.
-fn back(store: Store, moves: DiffMotion) {
+pub(super) fn back(store: Store, moves: DiffMotion) {
     let to_diff = store.inspect().open.with_untracked(|o| o.as_ref().is_some_and(|o| o.from.is_some()));
     store.close_file();
     if !to_diff && !reduce_motion() {

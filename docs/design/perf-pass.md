@@ -327,6 +327,11 @@ and p95 where it is a frame cost.
      and wait until crepe's newest commit shows.
    - `select_commit`: press the 10th history row, then wait until the
      details pane shows its first file.
+   - `open_diff` (0.1.30, docs/design/nsh-0.10.md section 10): select the
+     newest commit, press its first CHANGED FILES row, and wait until the
+     diff shows its first hunk header (`Lines a–b`). It prints
+     `select_commit` for the first half and `open_diff` for the second;
+     `items` and `biggest_batch` are the second half's alone.
    - `open_tags`: press the TAGS header, then wait until the newest tag's
      name shows.
    - `filter_type`: `type_text("feat")` one key at a time, timing each key
