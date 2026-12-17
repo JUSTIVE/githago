@@ -3819,6 +3819,304 @@ pub fn recents_card(
         .child(command)
 }
 
+/// A tick box drawn in a row (the row takes the press and says the state):
+/// 16 pt, `radius-sm`, `input`, or `primary` with a 12 pt check in
+/// `primary_foreground` while `checked`.
+pub fn tick_box(checked: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .size(zpx(16.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(radius::sm)
+        .accessibility_elements_hidden(true)
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+        .bg(move || if checked() { theme().primary } else { theme().input })
+        .child(icon(Icon::Check, 12.0).text_color(move || theme().primary_foreground).style_when(move || !checked(), Styled::hidden))
+}
+
+/// What a row of the author picker shows besides the person's name (the
+/// side table its rows read by id, their e-mail).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PickRow {
+    pub email: SharedString,
+    pub commits: usize,
+    pub hue: usize,
+    pub initials: SharedString,
+}
+
+/// The author picker's side table, compared by identity.
+#[derive(Clone, Default)]
+pub struct PickRows(pub Rc<std::collections::HashMap<SharedString, PickRow>>);
+
+impl PartialEq for PickRows {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A column header that opens a picker (the history's AUTHOR;
+/// docs/design/author-highlight.md §1): its Eyebrow `label`, then a 10 pt
+/// chevron, or, while `count` is above 0, a 16 pt `primary` badge of it
+/// with the label in `foreground`. In a `compact` column the label alone
+/// at rest, the badge alone once set. A button (`name`, its value `N picked`)
+/// with the pointer and the inset ring; a press, Return or Space opens
+/// `card` in a popover under it, at its trailing edge, and `on_open` runs
+/// as it shows (to put the keyboard in it). Escape or a press outside
+/// closes it, the keyboard back on the header. `open` says whether it is
+/// open (a scene sets it for its shot).
+pub fn header_picker(
+    label: &'static str,
+    name: &'static str,
+    compact: impl Fn() -> bool + Copy + 'static,
+    count: impl Fn() -> usize + Copy + 'static,
+    open: Signal<bool>,
+    on_open: impl Fn() + 'static,
+    card: impl Fn() -> View + 'static,
+) -> impl IntoElement {
+    let reduced = reduce_motion();
+    let trigger = view()
+        .focusable(true)
+        .accessible(true)
+        .role(AccessibilityRole::Button)
+        .label(name)
+        .accessibility_value(move || {
+            let n = count();
+            (n > 0).then(|| nsh_core::AccessibilityValue {
+                text: Some(format!("{n} picked").into()),
+                ..nsh_core::AccessibilityValue::default()
+            })
+        })
+        .test_id("author-picker")
+        .tooltip(hint(name))
+        .cursor_pointer()
+        .flex_1()
+        .w(percentage(1.0))
+        .min_w(px(0.0))
+        .h(percentage(1.0))
+        .overflow_hidden()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(zpx(4.0))
+        .px(zpx(2.0))
+        .rounded(radius::sm)
+        .transition_colors()
+        .duration(if reduced { 0.0 } else { motion::INSTANT })
+        .text_color(move || if count() > 0 || open.get() { theme().foreground } else { theme().muted_foreground })
+        .hover(|s| s.text_color(move || theme().foreground))
+        .focus_visible(focus_ring_inset)
+        .child(
+            Type::Eyebrow
+                .apply(text(label))
+                .text_color(move || if count() > 0 { theme().foreground } else { theme().muted_foreground })
+                .truncate()
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .style_when(move || compact() && count() > 0, Styled::hidden),
+        )
+        .child(icon(Icon::ChevronDown, 10.0).flex_shrink_0().style_when(move || compact() || count() > 0, Styled::hidden))
+        .child(
+            view()
+                .h(zpx(16.0))
+                .min_w(zpx(16.0))
+                .px(zpx(4.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(move || theme().primary)
+                .accessibility_elements_hidden(true)
+                .style_when(move || count() == 0, Styled::hidden)
+                .child(
+                    text(move || SharedString::from(count().to_string()))
+                        .text_size(zpx_text(11.0))
+                        .line_height(zpx_text(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .tabular_nums()
+                        .number_of_lines(1)
+                        .text_color(move || theme().primary_foreground),
+                ),
+        );
+    nsh_base::popover()
+        .open(move || Some(open.get()))
+        .on_open_change(move |e: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(now, _) = e {
+                open.set(*now);
+            }
+        })
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .offset(zpx(4.0))
+        .margin(zpx(8.0))
+        .on_open(on_open)
+        .trigger(trigger)
+        .child(when(move || open.get(), card))
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .flex_row()
+}
+
+/// One row of the author picker (docs/design/author-highlight.md §2): on
+/// the 16 pt spine, its tick box, 10, a 20 pt avatar, 8, the name (Body),
+/// 6, the e-mail (Meta, truncating first), then the commit count (Meta,
+/// tabular). The highlight is the `selection` fill, as the palette's.
+fn pick_row(
+    entry: &nsh_base::CommandEntry,
+    rows: Memo<PickRows>,
+    lit: Signal<Option<SharedString>>,
+    picked: impl Fn(&str) -> bool + Copy + 'static,
+) -> View {
+    let id = entry.id.clone();
+    let label = entry.label.clone();
+    let row = {
+        let id = id.clone();
+        computed(move || rows.with(|r| r.0.get(&id).cloned().unwrap_or_default()))
+    };
+    let highlighted = {
+        let id = id.clone();
+        computed(move || lit.with(|l| l.as_ref() == Some(&id)))
+    };
+    let on = {
+        let id = id.clone();
+        computed(move || picked(&id))
+    };
+    let reduced = reduce_motion();
+    view()
+        .w(zpx(t::PICK_W - 14.0))
+        .flex_row()
+        .items_center()
+        .h(zpx(t::ROW_H))
+        .px(zpx(10.0))
+        .rounded(radius::sm)
+        .test_id(&format!("pick-{id}"))
+        .transition_colors()
+        .duration(if reduced { 0.0 } else { motion::INSTANT })
+        .ease_out()
+        .bg(move || if highlighted.get() { t::selection() } else { t::selection().opacity(0.0) })
+        .group_active(|s| s.bg(move || theme().secondary))
+        .accessibility_elements_hidden(true)
+        .child(tick_box(move || on.get()))
+        .child(view().w(zpx(10.0)).flex_shrink_0())
+        .child(avatar_bound(move || row.with(|r| r.initials.clone()), move || row.with(|r| r.hue), 20.0, Tone::Tint))
+        .child(view().w(zpx(8.0)).flex_shrink_0())
+        .child(
+            view()
+                .flex_row()
+                .items_baseline()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(Type::Body.apply(text(label)).number_of_lines(1).min_w(px(0.0)).flex_shrink(1.0))
+                .child(
+                    Type::Meta
+                        .apply(text(move || row.with(|r| r.email.clone())))
+                        .truncate()
+                        .ml(zpx(6.0))
+                        .flex_shrink(1000.0)
+                        .min_w(px(0.0)),
+                ),
+        )
+        .child(
+            Type::Meta
+                .apply(text(move || SharedString::from(row.with(|r| r.commits).to_string())))
+                .tabular_nums()
+                .flex_shrink_0()
+                .ml(zpx(8.0)),
+        )
+}
+
+/// The author picker's card (docs/design/author-highlight.md §2), on
+/// `nsh_base::Command` as the palette is: `PICK_W` wide, at most
+/// `PICK_MAX_H`, `popover` with the 1 pt `border` and `radius-lg`; the
+/// Eyebrow `title` on the 16 pt spine; a filter band while `searchable`
+/// (matching the name or the e-mail); the rows (`items`, one per person,
+/// its id the e-mail; `rows` says what each shows, `picked` whether it is
+/// ticked); `footer` under a hairline. ↑ ↓ move the highlight; ↩ (and
+/// Space with no filter) or a press is `on_toggle`, the card staying open;
+/// Escape clears the filter, then is `on_close`. `command` is the list,
+/// for the keyboard to go into it as it opens.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_card(
+    title: &'static str,
+    name: &'static str,
+    items: Memo<Vec<nsh_base::CommandItem>>,
+    rows: Memo<PickRows>,
+    picked: impl Fn(&str) -> bool + Copy + 'static,
+    searchable: impl Fn() -> bool + Copy + 'static,
+    footer: View,
+    on_toggle: impl Fn(SharedString) + 'static,
+    on_close: impl Fn() + 'static,
+    command: ComponentRef<nsh_base::Command>,
+) -> View {
+    let lit = signal(None::<SharedString>);
+    let rows_list = nsh_base::command()
+        .component_ref(&command)
+        .items(move || items.get())
+        .searchable(searchable)
+        .separator(false)
+        .on_highlight_change(move |id: &Option<SharedString>| lit.set(id.clone()))
+        .on_select(move |id: &SharedString| on_toggle(id.clone()))
+        .on_cancel(on_close)
+        .placeholder("Filter authors")
+        .accessibility_label(name)
+        .search_accessibility_label("Filter authors by name or e-mail")
+        .header(
+            view()
+                .h(zpx(32.0))
+                .justify_center()
+                .px(zpx(16.0))
+                .flex_shrink_0()
+                .child(Type::Eyebrow.apply(text(title)).label(sentence(title))),
+        )
+        .search_bar_style(|s| s.flex_row().items_center().h(zpx(t::RECENTS_FIELD_H)).flex_shrink_0().px(zpx(16.0)).gap(zpx(10.0)))
+        .search_prefix(icon(Icon::Search, size::GLYPH_SM).text_color(move || theme().muted_foreground))
+        .search_style(|s| {
+            Type::Body
+                .apply(s)
+                .flex_1()
+                .min_w(px(0.0))
+                .h(zpx(t::RECENTS_FIELD_H))
+                .text_color(move || theme().foreground)
+                .bg(move || theme().popover.opacity(0.0))
+                .border(px(0.0))
+        })
+        .list_style(|s| s.pb(zpx(6.0)))
+        .item_style(|s| s.mx(zpx(6.0)).flex_row().group())
+        .render_item(move |e: &nsh_base::CommandEntry| pick_row(e, rows, lit, picked))
+        .empty(no_matches(|| SharedString::from("No author matches")))
+        .footer(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(zpx(4.0))
+                .h(zpx(40.0))
+                .px(zpx(8.0))
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(move || theme().border)
+                .child(footer),
+        )
+        .flex_shrink(1.0)
+        .min_h(px(0.0));
+    view()
+        .w(zpx(t::PICK_W))
+        .max_h(zpx(t::PICK_MAX_H))
+        .rounded(radius::lg)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .overflow_hidden()
+        .role(AccessibilityRole::Dialog)
+        .label(name)
+        .on_press(|| {})
+        .child(rows_list)
+}
+
 /// The palette's line for a query nothing matched: 64 pt, Body in
 /// `muted_foreground`, on the 16 pt spine.
 fn no_matches(message: impl Fn() -> SharedString + 'static) -> View {

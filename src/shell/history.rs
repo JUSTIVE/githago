@@ -40,6 +40,9 @@ const REFS_KEEP: f32 = 40.0;
 const GRAPH_KEEP: f32 = 48.0;
 /// The graph column's least width (points at 100 %) that shows its header label.
 const GRAPH_LABEL_MIN: f32 = 56.0;
+/// The author column's least width (points at 100 %) that shows its header's
+/// word beside the count of highlighted authors.
+const AUTHOR_WORD_MIN: f32 = 72.0;
 /// Height of the resizable column header bar above the commit list.
 const HEADER_H: f32 = 28.0;
 /// How long after its last move the list counts as at rest (ms), when a
@@ -555,7 +558,7 @@ fn stroke_path(mut p: Painter, start: graph::P, segs: &[Seg]) -> Painter {
 /// One row's graph: the ref line, the lanes, the curves, then the node;
 /// while the entrance plays (`enter`), the lanes drawn down to its line
 /// and the node and ref line popping in.
-fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, enter: Option<&Parts>) -> Painter {
+fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, faded: bool, enter: Option<&Parts>) -> Painter {
     let merge = info.row.is_merge();
     let mut geo = g::geometry(info.head, merge);
     let wip = info.wip;
@@ -613,6 +616,11 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, e
             .line_dash(&[]);
     }
     p = pop_at(end_part(p, enter), enter, x, m);
+    // A row whose author is not highlighted: its marks fade, its lanes
+    // (every row's they cross) do not (docs/design/author-highlight.md §3).
+    if faded {
+        p = p.save().global_alpha(t::FADED);
+    }
     if wip {
         // The work in progress's own node: a hollow ring, the page
         // showing through it.
@@ -653,6 +661,9 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, e
             .line_width(g::HEAD_RING)
             .stroke_color(color(theme().foreground))
             .stroke();
+    }
+    if faded {
+        p = p.restore();
     }
     end_part(p, enter)
 }
@@ -1082,12 +1093,26 @@ fn commit_row(
         let id = info.with(|i| i.as_ref().map(|i| i.id.clone()))?;
         store.hubbing().state_of(&id)
     });
+    // The author highlight (docs/design/author-highlight.md §3): the
+    // row's opacity, and how long it takes to get there: a fade only when
+    // the picks change, never as the cell comes to show another row.
+    let shown = stored(None::<(SharedString, bool)>);
+    let fade = computed(move || {
+        let (id, email) =
+            info.with(|i| i.as_ref().map(|i| (i.id.clone(), (!i.stash && !i.wip).then(|| i.email.clone()))).unwrap_or_default());
+        let faded = email.is_some_and(|e| store.author_faded(&e));
+        let was = shown.replace(Some((id.clone(), faded)));
+        let glide = was.is_some_and(|(w, f)| w == id && f != faded) && !reduce_motion();
+        (if faded { t::FADED } else { 1.0 }, if glide { motion::FAST } else { 0.0 })
+    });
+    let faded = move |v: View| v.opacity(move || fade.get().0).transition_opacity().duration(move || fade.get().1).ease_out();
     let label = move || {
         let label = info.with(|i| i.as_ref().map(|i| i.label.clone()).unwrap_or_default());
-        match checks.get() {
+        let label = match checks.get() {
             Some(c) => SharedString::from(format!("{label}, {}", c.spoken())),
             None => label,
-        }
+        };
+        if fade.get().0 < 1.0 { SharedString::from(format!("{label}, faded")) } else { label }
     };
 
     view()
@@ -1168,8 +1193,17 @@ fn commit_row(
                 // Behind the lines: the row's band, from the node to the
                 // bar, and the bar at the column's edge
                 // (docs/design/graph-bands.md, section 2.4).
-                .child(row_band(info, fit, is_selected, enter))
-                .child(row_bar(info, fit, enter))
+                .child(
+                    faded(view())
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .w(percentage(1.0))
+                        .h(percentage(1.0))
+                        .pointer_events(PointerEvents::None)
+                        .child(row_band(info, fit, is_selected, enter))
+                        .child(row_bar(info, fit, enter)),
+                )
                 .child(
                     canvas(move || {
                         let wip = wip_above.get();
@@ -1178,7 +1212,8 @@ fn commit_row(
                         let selected = is_selected.get();
                         // No chips beside the graph, nothing to lead from.
                         let refs_shown = fit.get().refs > 0.0;
-                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, wip, selected, refs_shown, enter)))
+                        let faded = fade.get().0 < 1.0;
+                        info.with(|i| i.as_ref().map_or_else(Painter::new, |i| paint(i, wip, selected, refs_shown, faded, enter)))
                     })
                     .w(move || px((fit.get().graph - g::BAR * t::graph_scale()).max(0.0)))
                     .h(percentage(1.0))
@@ -1187,7 +1222,7 @@ fn commit_row(
                 .child(
                     // The nodes clip where the lines do, so none paints
                     // over the bar (section 2.4).
-                    view()
+                    faded(view())
                         .absolute()
                         .left(px(0.0))
                         .top(px(0.0))
@@ -1201,43 +1236,51 @@ fn commit_row(
         .child(graph_edge_shadow(fit))
         // The author, date and id give way to the summary as the history
         // narrows; the row's label still says them.
-        .child(text_part(view(), enter).flex_1().min_w(px(0.0)).pl(zpx(GAP)).flex_row().items_center().child(dynamic(move || {
-            if is_wip.get() {
-                untracked(|| wip_summary(info)).into_element()
-            } else if is_stash.get() {
-                untracked(|| stash_summary(info, selected)).into_element()
-            } else {
-                untracked(|| summary_view(store, info)).into_element()
-            }
-        })))
-        .child(text_part(author_cell(store, info, prefs, fit), enter))
-        .child(text_part(
-            Type::Meta
-                .apply(text(field(|i| i.date.clone())))
-                .tabular_nums()
-                .text_right()
-                .w(move || px(fit.get().date_w))
-                .ml(zpx(GAP))
-                .flex_shrink_0()
-                .style_when(move || !fit.get().date, Styled::hidden),
-            enter,
-        ))
         .child(
-            text_part(view(), enter)
-                .style_when(move || !fit.get().id, Styled::hidden)
-                .w(move || px(fit.get().id_w))
-                .ml(zpx(GAP))
-                .flex_shrink_0()
+            faded(view())
+                .flex_1()
+                .min_w(px(0.0))
+                .h(percentage(1.0))
                 .flex_row()
                 .items_center()
-                .justify_end()
-                .gap(zpx(MARK_GAP))
-                // The mark's slot, once the repository is on GitHub (B3).
+                .child(text_part(view(), enter).flex_1().min_w(px(0.0)).pl(zpx(GAP)).flex_row().items_center().child(dynamic(move || {
+                    if is_wip.get() {
+                        untracked(|| wip_summary(info)).into_element()
+                    } else if is_stash.get() {
+                        untracked(|| stash_summary(info, selected)).into_element()
+                    } else {
+                        untracked(|| summary_view(store, info)).into_element()
+                    }
+                })))
+                .child(text_part(author_cell(store, info, prefs, fit), enter))
+                .child(text_part(
+                    Type::Meta
+                        .apply(text(field(|i| i.date.clone())))
+                        .tabular_nums()
+                        .text_right()
+                        .w(move || px(fit.get().date_w))
+                        .ml(zpx(GAP))
+                        .flex_shrink_0()
+                        .style_when(move || !fit.get().date, Styled::hidden),
+                    enter,
+                ))
                 .child(
-                    controls::status_mark_bound(move || checks.get().map(super::github::status_of))
-                        .style_when(move || fit.get().mark == 0.0, Styled::hidden),
-                )
-                .child(short_view(store, info)),
+                    text_part(view(), enter)
+                        .style_when(move || !fit.get().id, Styled::hidden)
+                        .w(move || px(fit.get().id_w))
+                        .ml(zpx(GAP))
+                        .flex_shrink_0()
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .gap(zpx(MARK_GAP))
+                        // The mark's slot, once the repository is on GitHub (B3).
+                        .child(
+                            controls::status_mark_bound(move || checks.get().map(super::github::status_of))
+                                .style_when(move || fit.get().mark == 0.0, Styled::hidden),
+                        )
+                        .child(short_view(store, info)),
+                ),
         )
 }
 
@@ -2280,12 +2323,7 @@ fn column_edges(edges: ColumnEdges, fit: Fit, list: ElementRef, scrolled: Stored
 }
 
 /// Resizable column header bar at the top of the commit history.
-fn column_header(prefs: Prefs, edges: ColumnEdges, fit: Fit) -> View {
-    let author_tip = move || {
-        let mode = prefs.get(|s| s.author_display);
-        SharedString::from(format!("Author: {} (click to cycle)", mode.name()))
-    };
-
+fn column_header(store: Store, edges: ColumnEdges, fit: Fit) -> View {
     view()
         .h(zpx(HEADER_H))
         .flex_shrink_0()
@@ -2335,23 +2373,7 @@ fn column_header(prefs: Prefs, edges: ColumnEdges, fit: Fit) -> View {
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .tooltip(hint_bound(author_tip))
-                .child(
-                    view()
-                        .flex_1()
-                        .h(percentage(1.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .role(AccessibilityRole::Button)
-                        .label("Cycle author display mode")
-                        .cursor_pointer()
-                        .on_press(move || {
-                            prefs.update(|s| s.author_display = s.author_display.next());
-                        })
-                        .hover(|s| s.text_color(move || theme().foreground))
-                        .child(Type::Eyebrow.apply(text("AUTHOR")).truncate()),
-                )
+                .child(author_picker(store, fit))
                 .child(col_resize_handle(edges, Edge::Author)),
         )
         .child(
@@ -2370,6 +2392,89 @@ fn column_header(prefs: Prefs, edges: ColumnEdges, fit: Fit) -> View {
                 .child(Type::Eyebrow.apply(text("COMMIT")).truncate())
                 .child(col_resize_handle(edges, Edge::Id)),
         )
+}
+
+/// The AUTHOR header's picker (docs/design/author-highlight.md): the
+/// people of the loaded history, each ticked or not; rows by anyone not
+/// ticked fade while someone is.
+fn author_picker(store: Store, fit: Fit) -> impl IntoElement {
+    let open = signal(false);
+    let command = component_ref::<nsh_base::Command>();
+    // A scene's shot of the list open (debug builds only).
+    #[cfg(debug_assertions)]
+    if super::scene::opens_author_picker() {
+        set_timeout(Duration::from_secs(6), move || open.set(true));
+    }
+    controls::header_picker(
+        "AUTHOR",
+        "Highlight authors",
+        // Too narrow for the word and the badge (the avatar column's 32,
+        // or 52 with the letter).
+        move || fit.get().author_w < t::zf(AUTHOR_WORD_MIN),
+        move || store.picked_count(),
+        open,
+        move || {
+            if let Some(api) = command.api::<nsh_base::CommandApi>() {
+                api.focus();
+            }
+        },
+        move || author_card(store, command, open),
+    )
+}
+
+/// The picker's card: the authors, most commits first, with Only me and
+/// Clear under them.
+fn author_card(store: Store, command: ComponentRef<nsh_base::Command>, open: Signal<bool>) -> View {
+    store.read_me();
+    let authors = computed(move || store.history_authors());
+    let items = computed(move || {
+        authors.with(|a| {
+            a.iter()
+                .map(|a| {
+                    let name = if a.name.is_empty() { a.email.clone() } else { a.name.clone() };
+                    nsh_base::CommandItem::new(a.email.clone(), name).keywords([a.email.clone()]).checked(store.author_picked(&a.email))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let rows = computed(move || {
+        controls::PickRows(std::rc::Rc::new(authors.with(|a| {
+            a.iter()
+                .map(|a| {
+                    let key = if a.name.is_empty() { &a.email } else { &a.name };
+                    let row = controls::PickRow {
+                        email: a.email.clone().into(),
+                        commits: a.commits,
+                        hue: controls::hue_of(key),
+                        initials: controls::initials(if a.name.is_empty() { &a.email } else { &a.name }).into(),
+                    };
+                    (SharedString::from(a.email.clone()), row)
+                })
+                .collect()
+        })))
+    });
+    let many = move || authors.with(Vec::len) > t::PICK_FIELD_AT;
+    let me_known = move || store.picks().me.with(|m| matches!(m, crate::store::Load::Ready(Some(_))));
+    let footer = view()
+        .flex_row()
+        .items_center()
+        .gap(zpx(4.0))
+        .child(controls::button("Only me", Variant::Ghost, Size::Sm, move || store.pick_me()).disabled(move || !me_known()))
+        .child(
+            controls::button("Clear", Variant::Ghost, Size::Sm, move || store.clear_authors()).disabled(move || store.picked_count() == 0),
+        );
+    controls::pick_card(
+        "HIGHLIGHT AUTHORS",
+        "Highlight authors",
+        items,
+        rows,
+        move |email| store.author_picked(email),
+        many,
+        footer,
+        move |email| store.toggle_author(&email),
+        move || open.set(false),
+        command,
+    )
 }
 
 pub fn history() -> impl IntoElement {
@@ -2503,7 +2608,7 @@ pub fn history() -> impl IntoElement {
         .min_w(px(0.0))
         .bg(move || theme().background)
         .child(when(move || search.open.get(), move || search_band(store)))
-        .child(column_header(prefs, edges, fit))
+        .child(column_header(store, edges, fit))
         .child(
             view()
                 .flex_1()

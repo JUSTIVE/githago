@@ -151,6 +151,25 @@ impl Prefs {
         });
     }
 
+    /// The authors highlighted in the repository at `dir`: their e-mails,
+    /// lower case (docs/design/author-highlight.md §4).
+    pub fn authors_of(&self, dir: &Path) -> Vec<String> {
+        self.get(|s| s.repo_authors.get(dir.to_string_lossy().as_ref()).cloned()).unwrap_or_default()
+    }
+
+    /// Saves `emails` as the authors highlighted in the repository at
+    /// `dir`; none removes the entry.
+    pub fn set_repo_authors(&self, dir: &Path, emails: Vec<String>) {
+        let key = dir.to_string_lossy().into_owned();
+        self.update(|s| {
+            if emails.is_empty() {
+                s.repo_authors.remove(&key);
+            } else {
+                s.repo_authors.insert(key, emails);
+            }
+        });
+    }
+
     /// Changes the settings and saves them; a failed save keeps the value
     /// for this run and says why under the page's title.
     ///

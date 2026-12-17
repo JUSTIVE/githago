@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `history` (or unset) | the history and the work in progress |
 //! | `history-branch`, `history-author` | the history with Graph colors set to Branch or Author for the run (docs/design/graph-colors.md) |
+//! | `history-authors-picked`, `history-authors-menu` | the two authors with most commits in the loaded history highlighted, the other rows faded; `-menu` with the AUTHOR header's list open (docs/design/author-highlight.md) |
 //! | `history-col-hot` | the history with the graph column's edge lit, as when the pointer rests on it in the body: its header grip in the accent |
 //! | `commit` | the newest commit selected, its details on the right |
 //! | `diff` | the first changed file's diff, or else the newest commit's |
@@ -55,7 +56,7 @@
 //! | `flight-slow` | `file-diff`, then History once the diff's leading group has settled (1.5 s plus the flight's length: with `GITHAGO_FLIGHT_MS=60000` about 62 s), so it flies (T7). Shoot it with `GITHAGO_FLIGHT_MS=60000` from a window-server capture taken after that: the move is held for a minute, so the capture is mid-flight |
 //! | `flight-storm` | `file-diff`, then History and Back alternated every 120 ms for 3 s and a zoom step at 2 s; the probe says what was raised when it ends |
 //! | `flight-scroll` | `commit`, then from 3.5 s the details pane scrolled down 28 pt every 16 ms for 3 s, then up for 3 s, with the first row on show focused at 3 s: CHANGED FILES scrolls holding one twin, the focused row's (run with `NSH_FPS=hidden`) |
-//! | `perf-scroll` | the history scrolled down 40 pt every 16 ms for 3 s, from 1.5 s after the load, then up for 3 s (docs/design/perf-pass.md; run with `NSH_FPS=hidden`) |
+//! | `perf-scroll` | the history scrolled down 40 pt every 16 ms for 3 s, from 1.5 s after the load, then up for 3 s (docs/design/perf-pass.md; run with `NSH_FPS=hidden`); `GITHAGO_SCENE_PICK=n` highlights the n authors with most commits first |
 //! | `perf-sidebar` | REMOTE opened, then TAGS, TAGS scrolled to its end, then the filter set to `f`, `fe`, `fea`, `feat` and empty, 300 ms apart (same) |
 //! | `commit-markdown` | the second commit's details (a repository whose second commit's message is Markdown; docs/design/markdown-rendering.md) |
 //! | `file-markdown`, `file-markdown-source` | `GITHAGO_SCENE_FILE` (default README.md) in the file view's Blame, rendered or as its blame |
@@ -119,6 +120,12 @@ pub fn custom_popover() -> bool {
 pub fn opens_custom(name: &str) -> bool {
     custom_popover()
         && crate::workspace::workspace().current().is_some_and(|r| r.store.dir.with(|d| crate::workspace::repo_name(d) == name))
+}
+
+/// Whether the history opens its AUTHOR header's list
+/// (`history-authors-menu`), for a shot of it.
+pub fn opens_author_picker() -> bool {
+    std::env::var("GITHAGO_SCENE").as_deref() == Ok("history-authors-menu")
 }
 
 /// Whether the sidebar's resize edge is held as hot (`sidebar-hot`), for a
@@ -289,6 +296,16 @@ pub fn apply(store: Store) {
             }
         }
         "commit" | "flight-scroll" => store.select_row(Some(0)),
+        // The two authors with most commits highlighted (and their list
+        // opened by the history, `opens_author_picker`); `perf-scroll`
+        // highlights `GITHAGO_SCENE_PICK` of them (none by default).
+        "history-authors-picked" | "history-authors-menu" | "perf-scroll" => {
+            let n =
+                if scene == "perf-scroll" { std::env::var("GITHAGO_SCENE_PICK").ok().and_then(|n| n.parse().ok()).unwrap_or(0) } else { 2 };
+            for a in untracked(|| store.history_authors()).into_iter().take(n) {
+                store.toggle_author(&a.email);
+            }
+        }
         "flight-file" => flight_file(store, 600),
         // The second commit's details: a repository whose second commit's
         // message is Markdown (docs/design/markdown-rendering.md).

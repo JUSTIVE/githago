@@ -1904,6 +1904,14 @@ impl GitInstall {
     }
 }
 
+/// The e-mail git signs new commits with here (`user.email`), lower case;
+/// `None` when it is not set.
+pub fn user_email(root: &Path) -> Option<String> {
+    let out = git(root, &["config", "user.email"]).ok()?;
+    let email = out.trim().to_lowercase();
+    (!email.is_empty()).then_some(email)
+}
+
 /// The message of the commit at HEAD, for amending it.
 pub fn head_message(root: &Path) -> Option<String> {
     git(root, &["log", "-1", "--format=%B"]).ok().map(|m| m.trim_end().to_owned())

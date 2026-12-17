@@ -17,12 +17,14 @@ use crate::image_diff::ImagePair;
 use crate::operation::{self, Follow, MergePlan, Operation, PushPlan, RemoteUrl};
 use crate::undo::{History, Kind, Position, Refused, Step};
 
+mod authors;
 mod hubbing;
 mod insights;
 mod inspect;
 mod narrow;
 mod search;
 
+pub use authors::Picks;
 pub use hubbing::Hubbing;
 #[cfg(debug_assertions)]
 pub use insights::insights_hold;
@@ -354,6 +356,9 @@ fn gate<R>(key: &Path, f: impl FnOnce(&mut RepoGate) -> R) -> R {
     })
 }
 
+/// The store's handles behind one `Stored` ([`Store`]'s `handles`).
+type Handles = (Focusing, Progress, Search, Inspect, Hubbing, Listing, Insights, Picks);
+
 #[derive(Clone, Copy)]
 pub struct Store {
     pub dir: Stored<PathBuf>,
@@ -418,7 +423,7 @@ pub struct Store {
     /// ([`Progress`]): one handle, so `Store` stays small to copy.
     /// The history search and the file view (docs/design/finding-things.md)
     /// share it too, and the checks and the PR pane ([`Hubbing`]).
-    handles: Stored<(Focusing, Progress, Search, Inspect, Hubbing, Listing, Insights)>,
+    handles: Stored<Handles>,
     /// What Undo and Redo can move HEAD back and forth over.
     pub history: Signal<History>,
     /// The repository loads `refresh` has started and applied, and the
@@ -763,6 +768,7 @@ impl Store {
             out
         });
         let diff_options = computed(move || settings.map_or_else(DiffOptions::default, |s| s.with(|s| s.diff)));
+        let picks = Picks::new(&dir, prefs);
         let this = Self {
             dir: stored(dir),
             snapshot,
@@ -829,6 +835,7 @@ impl Store {
                     prefs,
                 },
                 Insights::new(),
+                picks,
             )),
             history: signal(History::default()),
             loads: stored(Loads::default()),

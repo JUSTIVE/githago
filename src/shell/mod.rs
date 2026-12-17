@@ -150,8 +150,12 @@ pub fn follow_settings() {
     // picks another appearance; the launch one came with the window.
     let fixed = std::env::var_os("GITHAGO_APPEARANCE").is_some();
     let first = stored(true);
+    // Narrowed: another setting saved (a column's width, a highlighted
+    // author) does not set the appearance again, which would undo the
+    // fixed one.
+    let appearance = computed(move || prefs.get(|s| s.appearance));
     effect(move || {
-        let chosen = prefs.get(|s| s.appearance);
+        let chosen = appearance.get();
         if first.replace(false) && fixed {
             // Set here too: a host that runs the root without `main` (nsh's
             // test host, scripts/shot.sh) opened the window in the system's.

@@ -685,6 +685,15 @@ pub const TRAFFIC_LIGHTS_W: f32 = 78.0;
 pub const RECENTS_W: f32 = 360.0;
 pub const RECENTS_FIELD_H: f32 = 40.0;
 pub const RECENTS_MAX_H: f32 = 420.0;
+/// The history's author picker (docs/design/author-highlight.md §2): its
+/// card's width and tallest, and the most authors it lists with no filter
+/// field.
+pub const PICK_W: f32 = 320.0;
+pub const PICK_MAX_H: f32 = 420.0;
+pub const PICK_FIELD_AT: usize = 8;
+/// How faint a history row is whose author is not highlighted (§3): its
+/// words still read, plainly not the ones asked for.
+pub const FADED: f32 = 0.3;
 /// The sidebar's width.
 pub const SIDEBAR_W: f32 = 236.0;
 /// The file view's FILE HISTORY column, between the sidebar and the diff

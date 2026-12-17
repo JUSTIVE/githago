@@ -70,14 +70,6 @@ impl AuthorDisplay {
         }
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            AuthorDisplay::Avatar => AuthorDisplay::Initial,
-            AuthorDisplay::Initial => AuthorDisplay::AvatarAndInitial,
-            AuthorDisplay::AvatarAndInitial => AuthorDisplay::Avatar,
-        }
-    }
-
     /// Default width of the author column for this display mode.
     pub fn default_width(self) -> f32 {
         match self {
@@ -222,6 +214,12 @@ pub struct Settings {
     /// (docs/design/repo-accent-and-sidebar-width.md §3.6).
     #[serde(deserialize_with = "repo_accents_or_default")]
     pub repo_accents: BTreeMap<String, Accent>,
+    /// Each repository's highlighted authors, by the path its tab keeps
+    /// (`store.dir`): their e-mails, lower case
+    /// (docs/design/author-highlight.md §4). A repository with none picked
+    /// has no entry; a value that is not a list of strings is dropped.
+    #[serde(deserialize_with = "repo_authors_or_default")]
+    pub repo_authors: BTreeMap<String, Vec<String>>,
     /// The sidebar's width in points at 100 %, set by dragging its trailing
     /// edge: [`sidebar::MIN`] to [`sidebar::MAX`]. One for every
     /// repository.
@@ -282,6 +280,14 @@ fn repo_accents_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTr
     Ok(map.iter().filter_map(|(k, v)| serde_json::from_value::<Accent>(v.clone()).ok().map(|a| (k.clone(), a))).collect())
 }
 
+/// A settings file's `repo_authors`: the entries that are lists of
+/// strings, so one bad entry never breaks the file.
+fn repo_authors_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    let Some(map) = value.as_object() else { return Ok(BTreeMap::new()) };
+    Ok(map.iter().filter_map(|(k, v)| serde_json::from_value::<Vec<String>>(v.clone()).ok().map(|a| (k.clone(), a))).collect())
+}
+
 /// A settings file's `sidebar_width`: the default for anything that is not
 /// a number.
 fn sidebar_width_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
@@ -302,6 +308,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             repo_accents: BTreeMap::new(),
+            repo_authors: BTreeMap::new(),
             sidebar_width: sidebar::DEFAULT,
             reopen_at_launch: true,
             pull: PullStrategy::FastForward,
@@ -546,6 +553,7 @@ mod tests {
                 ("/work/alpha".to_owned(), Accent::Teal),
                 ("/work/beta".to_owned(), Accent::Custom([0xe0, 0x59, 0x2a])),
             ]),
+            repo_authors: BTreeMap::from([("/work/alpha".to_owned(), vec!["ann@example.com".to_owned()])]),
             sidebar_width: 300.0,
             reopen_at_launch: false,
             pull: PullStrategy::Rebase,
@@ -640,6 +648,20 @@ mod tests {
         );
         std::fs::write(&file, r#"{"repo_accents":["teal"]}"#).unwrap();
         assert_eq!(Settings::load(&file), (Settings::default(), None), "not a map: every repository on Auto");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_bad_repo_authors_entry_is_dropped_alone() {
+        let file = temp("bad-authors");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"pull":"rebase","repo_authors":{"/a":["ann@e","bo@e"],"/b":"ann@e","/c":[1,2]}}"#).unwrap();
+        let (settings, note) = Settings::load(&file);
+        assert_eq!(note, None);
+        assert_eq!(settings.pull, PullStrategy::Rebase);
+        assert_eq!(settings.repo_authors, BTreeMap::from([("/a".to_owned(), vec!["ann@e".to_owned(), "bo@e".to_owned()])]));
+        std::fs::write(&file, r#"{"repo_authors":["ann@e"]}"#).unwrap();
+        assert!(Settings::load(&file).0.repo_authors.is_empty());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
