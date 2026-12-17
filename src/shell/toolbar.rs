@@ -68,7 +68,9 @@ pub fn toolbar() -> impl IntoElement {
         .pl(move || px(super::rail::toolbar_lead(fold, t::zf(LEAD))))
         .pr(zpx(12.0))
         .window_drag(true)
-        .bg(move || theme().background)
+        // The sidebar's wash, in the shown repository's hue
+        // (docs/design/repo-accent-and-sidebar-width.md §4).
+        .bg(move || theme().sidebar)
         .border_b_1()
         .border_color(move || theme().border)
         .child(

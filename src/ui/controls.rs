@@ -3188,7 +3188,10 @@ fn rail_row(
                 .items_center()
                 .justify_center()
                 .rounded(radius::md)
-                .bg(move || theme().secondary)
+                // In the strip's hue (docs/design/rail.md §3): a step deeper
+                // than the strip, the glyph in the accent itself.
+                .bg(t::rail_hover)
+                .text_color(move || theme().primary)
                 .child(icon(glyph, size::GLYPH_SM)),
         )
         .child(fold.words(

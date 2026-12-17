@@ -112,6 +112,10 @@ rail's quiet text (a tab's branch, its rows, the eyebrow) takes
 4.1:1 on the strip and 3.6:1 on the shown tab's fill, and the fill
 stands at least 1.2:1 off the strip (tests in `ui::theme`).
 
+The rows under the tabs (Open repository, Clone from GitHub, Settings)
+draw their glyph's square in `rail-hover` and the glyph in the accent
+(`primary`), not the neutral `secondary`.
+
 The shown tab is a little larger than the others: its mark scales to
 `1.12` around its centre and its name and branch to `1.05` from their
 leading edge (a transform, so nothing reflows and the fill keeps its

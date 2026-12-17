@@ -413,6 +413,13 @@ below 4.5 before this change.
   `t::SIDEBAR_W`), `MIN` 180, `MAX` 400, `STEP` 16, `STEP_LARGE` 64, and
   `clamp(w, row)`, with a non-finite `w` → `DEFAULT`.
 
+### 4c. The toolbar
+
+The toolbar (the repository's name, its branch, Insights and Search)
+takes the sidebar's fill (`sidebar`, the accent's `-wash`), so the
+window's top edge reads with the sidebar in the shown repository's hue;
+its bottom border stays `border`.
+
 ## 5. States
 
 | State | Accent | Sidebar width |
