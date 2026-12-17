@@ -172,6 +172,10 @@ Each open repository is a block in "Open repositories", in tab order:
     when fewer than 40 pt are left.
   - Row 2 is 28 tall and about 350 wide (Auto ≈ 62 + 8 + 10 × 20 + 9 × 8),
     inside the 560 column's 528.
+- **After the group, 8 pt:** the custom colour swatch (§3.8): a 20 pt
+  disc, `secondary` with a plus until a colour is set, then that colour
+  with a check. It opens a popover with a colour picker. The Meta line
+  reads "Custom · #e0592a" while it is the choice.
 - **Between blocks: 12 pt** (`gap_3`). Today's rows have no gap, but two
   rows per repository need one to keep each repository's pair together.
 - The Appearance page loses its Accent setting. Its other settings move
@@ -226,6 +230,49 @@ what Auto gives this repository (`Accent::auto(name)`).
 | Disabled | Opacity 0.35 (not used today). |
 | Accessibility | Role `Radio`, named "Auto, {resolved name}" ("Auto, Violet"), with `checked` exposed. |
 
+### 3.8 New: `swatch_custom` and its popover (`colour_card`) in `ui::controls`
+
+A colour of the user's own, after the offered hues. It is **not** a radio
+of the group: a radio reports a press only while unchecked and takes
+the choice on an arrow key, so a checked custom swatch could not reopen
+its popover and arrowing through the group would pop it open. It is a
+button (the popover's trigger) right after the group; while a custom
+colour is set, no radio of the group is checked and this swatch shows
+the check.
+
+| State | Look and behaviour |
+|---|---|
+| None set | A 20 pt disc, `secondary`, a 12 pt `Plus` in `muted_foreground`. |
+| Set | The disc is the colour's derived base (`Accent::Custom(c).swatch()`), a 12 pt `Check` in its `-foreground`. |
+| Hover, pressed, focused | As the hue swatches: a 2 pt `input` outline, scale 0.9, a 2 pt `ring` outline offset 2. Cursor: pointing hand. |
+| Pressed (or Return, Space) | Opens the popover under it (`Placement::Bottom`, `Align::Start`, offset 8); the keyboard goes to its hex field. Pressing it again closes it. |
+| Accessibility | Role `Button` "Custom colour", value the colour set (`#e0592a`), and the popover's `expanded` / `has_popup`. |
+
+**The popover** (`colour_card`): `popover` with a 1 pt `border`,
+`radius-lg`, 12 inside, 224 wide, no shadow; a `Dialog` "Custom colour".
+Inside, 10 apart, nsh_base's `ColorPicker` parts:
+
+- `ColorArea` 200 × 140, `radius::md`: saturation and brightness of the
+  hue ("Saturation and brightness"; arrows step it, Shift by ten).
+- `ColorSlider` of HSB's hue, 200 × 16, its track 10 tall and round
+  ("Hue"). Both thumbs are 14 pt white-ringed discs.
+- A row: the colour as hex in a `ColorField` (the flat field's look,
+  mono, "Hex colour"; Return or leaving it applies what was typed, any
+  CSS form read), then `ColorEyeDropper` (a 28 pt `Eyedropper` glyph
+  button, "Pick a colour on the screen"; hidden where the platform has
+  none).
+
+The picker shows the colour set, else the colour the repository shows
+now (its light base), so opening it changes nothing. Every change (a drag
+on the area or the slider, a key, the field, the eyedropper) saves
+`Accent::Custom(rgb)` for the repository at once: its marks recolour,
+and the whole app when it is the shown one (live, as a hue pick does).
+What is saved is the colour picked; what shows is its derived palette
+(§4.5), which keeps its hue but may move its lightness and chroma.
+Escape or a press outside closes it; Escape closes only the popover, not
+Settings, and the keyboard goes back to the swatch. Picking Auto or a hue
+afterwards replaces the custom colour (it is not remembered).
+
 ### 3.4 New: the sidebar's resize edge (`sidebar_edge`, private to `shell/sidebar.rs`)
 
 It follows 0.1.19's column grip (`history.rs` `grip_frame`,
@@ -276,6 +323,10 @@ These are the only call-site changes the tokens need:
   - `#[serde(default, deserialize_with = …)]`: one entry with an unknown
     name (a newer build's hue) is dropped and reads as Auto, so one bad
     value never breaks the file, as with `graph_colors_or_default`.
+  - A hue is saved as its lower-case key (`"teal"`), as before; a custom
+    colour as the colour picked, `"#rrggbb"` (`Accent::saved`; read in
+    either case by `Accent::parse`). A broken colour (`"#e0592"`) reads
+    as Auto. Older builds read a custom entry as an unknown hue: Auto.
   - Why `settings.json`: githago has no per-repository store yet.
     `settings.json` is where the user's choices are, with its serial saves
     and the `GITHAGO_EPHEMERAL` and test handling. A pick there outlives
@@ -304,6 +355,8 @@ These are for the acceptance shots:
 |---|---|
 | `accent-<key>` (ten: `accent-blue` … `accent-graphite`) | the history, with the shown repository's accent forced to `<key>` (no file write) |
 | `settings-repos` | Settings ▸ Repositories with the open tabs |
+| `settings-repos-custom` | the same, the shown repository on `#e0592a` and its custom popover open |
+| `accent-custom-<rrggbb>` | the history with the accent forced to that custom colour |
 | `sidebar-hot` | the history with the sidebar edge held hot (pill lit) |
 | `sidebar-narrow`, `sidebar-wide` | `W` held at 180 and at 400 for the run |
 
@@ -403,6 +456,52 @@ The muted-text floors are today's grey sidebar less 0.1. The wash costs
 at most that much contrast, and the sidebar's grey text was already
 below 4.5 before this change.
 
+### 4.5 A custom colour's palette (`ui::custom_accent`)
+
+A custom accent has no entry in `theme.json`: its seven colours are
+derived from the colour picked, per appearance, in OKLCH
+(`custom_accent::derive_with`, cached per colour in `theme::custom_palette`),
+and `themed()` installs them where a hue's keys would be read; a monogram
+or swatch computes its `AdaptiveColor` from them directly. The steps were
+measured off the ten curated palettes:
+
+| | Light | Dark |
+|---|---|---|
+| Base: hue | the pick's | the pick's |
+| Base: chroma | the pick's, at most 0.21 | the pick's, at most 0.16 |
+| Base: lightness, start | the pick's L held to 0.55–0.60 | the pick's L + 0.16 held to 0.70–0.75 |
+| `-selection` L / C | 0.952 / 0.15 × C ≤ 0.024 | 0.291 / 0.33 × C ≤ 0.048 |
+| `-tint` | 0.962 / 0.12 × C ≤ 0.019 | 0.285 / 0.30 × C ≤ 0.042 |
+| `-wash` | 0.978 / 0.09 × C ≤ 0.014 | 0.220 / 0.21 × C ≤ 0.030 |
+| `-wash-hover` | 0.960 / 0.14 × C ≤ 0.022 | 0.252 / 0.24 × C ≤ 0.034 |
+| `-wash-strong` | 0.943 / 0.20 × C ≤ 0.032 | 0.280 / 0.30 × C ≤ 0.042 |
+
+(C is the base's chroma. The curated L sit within ±0.005 of these; their
+C runs 0.1–0.2 × the base's in light and 0.2–0.35 × in dark, the caps
+their largest.) Each colour out of sRGB keeps its L and hue and loses
+chroma until it fits.
+
+The base's lightness is then solved: from the start, out a step of
+0.0025 at a time each way, the nearest L whose base, as 8-bit sRGB,
+
+- carries its `-foreground` at ≥ 4.5 : 1, the foreground being white or
+  a near-black in the hue (L 0.18), whichever reads better there;
+- reads on `background` and on its own `-wash` at ≥ 3 : 1;
+- keeps the rail's floors (rail.md §3; `theme::rail_reads`);
+
+each floor with a small margin, so no rounding drops under it. Failing
+every lightness, the same search runs with less chroma (0.8, 0.6, … 0 of
+it), a grey always reading somewhere; a neutral is the last guard. A
+grey pick (no chroma) gives a neutral palette; a near-white or near-black
+one gives a mid grey (its lightness is held to the band).
+
+It is not kept apart from the status colours or the other hues: the user
+chose it. The tests (`a_custom_colour_reads_in_both_appearances_as_the_curated_ones_do`,
+`a_custom_colour_installs_its_palette_and_its_rail`) run 232 picks
+(greys, primaries and secondaries, near-white, near-black, the curated
+bases and 200 from a fixed seed) through every floor of §4.3 but the two
+ΔE rows, the one-way ramp, and the rail's.
+
 ### 4.4 Other tokens used (existing)
 
 - Colours: `border` (hairline), `primary` (pill, focus line), `input`
@@ -431,6 +530,7 @@ its bottom border stays `border`.
 | **Two repositories, one hue** | Expected with ten hues: names and letters still tell them apart. The user can pick another. | — |
 | **Same name, two clones** | Same Auto colour (same name). A pick is per path. | — |
 | **Folder moved or renamed** | Its pick is keyed by the old path, so it reads as Auto again. A rename can change the Auto hue. Documented, not fixed. | — |
+| **Custom colour** | Its derived palette in both appearances (§4.5). The rail, the sidebar, the monograms, Insights' series (through `primary`) and the recents card all take it as they take a hue. | — |
 | **Unknown accent in the file** (a newer build) | That entry reads as Auto. The rest of the file is kept. | `sidebar_width` not a number → 236; out of range → clamped on load. |
 | **Long repository name** | The Settings row's name truncates. Row 2 has a fixed width. The Meta name truncates, then hides under 40 pt. | — |
 | **Many repositories** (12+) | The Settings list grows and the page scrolls. Each block is about 84 tall (44 + 4 + 28 + gap). | — |
@@ -452,6 +552,11 @@ its bottom border stays `border`.
     "Blue", "Sky", … "Graphite", with `checked`.
   - The Meta line is `accessibility_elements_hidden`, because the
     checked radio already says it.
+  - After the group, one more Tab stop: the button "Custom colour"
+    (value: the colour set). Return or Space opens its popover with the
+    keyboard in the hex field; Tab and Shift-Tab reach the area, the hue
+    slider (arrows step both) and the eyedropper; Escape closes it and the
+    keyboard returns to the button.
 - **Rail tab**: its name is unchanged ("alpha", folded "alpha, on main").
   The colour is not spoken. It is a visual aid, and the name is the
   identity.
@@ -464,7 +569,8 @@ its bottom border stays `border`.
     reset key either.
 - **No new shortcut.** ⌘1…⌘9, ⌃⌘S and ⌘, are unchanged.
 - `test_id`s: `sidebar-edge`, `sidebar-edge-pill`, `sidebar-edge-line`,
-  `accent-group-{name}`, `swatch-auto-{name}`.
+  `accent-group-{name}`, `swatch-auto-{name}`, `swatch-custom-{name}`,
+  `custom-colour-hex`.
 
 ## 7. Motion inventory
 

@@ -216,7 +216,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Each repository's accent, by the path its tab keeps (`store.dir`); a
     /// repository with no entry is on Auto (its name's colour). An entry
-    /// of a hue this build does not know is dropped on load. A file's old
+    /// of a hue this build does not know is dropped on load. A custom
+    /// colour is saved as `"#rrggbb"`, beside the hues' keys. A file's old
     /// global `accent` is ignored, and not written back
     /// (docs/design/repo-accent-and-sidebar-width.md §3.6).
     #[serde(deserialize_with = "repo_accents_or_default")]
@@ -536,7 +537,10 @@ mod tests {
         assert_eq!(Settings::load(&file), (Settings::default(), None));
         let settings = Settings {
             appearance: Appearance::Dark,
-            repo_accents: BTreeMap::from([("/work/alpha".to_owned(), Accent::Teal)]),
+            repo_accents: BTreeMap::from([
+                ("/work/alpha".to_owned(), Accent::Teal),
+                ("/work/beta".to_owned(), Accent::Custom([0xe0, 0x59, 0x2a])),
+            ]),
             sidebar_width: 300.0,
             reopen_at_launch: false,
             pull: PullStrategy::Rebase,
@@ -562,6 +566,7 @@ mod tests {
         assert!(text.contains(r#""layout": "split""#) && text.contains(r#""whitespace": "all""#), "{text}");
         assert!(text.contains(r#""pull": "rebase""#), "{text}");
         assert!(text.contains(r#""repo_accents": {"#) && text.contains(r#""/work/alpha": "teal""#), "{text}");
+        assert!(text.contains(r##""/work/beta": "#e0592a""##), "a custom colour saves as #rrggbb: {text}");
         assert!(text.contains(r#""sidebar_width": 300.0"#), "{text}");
         assert!(text.contains(r#""appearance": "dark""#), "{text}");
         assert!(text.contains(r#""side_pane_width": 512.0"#), "{text}");
@@ -607,14 +612,26 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_hue_reads_as_auto_and_the_rest_of_the_file_is_kept() {
+    fn an_unknown_hue_or_a_broken_colour_reads_as_auto_and_the_rest_of_the_file_is_kept() {
         let file = temp("hues");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, r#"{"pull":"rebase","repo_accents":{"/a":"teal","/b":"chartreuse","/c":7,"/d":"graphite"}}"#).unwrap();
+        std::fs::write(
+            &file,
+            r##"{"pull":"rebase","repo_accents":{"/a":"teal","/b":"chartreuse","/c":7,"/d":"graphite","/e":"#E0592A","/f":"#e0592","/g":"#zzzzzz"}}"##,
+        )
+        .unwrap();
         let (settings, note) = Settings::load(&file);
         assert_eq!(note, None, "one bad value never breaks the file");
         assert_eq!(settings.pull, PullStrategy::Rebase);
-        assert_eq!(settings.repo_accents, BTreeMap::from([("/a".to_owned(), Accent::Teal), ("/d".to_owned(), Accent::Graphite)]));
+        assert_eq!(
+            settings.repo_accents,
+            BTreeMap::from([
+                ("/a".to_owned(), Accent::Teal),
+                ("/d".to_owned(), Accent::Graphite),
+                ("/e".to_owned(), Accent::Custom([0xe0, 0x59, 0x2a])),
+            ]),
+            "hue keys as before, a colour as #rrggbb in either case; a broken colour reads as Auto"
+        );
         std::fs::write(&file, r#"{"repo_accents":["teal"]}"#).unwrap();
         assert_eq!(Settings::load(&file), (Settings::default(), None), "not a map: every repository on Auto");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());

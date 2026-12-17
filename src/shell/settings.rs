@@ -19,7 +19,7 @@ use crate::settings::{AUTO_FETCH_MINUTES, Appearance, AuthorDisplay, GraphColors
 use crate::store::Load;
 use crate::ui::controls::{
     Size, Tone, Variant, after_delay, avatar, button, choice, command_line, glide, page_list, radio, remote_row, repository_row, setting,
-    setting_bound, settings_page as page, swatch, swatch_auto, switch, tool_button, with_hint,
+    setting_bound, settings_page as page, swatch, swatch_auto, swatch_custom, switch, tool_button, with_hint,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
@@ -535,9 +535,11 @@ fn repo_row(
         .child(accent_row(prefs, store, &name, &dir))
 }
 
-/// A repository's accent, under its row: Auto and the ten hues as one
-/// radio group, then the choice in words. A pick applies at once (and
-/// recolours the app too when it is the repository shown).
+/// A repository's accent, under its row: Auto and the hues its name is
+/// offered (`Accent::offered`) as one radio group, then the custom colour
+/// swatch and its popover (§3.8), then the choice in words. A pick applies
+/// at once (and recolours the app too when it is the repository shown);
+/// so does each change of the custom colour as it is dragged or typed.
 fn accent_row(prefs: Prefs, store: crate::store::Store, name: &str, dir: &std::path::Path) -> impl IntoElement {
     let resolved = t::Accent::auto(name);
     let picked = move || store.dir.with(|d| prefs.get(|s| s.repo_accents.get(d.to_string_lossy().as_ref()).copied()));
@@ -546,23 +548,59 @@ fn accent_row(prefs: Prefs, store: crate::store::Store, name: &str, dir: &std::p
         move |a: Option<t::Accent>| prefs.set_repo_accent(&dir, a)
     };
     let auto_id = format!("swatch-auto-{name}");
-    let auto = swatch_auto(resolved, &auto_id, move || picked().is_none(), move || choose(None));
-    let choose_hue = {
-        let dir = dir.to_path_buf();
-        move |a: t::Accent| prefs.set_repo_accent(&dir, Some(a))
-    };
-    let swatches = t::Accent::ALL.into_iter().map({
-        let choose_hue = choose_hue.clone();
+    let auto = swatch_auto(resolved, &auto_id, move || picked().is_none(), {
+        let choose = choose.clone();
+        move || choose(None)
+    });
+    // The name's own hues (Accent::offered), and a hue picked before
+    // these were offered, so a choice never disappears. A custom colour
+    // has its own swatch, after the group.
+    let mut offered = t::Accent::offered(name);
+    if let Some(p) = untracked(picked)
+        && p != resolved
+        && !matches!(p, t::Accent::Custom(_))
+        && !offered.contains(&p)
+    {
+        offered.push(p);
+    }
+    let swatches = offered.into_iter().map({
+        let choose = choose.clone();
         move |a| {
             swatch(a, move || picked() == Some(a), {
-                let choose_hue = choose_hue.clone();
-                move || choose_hue(a)
+                let choose = choose.clone();
+                move || choose(Some(a))
             })
             .into_element()
         }
     });
+    let custom = move || match picked() {
+        Some(t::Accent::Custom(c)) => Some(c),
+        _ => None,
+    };
+    // Opened with no colour of its own yet: the one shown now, as the
+    // light appearance draws it.
+    let seed = move || {
+        let c = picked().unwrap_or(resolved).swatch().light.to_rgb();
+        [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    };
+    let open = signal(false);
+    // The scene `settings-repos-custom` opens it once the shot's window
+    // has settled (sooner, the harness's own press as it starts closes it
+    // as a press outside).
+    #[cfg(debug_assertions)]
+    if super::scene::custom_popover() {
+        let name = name.to_owned();
+        set_timeout(Duration::from_millis(3000), move || {
+            if super::scene::opens_custom(&name) {
+                open.set(true);
+            }
+        });
+    }
+    let custom_id = format!("swatch-custom-{name}");
+    let custom_swatch = swatch_custom(&custom_id, custom, seed, move |c| choose(Some(t::Accent::Custom(c))), open);
     let words = move || {
         SharedString::from(match picked() {
+            Some(t::Accent::Custom(c)) => format!("Custom · {}", t::Accent::Custom(c).saved()),
             Some(a) => a.name().to_owned(),
             None => format!("Auto · {}", resolved.name()),
         })
@@ -584,6 +622,7 @@ fn accent_row(prefs: Prefs, store: crate::store::Store, name: &str, dir: &std::p
                 .child(auto)
                 .children(swatches.collect::<Vec<_>>()),
         )
+        .child(view().ml(zpx(8.0)).flex_shrink_0().child(custom_swatch))
         .child(Type::Meta.apply(text(words)).truncate().min_w(px(0.0)).ml(zpx(12.0)).accessibility_elements_hidden(true))
 }
 

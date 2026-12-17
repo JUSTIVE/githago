@@ -3,6 +3,8 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use super::custom_accent;
+
 /// The theme file, installed by [`install`].
 const THEME: &str = include_str!("../../theme.json");
 
@@ -26,8 +28,12 @@ pub fn install_repo_accent(accent: Accent) {
 /// (on the base), `-selection`, `-tint`, and the sidebar's ramp `-wash`,
 /// `-wash-hover`, `-wash-strong` (lightest to strongest in light, darkest
 /// to strongest in dark). Blue is the theme's own `primary`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+///
+/// Or a colour of the user's own, [`Accent::Custom`]: its palette is
+/// derived from it in both appearances (`ui::custom_accent`, §4.5), not
+/// read from `theme.json`. Saved as the hue's key (`"teal"`) or as the
+/// pick, `"#rrggbb"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Accent {
     #[default]
     Blue,
@@ -40,6 +46,22 @@ pub enum Accent {
     Violet,
     Slate,
     Graphite,
+    /// The user's own colour, as picked (sRGB). What shows is its derived
+    /// palette, which keeps its hue but may differ in lightness and chroma.
+    Custom([u8; 3]),
+}
+
+impl serde::Serialize for Accent {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.saved())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Accent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(d)?;
+        Accent::parse(&text).ok_or_else(|| serde::de::Error::custom(format!("no accent {text:?}")))
+    }
 }
 
 impl Accent {
@@ -72,6 +94,7 @@ impl Accent {
             Accent::Violet => "Violet",
             Accent::Slate => "Slate",
             Accent::Graphite => "Graphite",
+            Accent::Custom(_) => "Custom",
         }
     }
 
@@ -88,6 +111,35 @@ impl Accent {
             Accent::Violet => "violet",
             Accent::Slate => "slate",
             Accent::Graphite => "graphite",
+            Accent::Custom(_) => "custom",
+        }
+    }
+
+    /// How it is saved: a hue's [`Accent::key`], or a custom colour as
+    /// `#rrggbb` (lower case).
+    pub fn saved(self) -> String {
+        match self {
+            Accent::Custom(c) => hex(c),
+            a => a.key().to_owned(),
+        }
+    }
+
+    /// What [`Accent::saved`] wrote: a hue's key, or `#rrggbb` (either
+    /// case). Anything else is `None`.
+    pub fn parse(text: &str) -> Option<Accent> {
+        if text.starts_with('#') {
+            let lower = text.to_ascii_lowercase();
+            return rgb(&lower).map(Accent::Custom);
+        }
+        Accent::ALL.into_iter().find(|a| a.key() == text)
+    }
+
+    /// A custom colour's derived palette in light (`dark` false) or dark;
+    /// `None` for a curated hue, whose palette is `theme.json`'s.
+    pub fn palette(self, dark: bool) -> Option<custom_accent::Palette> {
+        match self {
+            Accent::Custom(c) => Some(custom_palette(c, dark)),
+            _ => None,
         }
     }
 
@@ -95,20 +147,98 @@ impl Accent {
     /// hashed with 32-bit FNV-1a, onto [`Accent::ALL`]. The same name is
     /// the same colour on every launch and every machine.
     pub fn auto(name: &str) -> Accent {
-        let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-        Accent::ALL[hash as usize % Accent::ALL.len()]
+        Accent::ALL[Self::hashed(name, 0) as usize % Accent::ALL.len()]
+    }
+
+    /// How many hues a repository is offered besides Auto.
+    pub const OFFERED: usize = 4;
+
+    /// The hues Settings offers a repository (docs/design/repo-accent-and-sidebar-width.md §3b):
+    /// its name hashed again with seeds 1, 2, … until [`Accent::OFFERED`]
+    /// hues turn up that differ from Auto's and from each other. Fixed per
+    /// name, like Auto, and different names get different sets.
+    pub fn offered(name: &str) -> Vec<Accent> {
+        let auto = Self::auto(name);
+        let mut out = Vec::with_capacity(Self::OFFERED);
+        let mut seed = 1_u32;
+        while out.len() < Self::OFFERED {
+            let a = Accent::ALL[Self::hashed(name, seed) as usize % Accent::ALL.len()];
+            if a != auto && !out.contains(&a) {
+                out.push(a);
+            }
+            seed += 1;
+            // Ten hues, so this ends; the cap only guards a mistake.
+            if seed > 512 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// 32-bit FNV-1a of `name`; a non-zero `seed` mixes into the offset
+    /// basis and a final avalanche, so nearby seeds part ways. Seed 0 is
+    /// plain FNV-1a, Auto's, which must never change.
+    fn hashed(name: &str, seed: u32) -> u32 {
+        let basis = 0x811c_9dc5_u32 ^ seed.wrapping_mul(0x9e37_79b9);
+        let h = name.bytes().fold(basis, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+        if seed == 0 {
+            return h;
+        }
+        let h = (h ^ (h >> 16)).wrapping_mul(0x85eb_ca6b);
+        h ^ (h >> 13)
     }
 
     /// Its colour, whatever accent is installed: a swatch's fill, a
     /// repository's monogram.
     pub fn swatch(self) -> AdaptiveColor {
-        token(&format!("accent-{}", self.key()))
+        self.colour("")
     }
 
     /// The colour of a check (or a monogram's letter) on its swatch.
     pub fn swatch_foreground(self) -> AdaptiveColor {
-        token(&format!("accent-{}-foreground", self.key()))
+        self.colour("-foreground")
     }
+
+    /// Its palette's colour of `suffix`: a curated hue's token, or a custom
+    /// colour's derived one (no token: computed, and cached).
+    fn colour(self, suffix: &str) -> AdaptiveColor {
+        match (self.palette(false), self.palette(true)) {
+            (Some(light), Some(dark)) => {
+                let of = |p: custom_accent::Palette| hsla(p.get(suffix).unwrap_or(p.base));
+                AdaptiveColor { light: of(light), dark: of(dark) }
+            }
+            _ => token(&format!("accent-{}{suffix}", self.key())),
+        }
+    }
+}
+
+/// An sRGB colour as nsh's.
+fn hsla(c: [u8; 3]) -> Hsla {
+    Hsla::from(nsh_core::prelude::rgb((u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2])))
+}
+
+/// [`custom_accent::derive`], cached: a monogram's fill reads it on every
+/// restyle. The few custom colours in use (one per repository, and the
+/// popover's while dragging) fit.
+fn custom_palette(c: [u8; 3], dark: bool) -> custom_accent::Palette {
+    use std::cell::RefCell;
+    /// A pick and its appearance, and its palette.
+    type Cached = (([u8; 3], bool), custom_accent::Palette);
+    thread_local! {
+        static CACHE: RefCell<Vec<Cached>> = const { RefCell::new(Vec::new()) };
+    }
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, p)) = cache.iter().find(|(k, _)| *k == (c, dark)) {
+            return *p;
+        }
+        let p = custom_accent::derive_with(c, dark, &|base| rail_reads(base, dark));
+        if cache.len() >= 64 {
+            cache.remove(0);
+        }
+        cache.push(((c, dark), p));
+        p
+    })
 }
 
 /// The roles an accent drives, and the suffix of the palette key each
@@ -132,12 +262,16 @@ fn themed(accent: Accent) -> Result<String, String> {
         let Some(vars) = theme.pointer_mut(&format!("/cssVars/{appearance}")).and_then(serde_json::Value::as_object_mut) else {
             return Err(format!("no cssVars.{appearance}"));
         };
+        let custom = accent.palette(appearance == "dark");
         for (role, suffix) in ACCENT_ROLES.into_iter().chain(SIDEBAR_ROLES) {
             let key = format!("accent-{}{suffix}", accent.key());
-            let value = vars.get(&key).cloned().ok_or_else(|| format!("no {key} in {appearance}"))?;
-            vars.insert(role.to_owned(), value);
+            let value = match custom {
+                Some(p) => p.get(suffix).map(|c| serde_json::Value::String(hex(c))),
+                None => vars.get(&key).cloned(),
+            };
+            vars.insert(role.to_owned(), value.ok_or_else(|| format!("no {key} in {appearance}"))?);
         }
-        rail_roles(vars, accent, appearance == "dark")?;
+        rail_roles(vars, appearance == "dark")?;
     }
     serde_json::to_string(&theme).map_err(|e| e.to_string())
 }
@@ -153,12 +287,11 @@ pub const RAIL_MIX: [(&str, f32, f32); 3] = [("rail", 0.22, 0.26), ("rail-hover"
 /// into the strip: `muted-foreground` is too faint on a strip this deep.
 pub const RAIL_MUTED: f32 = 0.62;
 
-/// The rail's roles in `accent`'s hue: each a share of its base over the
-/// ground (`#ffffff` light, `#121214` dark); a share of 0 keeps the
-/// theme's own value.
-fn rail_roles(vars: &mut serde_json::Map<String, serde_json::Value>, accent: Accent, dark: bool) -> Result<(), String> {
-    let key = format!("accent-{}", accent.key());
-    let base = vars.get(&key).and_then(serde_json::Value::as_str).and_then(rgb).ok_or_else(|| format!("no {key}"))?;
+/// The rail's roles in the accent's hue: each a share of its base (the
+/// `primary` just installed) over the ground (`#ffffff` light, `#121214`
+/// dark); a share of 0 keeps the theme's own value.
+fn rail_roles(vars: &mut serde_json::Map<String, serde_json::Value>, dark: bool) -> Result<(), String> {
+    let base = vars.get("primary").and_then(serde_json::Value::as_str).and_then(rgb).ok_or_else(|| "no primary".to_owned())?;
     let ground = if dark { [0x12, 0x12, 0x14] } else { [0xff, 0xff, 0xff] };
     for (role, light_share, dark_share) in RAIL_MIX {
         let share = if dark { dark_share } else { light_share };
@@ -170,6 +303,42 @@ fn rail_roles(vars: &mut serde_json::Map<String, serde_json::Value>, accent: Acc
     let quiet = mix(colour("foreground")?, colour("rail")?, RAIL_MUTED);
     vars.insert("rail-muted".to_owned(), serde_json::Value::String(hex(quiet)));
     Ok(())
+}
+
+/// The rail's roles of a base `base`, in light or dark: `(rail,
+/// rail-hover, rail-selection, rail-muted)` as [`rail_roles`] mixes them,
+/// `rail-selection` `None` where the theme keeps its own.
+fn rail_of(base: [u8; 3], foreground: [u8; 3], dark: bool) -> ([u8; 3], [u8; 3], Option<[u8; 3]>, [u8; 3]) {
+    let ground = if dark { [0x12, 0x12, 0x14] } else { [0xff, 0xff, 0xff] };
+    let share = |i: usize| if dark { RAIL_MIX[i].2 } else { RAIL_MIX[i].1 };
+    let at = |i: usize| (share(i) > 0.0).then(|| mix(base, ground, share(i)));
+    let rail = at(0).unwrap_or(ground);
+    (rail, at(1).unwrap_or(rail), at(2), mix(foreground, rail, RAIL_MUTED))
+}
+
+/// One appearance's `(foreground, rail-selection)`.
+type Givens = ([u8; 3], [u8; 3]);
+
+/// `theme.json`'s `foreground` and `rail-selection`, `(light, dark)`, which
+/// [`rail_reads`] checks a custom base against (a unit test holds them to
+/// the file).
+const RAIL_GIVENS: (Givens, Givens) = (([0x1d, 0x1d, 0x20], [0xff; 3]), ([0xec, 0xec, 0xef], [0x2c, 0x2c, 0x31]));
+
+/// Whether a custom base keeps the rail's floors (the ones the curated
+/// hues are tested for: the rail's quiet text, the foreground on a shown
+/// or hovered tab, and the shown tab apart from the strip), so the
+/// derivation (`custom_accent::derive_with`) only picks one that does.
+fn rail_reads(base: [u8; 3], dark: bool) -> bool {
+    use custom_accent::contrast;
+    let (foreground, own) = if dark { RAIL_GIVENS.1 } else { RAIL_GIVENS.0 };
+    let (rail, hover, chosen, quiet) = rail_of(base, foreground, dark);
+    let chosen = chosen.unwrap_or(own);
+    let margin = 0.05;
+    contrast(quiet, rail) >= 4.1 + margin
+        && contrast(quiet, chosen) >= 3.6 + margin
+        && contrast(foreground, chosen) >= 7.0 + margin
+        && contrast(foreground, hover) >= 7.0 + margin
+        && contrast(chosen, rail) >= 1.2 + margin / 4.0
 }
 
 /// `#rrggbb` as its channels.
@@ -1017,24 +1186,28 @@ mod tests {
         for accent in Accent::ALL {
             let json: serde_json::Value = serde_json::from_str(&themed(accent).unwrap()).unwrap();
             for appearance in ["light", "dark"] {
-                let at = |k: &str| json["cssVars"][appearance][k].as_str().unwrap_or_else(|| panic!("no {k}")).to_owned();
-                let light = appearance == "light";
-                let id = format!("{accent:?} {appearance}");
-                let (rail, hover, chosen) = (at("rail"), at("rail-hover"), at("rail-selection"));
-                let (fg, muted, wash) = (at("foreground"), at("muted-foreground"), at("sidebar"));
-                let quiet = at("rail-muted");
-                let _ = muted;
-                assert!(contrast(&quiet, &rail) >= 4.1, "{id}: quiet text on the rail");
-                assert!(contrast(&quiet, &chosen) >= 3.6, "{id}: quiet text on the shown tab");
-                assert!(contrast(&fg, &chosen) >= 7.0, "{id}: foreground on the shown tab");
-                assert!(contrast(&fg, &hover) >= 7.0, "{id}: foreground on a hovered tab");
-                assert!(contrast(&chosen, &rail) >= 1.2, "{id}: the shown tab off the rail");
-                // Deeper than the sidebar's wash: darker in light, lighter in dark.
-                let y = |h: &str| oklab(h)[0];
-                let ramp = [y(&wash), y(&rail), y(&hover)];
-                assert!(ramp.windows(2).all(|w| if light { w[0] > w[1] } else { w[0] < w[1] }), "{id}: wash, rail, hover {ramp:?}");
+                rail_reads(&json, appearance, &format!("{accent:?}"));
             }
         }
+    }
+
+    /// The rail's floors in a themed file's `appearance`.
+    fn rail_reads(json: &serde_json::Value, appearance: &str, accent: &str) {
+        let at = |k: &str| json["cssVars"][appearance][k].as_str().unwrap_or_else(|| panic!("no {k}")).to_owned();
+        let light = appearance == "light";
+        let id = format!("{accent} {appearance}");
+        let (rail, hover, chosen) = (at("rail"), at("rail-hover"), at("rail-selection"));
+        let (fg, wash) = (at("foreground"), at("sidebar"));
+        let quiet = at("rail-muted");
+        assert!(contrast(&quiet, &rail) >= 4.1, "{id}: quiet text on the rail");
+        assert!(contrast(&quiet, &chosen) >= 3.6, "{id}: quiet text on the shown tab");
+        assert!(contrast(&fg, &chosen) >= 7.0, "{id}: foreground on the shown tab");
+        assert!(contrast(&fg, &hover) >= 7.0, "{id}: foreground on a hovered tab");
+        assert!(contrast(&chosen, &rail) >= 1.2, "{id}: the shown tab off the rail");
+        // Deeper than the sidebar's wash: darker in light, lighter in dark.
+        let y = |h: &str| oklab(h)[0];
+        let ramp = [y(&wash), y(&rail), y(&hover)];
+        assert!(ramp.windows(2).all(|w| if light { w[0] > w[1] } else { w[0] < w[1] }), "{id}: wash, rail, hover {ramp:?}");
     }
 
     /// `#rrggbb` as 0–1 channels.
@@ -1068,6 +1241,114 @@ mod tests {
         ]
     }
 
+    /// The floors every accent's palette (`k(suffix)`) holds in one
+    /// appearance, on its `[background, foreground, muted-foreground]`.
+    fn palette_reads(k: &dyn Fn(&str) -> String, [bg, fg, muted]: [&str; 3], light: bool, id: &str) {
+        // Text on the base (a primary button, a monogram's letter).
+        assert!(contrast(&k("-foreground"), &k("")) >= 4.5, "{id}: foreground on base");
+        // The base as a ring or a glyph, on the window and on the sidebar.
+        assert!(contrast(&k(""), bg) >= 3.0, "{id}: base on background");
+        assert!(contrast(&k(""), &k("-wash")) >= 3.0, "{id}: base on the sidebar");
+        // The sidebar's text: no worse than today's grey sidebar.
+        assert!(contrast(fg, &k("-wash-strong")) >= 7.0, "{id}: foreground on a selected row");
+        let (wash, strong) = if light { (3.95, 3.5) } else { (5.0, 4.3) };
+        assert!(contrast(muted, &k("-wash")) >= wash, "{id}: muted on the sidebar");
+        assert!(contrast(muted, &k("-wash-strong")) >= strong, "{id}: muted on a selected row");
+        // The ramp runs one way: wash, hover, strong.
+        let y = |s: &str| oklab(&k(s))[0];
+        let ramp = [y("-wash"), y("-wash-hover"), y("-wash-strong")];
+        assert!(ramp.windows(2).all(|w| if light { w[0] > w[1] } else { w[0] < w[1] }), "{id}: ramp order {ramp:?}");
+    }
+
+    /// The custom colours the sweeps try: greys, primaries and
+    /// secondaries, near-white and near-black, the curated bases, and 200
+    /// more from a fixed seed.
+    fn sweep() -> Vec<[u8; 3]> {
+        let mut out: Vec<[u8; 3]> = (0..=16).map(|i| [(i * 255 / 16) as u8; 3]).collect();
+        out.extend([
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [255, 255, 0],
+            [0, 255, 255],
+            [255, 0, 255],
+            [254, 254, 250],
+            [250, 255, 252],
+            [3, 2, 8],
+            [12, 0, 0],
+            [0, 8, 2],
+            [255, 128, 0],
+            [128, 0, 255],
+            [0x3b, 0x6c, 0xf6],
+            [0xe0, 0x59, 0x2a],
+        ]);
+        let mut x = 0x2545_f491_u32;
+        for _ in 0..200 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            out.push([(x >> 16) as u8, (x >> 8) as u8, x as u8]);
+        }
+        out
+    }
+
+    #[test]
+    fn a_custom_colour_reads_in_both_appearances_as_the_curated_ones_do() {
+        let theme: serde_json::Value = serde_json::from_str(THEME).unwrap();
+        for appearance in ["light", "dark"] {
+            let at = |k: &str| theme["cssVars"][appearance][k].as_str().unwrap_or_else(|| panic!("no {k} in {appearance}")).to_owned();
+            let (bg, fg, muted) = (at("background"), at("foreground"), at("muted-foreground"));
+            let light = appearance == "light";
+            // The derivation's ground is the file's.
+            let ground = if light { super::custom_accent::LIGHT_GROUND } else { super::custom_accent::DARK_GROUND };
+            assert_eq!(super::hex(ground), bg, "{appearance}");
+            for pick in sweep() {
+                let accent = Accent::Custom(pick);
+                let palette = accent.palette(!light).unwrap();
+                let k = |suffix: &str| super::hex(palette.get(suffix).unwrap());
+                palette_reads(&k, [&bg, &fg, &muted], light, &format!("{} {appearance}", accent.saved()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_colour_installs_its_palette_and_its_rail() {
+        for pick in sweep() {
+            let accent = Accent::Custom(pick);
+            let json: serde_json::Value = serde_json::from_str(&themed(accent).unwrap()).unwrap();
+            for appearance in ["light", "dark"] {
+                let palette = accent.palette(appearance == "dark").unwrap();
+                for (role, suffix) in ACCENT_ROLES.into_iter().chain(SIDEBAR_ROLES) {
+                    let got = json["cssVars"][appearance][role].as_str().map(str::to_owned);
+                    assert_eq!(got, Some(super::hex(palette.get(suffix).unwrap())), "{} {appearance} {role}", accent.saved());
+                }
+                rail_reads(&json, appearance, &accent.saved());
+            }
+        }
+        assert!(nsh_base::tokens_of(Some(&themed(Accent::Custom([0xe0, 0x59, 0x2a])).unwrap())).is_ok());
+        // What the derivation checks the rail against is the file's.
+        let plain: serde_json::Value = serde_json::from_str(THEME).unwrap();
+        for (appearance, (fg, chosen)) in [("light", super::RAIL_GIVENS.0), ("dark", super::RAIL_GIVENS.1)] {
+            assert_eq!(plain["cssVars"][appearance]["foreground"].as_str(), Some(super::hex(fg).as_str()));
+            assert_eq!(plain["cssVars"][appearance]["rail-selection"].as_str(), Some(super::hex(chosen).as_str()));
+        }
+    }
+
+    #[test]
+    fn an_accent_saves_as_its_key_or_its_colour() {
+        for accent in Accent::ALL {
+            assert_eq!(Accent::parse(&accent.saved()), Some(accent));
+            assert_eq!(serde_json::to_string(&accent).unwrap(), format!("\"{}\"", accent.key()));
+        }
+        let custom = Accent::Custom([0xe0, 0x59, 0x2a]);
+        assert_eq!(custom.saved(), "#e0592a");
+        assert_eq!(serde_json::from_str::<Accent>("\"#E0592A\"").unwrap(), custom);
+        assert_eq!(serde_json::from_str::<Accent>("\"#e0592a\"").unwrap(), custom);
+        for bad in ["\"chartreuse\"", "\"#e0592\"", "\"#zzzzzz\"", "\"Teal\"", "7"] {
+            assert!(serde_json::from_str::<Accent>(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn every_accent_reads_in_both_appearances_and_none_is_another() {
         let theme: serde_json::Value = serde_json::from_str(THEME).unwrap();
@@ -1077,21 +1358,7 @@ mod tests {
             let light = appearance == "light";
             for accent in Accent::ALL {
                 let k = |suffix: &str| at(&format!("accent-{}{suffix}", accent.key()));
-                let id = format!("{accent:?} {appearance}");
-                // Text on the base (a primary button, a monogram's letter).
-                assert!(contrast(&k("-foreground"), &k("")) >= 4.5, "{id}: foreground on base");
-                // The base as a ring or a glyph, on the window and on the sidebar.
-                assert!(contrast(&k(""), &bg) >= 3.0, "{id}: base on background");
-                assert!(contrast(&k(""), &k("-wash")) >= 3.0, "{id}: base on the sidebar");
-                // The sidebar's text: no worse than today's grey sidebar.
-                assert!(contrast(&fg, &k("-wash-strong")) >= 7.0, "{id}: foreground on a selected row");
-                let (wash, strong) = if light { (3.95, 3.5) } else { (5.0, 4.3) };
-                assert!(contrast(&muted, &k("-wash")) >= wash, "{id}: muted on the sidebar");
-                assert!(contrast(&muted, &k("-wash-strong")) >= strong, "{id}: muted on a selected row");
-                // The ramp runs one way: wash, hover, strong.
-                let y = |s: &str| oklab(&k(s))[0];
-                let ramp = [y("-wash"), y("-wash-hover"), y("-wash-strong")];
-                assert!(ramp.windows(2).all(|w| if light { w[0] > w[1] } else { w[0] < w[1] }), "{id}: ramp order {ramp:?}");
+                palette_reads(&k, [&bg, &fg, &muted], light, &format!("{accent:?} {appearance}"));
             }
             // Ten colours a person tells apart, and none a status colour.
             for (i, a) in Accent::ALL.iter().enumerate() {
@@ -1129,6 +1396,29 @@ mod tests {
         for accent in Accent::ALL {
             let n = names.iter().filter(|n| auto(n) == accent).count();
             assert!((70..=130).contains(&n), "{accent:?} takes {n} of 1000");
+        }
+    }
+
+    #[test]
+    fn each_name_is_offered_its_own_four_hues_besides_auto() {
+        for name in ["alpha", "crepe", "githago", "nsh", "open-webui"] {
+            let offered = Accent::offered(name);
+            assert_eq!(offered.len(), Accent::OFFERED, "{name}");
+            assert!(!offered.contains(&Accent::auto(name)), "{name}: Auto's hue is not offered twice");
+            let mut unique = offered.clone();
+            unique.dedup();
+            unique.sort_by_key(|a| a.key());
+            unique.dedup();
+            assert_eq!(unique.len(), Accent::OFFERED, "{name}: {offered:?}");
+            assert_eq!(Accent::offered(name), offered, "{name}: fixed");
+        }
+        // Different names, different sets; and every hue is offered to some.
+        let sets: Vec<Vec<Accent>> = (0..200).map(|i| Accent::offered(&format!("repo-{i}"))).collect();
+        let distinct: std::collections::HashSet<_> = sets.iter().cloned().collect();
+        assert!(distinct.len() > 100, "{} distinct sets of 200", distinct.len());
+        for accent in Accent::ALL {
+            let n = sets.iter().filter(|s| s.contains(&accent)).count();
+            assert!(n >= 40, "{accent:?} offered to {n} of 200");
         }
     }
 

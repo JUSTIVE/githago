@@ -208,6 +208,85 @@ fn a_pick_recolours_and_is_saved_and_auto_removes_it() -> Result<(), String> {
     Ok(())
 }
 
+/// A custom colour: the swatch after the hues opens a popover with the
+/// picker; a hex typed there recolours the repository's marks at once and,
+/// it being the one shown, the accent and the sidebar, and is saved as
+/// `#rrggbb`; the keyboard reaches the swatch from the popover, Return
+/// opens it, Escape closes only it (not Settings) and leaves the keyboard
+/// on the swatch; a hue
+/// picked after it replaces it.
+#[test]
+fn a_custom_colour_from_the_popover_recolours_and_is_saved() -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut run = start("custom", r#"{"appearance":"light"}"#)?;
+    run.open_repositories()?;
+    assert!(!run.app.screen().matches("id:custom-colour-hex")?, "closed at first");
+    run.app.press("id:swatch-custom-alpha")?;
+    run.app.wait_for_within("id:custom-colour-hex", WAIT)?;
+    assert!(run.app.screen().matches("label:Saturation and brightness")? && run.app.screen().matches("label:Hue")?);
+    run.app.clear("id:custom-colour-hex")?;
+    run.app.type_text("id:custom-colour-hex", "#1F9E4A\n")?;
+    run.wait_pick("alpha", Some("#1f9e4a"))?;
+    run.settle()?;
+    let (base, wash) = githago::custom_accent_colours([0x1f, 0x9e, 0x4a], false);
+    assert_ne!(base, VIOLET.1);
+    assert_eq!(run.mark("alpha"), Some(base), "alpha's marks take the derived base");
+    assert_eq!(run.background("swatch-custom-alpha"), Some(base), "so does the swatch");
+    assert_eq!(run.mark("beta"), Some(SKY.1), "beta's do not change");
+
+    // Escape closes only the popover.
+    run.app.press_key("escape")?;
+    run.app.wait_for_gone("id:custom-colour-hex", WAIT)?;
+    assert!(run.app.screen().matches("label:Close settings")?, "Escape closed only the popover");
+    // The keyboard: opened, it is in the hex field; back past the hue
+    // slider and the area is the swatch (the popover follows it in the
+    // tab order).
+    run.app.press("id:swatch-custom-alpha")?;
+    run.app.wait_for_within("id:custom-colour-hex", WAIT)?;
+    for _ in 0..3 {
+        run.app.press_key("shift+tab")?;
+        run.settle()?;
+    }
+    run.app.press_key("escape")?;
+    run.app.wait_for_gone("id:custom-colour-hex", WAIT)?;
+    // Return on the swatch opens it, Escape closes it and leaves the
+    // keyboard there, so Return opens it again.
+    run.app.press_key("enter")?;
+    run.app.wait_for_within("id:custom-colour-hex", WAIT)?;
+    run.app.press_key("escape")?;
+    run.app.wait_for_gone("id:custom-colour-hex", WAIT)?;
+    run.app.press_key("enter")?;
+    run.app.wait_for_within("id:custom-colour-hex", WAIT)?;
+    run.app.press_key("escape")?;
+    run.app.wait_for_gone("id:custom-colour-hex", WAIT)?;
+    assert!(run.app.screen().matches("label:Close settings")?);
+    run.close_settings()?;
+    assert_eq!(run.wash(), Some(wash), "the sidebar is the custom colour's wash");
+    assert_eq!(run.accent()?, Some(base), "and the accent its base");
+
+    // A hue after it replaces it.
+    run.open_repositories()?;
+    let hue = press_first_hue(&mut run)?;
+    run.wait_pick("alpha", Some(&hue))?;
+    run.settle()?;
+    assert_ne!(run.mark("alpha"), Some(base));
+    Ok(())
+}
+
+/// Presses the first hue swatch of alpha's row (after Auto) and says its
+/// saved key.
+fn press_first_hue(run: &mut Run) -> Result<String, String> {
+    let names = ["Blue", "Sky", "Teal", "Moss", "Sand", "Pink", "Plum", "Violet", "Slate", "Graphite"];
+    for name in names {
+        let selector = format!("role:radiogroup[Accent of alpha] >> role:radio[{name}]");
+        if run.app.screen().matches(&selector)? {
+            run.app.press(&selector)?;
+            return Ok(name.to_lowercase());
+        }
+    }
+    Err("alpha is offered no hue".into())
+}
+
 /// A8: Settings ▸ Appearance has no Accent; a file's old `accent` loads, is
 /// ignored, and is gone after the next save.
 #[test]

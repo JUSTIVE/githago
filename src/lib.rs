@@ -46,7 +46,17 @@ pub use store::load_hold;
 pub use store::search_hold;
 mod ui;
 pub mod undo;
+
 mod workspace;
+
+/// Tests: a custom accent's derived base and sidebar wash in light
+/// (`dark` false) or dark, as nsh packs a colour (`0xRRGGBBAA`).
+#[doc(hidden)]
+pub fn custom_accent_colours(pick: [u8; 3], dark: bool) -> (u32, u32) {
+    let palette = ui::theme::Accent::Custom(pick).palette(dark).unwrap_or_else(|| unreachable!("a custom accent has a palette"));
+    let as_u32 = |c: [u8; 3]| (u32::from(c[0]) << 24) | (u32::from(c[1]) << 16) | (u32::from(c[2]) << 8) | 0xff;
+    (as_u32(palette.base), as_u32(palette.wash))
+}
 
 use std::path::PathBuf;
 

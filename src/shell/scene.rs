@@ -46,6 +46,8 @@
 //! | `settings-shortcuts-search`, `-search-none` | the query `push`, and `zz` |
 //! | `palette-changed` | the palette over the `-changed` keymap, with the query `pu`: Pull (no key) and Push |
 //! | `settings-repos` | Settings on its Repositories page: each repository's accent row |
+//! | `settings-repos-custom` | the same with the shown repository on a custom colour (`#e0592a`) and its custom colour popover open |
+//! | `accent-custom-<rrggbb>` | the history with every repository's accent forced to that custom colour for the run, as `accent-<key>` |
 //! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
 //! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
 //! | `flight-file` | `commit` (or `GITHAGO_SCENE_COMMIT`'s), then the first CHANGED FILES row wholly on show focused (which mounts its twin) and, once the twin rests, its diff opened (T4: its file name flies from the row to the diff's header; docs/design/shared-element-transitions.md) |
@@ -89,11 +91,31 @@ pub fn col_hot() -> bool {
     std::env::var("GITHAGO_SCENE").as_deref() == Ok("history-col-hot")
 }
 
-/// The accent `accent-<key>` forces on every repository for the run.
+/// The accent `accent-<key>` forces on every repository for the run
+/// (`accent-custom-rrggbb`: that custom colour).
 pub fn forced_accent() -> Option<crate::ui::theme::Accent> {
     let scene = std::env::var("GITHAGO_SCENE").ok()?;
     let key = scene.strip_prefix("accent-")?;
+    if let Some(hex) = key.strip_prefix("custom-") {
+        return crate::ui::theme::Accent::parse(&format!("#{hex}"));
+    }
     crate::ui::theme::Accent::ALL.into_iter().find(|a| a.key() == key)
+}
+
+/// The colour `settings-repos-custom` gives the shown repository.
+pub const SCENE_CUSTOM: [u8; 3] = [0xe0, 0x59, 0x2a];
+
+/// Whether the scene opens a custom colour popover
+/// (`settings-repos-custom`).
+pub fn custom_popover() -> bool {
+    std::env::var("GITHAGO_SCENE").as_deref() == Ok("settings-repos-custom")
+}
+
+/// Whether the repository called `name` is the shown one, whose custom
+/// colour popover `settings-repos-custom` opens.
+pub fn opens_custom(name: &str) -> bool {
+    custom_popover()
+        && crate::workspace::workspace().current().is_some_and(|r| r.store.dir.with(|d| crate::workspace::repo_name(d) == name))
 }
 
 /// Whether the sidebar's resize edge is held as hot (`sidebar-hot`), for a
@@ -170,11 +192,17 @@ pub fn apply_root() {
     if scene == "settings" {
         prefs.update(|s| s.auto_fetch_minutes = Some(15));
     }
+    if scene == "settings-repos-custom"
+        && let Some(repo) = ws.current()
+    {
+        let dir = repo.store.dir.with(|d| d.clone());
+        prefs.set_repo_accent(&dir, Some(crate::ui::theme::Accent::Custom(SCENE_CUSTOM)));
+    }
     // The page the scene is about.
     prefs.show_page(match scene.as_str() {
         "settings-signed-out" => crate::settings::Page::GitHub,
         "settings-fetch-error" => crate::settings::Page::Git,
-        "settings-empty" | "settings-repos" => crate::settings::Page::Repositories,
+        "settings-empty" | "settings-repos" | "settings-repos-custom" => crate::settings::Page::Repositories,
         s if s.starts_with("settings-shortcuts") => crate::settings::Page::Shortcuts,
         _ => crate::settings::Page::Appearance,
     });

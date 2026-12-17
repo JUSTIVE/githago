@@ -112,6 +112,12 @@ rail's quiet text (a tab's branch, its rows, the eyebrow) takes
 4.1:1 on the strip and 3.6:1 on the shown tab's fill, and the fill
 stands at least 1.2:1 off the strip (tests in `ui::theme`).
 
+A custom colour (docs/design/repo-accent-and-sidebar-width.md §4.5) mixes
+the same way, from its derived base. Its base is solved so these floors
+hold too: the derivation checks each candidate against `rail_reads`
+(the same mixes and floors, with a small margin), so a deep red or a
+bright green moves to a lightness where the strip still reads.
+
 The rows under the tabs (Open repository, Clone from GitHub, Settings)
 draw their glyph's square in `rail-hover` and the glyph in the accent
 (`primary`), not the neutral `secondary`.

@@ -57,6 +57,8 @@ pub enum Icon {
     Sun,
     /// The dark appearance (Settings).
     Moon,
+    /// Pick a colour off the screen (a custom accent's popover).
+    Eyedropper,
     /// A file in conflict: two chevrons meeting (docs/design/everyday-git-2.md).
     Conflict,
     /// More actions in a menu: three dots.
@@ -135,6 +137,9 @@ impl Icon {
                 r#"<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>"#
             }
             Icon::Moon => r#"<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>"#,
+            Icon::Eyedropper => {
+                r#"<path d="m14 7 3 3"/><path d="M4 20l1-3 9-9 2 2-9 9z"/><path d="m13 6 3.5-3.5a2.1 2.1 0 0 1 3 3L16 9"/>"#
+            }
             Icon::Conflict => r#"<path d="m4 6 6 6-6 6"/><path d="m20 6-6 6 6 6"/>"#,
             Icon::More => r#"<path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="2.6"/>"#,
             Icon::External => {

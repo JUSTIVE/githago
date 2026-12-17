@@ -3011,6 +3011,167 @@ pub fn swatch_auto(
         )
 }
 
+/// The last swatch of a repository's accent row, after the radio group
+/// (docs/design/repo-accent-and-sidebar-width.md §3.8): a colour of the
+/// user's own. A 20 pt disc: with none set, `secondary` with a plus in
+/// `muted_foreground`; with one set (`picked`), that colour's derived base
+/// with a check, the row's choice. Pressing it (or Return, Space) opens a
+/// popover under it with the colour picker ([`colour_card`]), seeded with
+/// `picked` or else `seed` (the colour the repository shows now); each
+/// change of colour goes to `on_pick` as it happens, so the app recolours
+/// live. Escape or a press outside closes it, the keyboard back on the
+/// swatch. Screen readers hear a button "Custom colour" whose value is the
+/// colour set, if any. `open` is whether the popover is open, which the
+/// popover keeps (a scene sets it for its shot).
+pub fn swatch_custom(
+    test_id: &str,
+    picked: impl Fn() -> Option<[u8; 3]> + Copy + 'static,
+    seed: impl Fn() -> [u8; 3] + Copy + 'static,
+    on_pick: impl Fn([u8; 3]) + 'static,
+    open: Signal<bool>,
+) -> impl IntoElement {
+    let fill = move || picked().map_or_else(|| theme().secondary, |c| t::Accent::Custom(c).swatch());
+    let ink = move || picked().map_or_else(|| theme().muted_foreground, |c| t::Accent::Custom(c).swatch_foreground());
+    let trigger = view()
+        .focusable(true)
+        .accessible(true)
+        .role(AccessibilityRole::Button)
+        .label("Custom colour")
+        .accessibility_value(move || {
+            picked().map(|c| nsh_core::AccessibilityValue {
+                text: Some(t::Accent::Custom(c).saved().into()),
+                ..nsh_core::AccessibilityValue::default()
+            })
+        })
+        .test_id(test_id)
+        .cursor_pointer()
+        .hit_slop(EdgeInsets::all(px(4.0)))
+        .size(zpx(20.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(fill)
+        .text_color(ink)
+        .outline_offset(px(t::zf(2.0)))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.outline(px(t::zf(2.0))).outline_color(move || theme().input))
+        .active(|s| s.scale(0.9))
+        .focus_visible(|s| s.outline(px(t::zf(2.0))).outline_offset(px(t::zf(2.0))).outline_color(move || theme().ring))
+        .child(icon_bound(move || if picked().is_some() { Icon::Check } else { Icon::Plus }, 12.0));
+    let field = element_ref();
+    nsh_base::popover()
+        .open(move || Some(open.get()))
+        .on_open_change(move |e: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(now, _) = e {
+                open.set(*now);
+            }
+        })
+        .placement(Placement::Bottom)
+        .align(Align::Start)
+        .offset(zpx(8.0))
+        .margin(zpx(8.0))
+        .on_open(move || field.focus())
+        .trigger(trigger)
+        .child(colour_card(move || picked().unwrap_or_else(seed), on_pick, field))
+}
+
+/// The custom colour popover's card: `popover` with the 1 pt `border` and
+/// `radius-lg`, 12 inside, 224 wide; a saturation and brightness area
+/// (200 × 140) over a hue slider, then the colour as hex in a flat field
+/// (`field`: the keyboard goes there as the popover opens; Return or
+/// leaving it applies what was typed) beside an eyedropper (hidden where
+/// the platform has none). `value` is the colour shown; each change goes
+/// to `on_pick`.
+pub fn colour_card(value: impl Fn() -> [u8; 3] + Copy + 'static, on_pick: impl Fn([u8; 3]) + 'static, field: ElementRef) -> View {
+    let hsla = |c: [u8; 3]| Hsla::from(rgb((u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2])));
+    let channels = |h: Hsla| {
+        let c = h.to_rgb();
+        [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    };
+    let thumb =
+        |s: StyleRefinement| s.size(zpx(14.0)).rounded_full().border_2().border_color(|| AdaptiveColor::from(Hsla::from(rgb(0x00ff_ffff))));
+    let picker = nsh_base::color_picker()
+        .value(move || Some(hsla(value())))
+        .on_change(move |e: &nsh_base::ColorPickerEvent| {
+            let (nsh_base::ColorPickerEvent::Change(colour, _) | nsh_base::ColorPickerEvent::ChangeEnd(colour, _)) = e;
+            on_pick(channels(*colour));
+        })
+        .flex_col()
+        .gap(zpx(10.0))
+        .child(
+            nsh_base::color_area()
+                .accessibility_label("Saturation and brightness")
+                .w(zpx(200.0))
+                .h(zpx(140.0))
+                .panel_style(|s| s.rounded(radius::md))
+                .thumb_style(thumb),
+        )
+        .child(
+            nsh_base::color_slider()
+                .color_space(nsh_base::ColorSpace::Hsb)
+                .channel(nsh_base::ColorChannel::Hue)
+                .accessibility_label("Hue")
+                .w(zpx(200.0))
+                .h(zpx(16.0))
+                .justify_center()
+                .px(zpx(7.0))
+                .track_style(|s| s.h(zpx(10.0)).rounded_full())
+                .thumb_style(thumb),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(zpx(8.0))
+                .child(
+                    nsh_base::color_field()
+                        .accessibility_label("Hex colour")
+                        .element_ref(&field)
+                        .test_id("custom-colour-hex")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(zpx(size::MD))
+                        .px(zpx(8.0))
+                        .text_size(zpx_text(14.0))
+                        .line_height(zpx_text(20.0))
+                        .font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
+                        .text_color(move || theme().foreground)
+                        .rounded(radius::md)
+                        .bg(move || theme().secondary)
+                        .border_1()
+                        .border_color(move || theme().secondary)
+                        .focus(|s| s.border_color(move || theme().ring).bg(move || theme().background)),
+                )
+                .child(
+                    nsh_base::color_eye_dropper()
+                        .accessibility_label("Pick a colour on the screen")
+                        .size(zpx(size::MD))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius::md)
+                        .cursor_pointer()
+                        .text_color(move || theme().muted_foreground)
+                        .hover(|s| s.bg(move || theme().secondary).text_color(move || theme().foreground))
+                        .focus_visible(focus_ring)
+                        .disabled_style(Styled::hidden)
+                        .child(icon(Icon::Eyedropper, 16.0)),
+                ),
+        );
+    view()
+        .w(zpx(224.0))
+        .p(zpx(12.0))
+        .rounded(radius::lg)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .role(AccessibilityRole::Dialog)
+        .label("Custom colour")
+        .child(picker)
+}
+
 /// A switch and its label: the track (28 × 16, `input`, `primary` while
 /// on) on the spine, its thumb gliding 12 pt, then 12 pt and the label
 /// (Heading) with its description (Meta) 4 under it.

@@ -11,7 +11,7 @@
 # scene: history (default), history-branch, history-author, history-col-hot, stash, commit, diff, split, file-diff, file-diff-history, file-diff-deep, file-diff-history-wip, prompt, prompt-error, error, load-error,
 # flight-file, flight-history, flight-slow, flight-storm, flight-scroll (shared element flights; docs/design/shared-element-transitions.md), loading, first-load, history-fanned, wip, worktree-wip, changes-tree, empty-window, empty-repo, settings,
 # settings-signed-out, settings-fetch-error, settings-empty, entrance-30, entrance-60,
-# accent-<blue|sky|teal|moss|sand|pink|plum|violet|slate|graphite>, settings-repos, sidebar-hot, sidebar-narrow, sidebar-wide,
+# accent-<blue|sky|teal|moss|sand|pink|plum|violet|slate|graphite>, accent-custom-<rrggbb>, settings-repos, settings-repos-custom, sidebar-hot, sidebar-narrow, sidebar-wide,
 # settings-shortcuts, settings-shortcuts-changed, settings-shortcuts-recording, settings-shortcuts-conflict, settings-shortcuts-blocked,
 # settings-shortcuts-search, settings-shortcuts-search-none, palette-changed,
 # rail-collapsed, zoom-pill, open-recents, rail-collapsed-recents, insights, insights-all, insights-loading, insights-tip, insights-lines, insights-lines-tip, insights-heat-tip
