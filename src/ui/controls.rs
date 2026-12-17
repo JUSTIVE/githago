@@ -851,6 +851,31 @@ pub fn lines_text(added: &str, removed: &str) -> View {
         )
 }
 
+/// A changed file's "+12 −3" at its row's end (docs/design/commit-file-lines.md):
+/// [`lines_text`] that follows `lines`, as a list cell is reused for
+/// another file; nothing for a binary file (`None`). A side with no lines
+/// is dimmed, so the row says at a glance which way the file went.
+pub fn file_lines_bound(lines: impl Fn() -> Option<(usize, usize)> + 'static) -> View {
+    let lines = computed(lines);
+    let side = |sign: &'static str, tone: fn() -> AdaptiveColor, pick: fn((usize, usize)) -> usize| {
+        let n = move || lines.get().map_or(0, pick);
+        view()
+            .flex_row()
+            .opacity(move || if n() == 0 { 0.45_f32 } else { 1.0 })
+            .child(Type::Meta.apply(text(sign)).text_color(move || tone()))
+            .child(Type::Meta.apply(text(move || SharedString::from(crate::stats::compact(n())))).tabular_nums())
+    };
+    view()
+        .flex_row()
+        .items_baseline()
+        .gap(zpx(6.0))
+        .flex_shrink_0()
+        .label(move || lines.get().map_or_else(SharedString::default, |(a, r)| SharedString::from(format!("{a} lines added, {r} removed"))))
+        .child(side("+", t::added, |(a, _)| a))
+        .child(side("−", t::deleted, |(_, r)| r))
+        .style_when(move || lines.get().is_none(), Styled::hidden)
+}
+
 /// One block of a skeleton, `width` by `height` (a chart's bar).
 pub fn skeleton_block(width: impl IntoReactive<Length>, height: f32) -> View {
     view().w(width).h(zpx(height)).flex_shrink_0().rounded(radius::sm).bg(t::skeleton)

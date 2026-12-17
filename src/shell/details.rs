@@ -9,8 +9,8 @@ use crate::git::{Change, Commit, CommitDetail, DiffSource, FileChange};
 use crate::shell::history::format_date;
 use crate::store::{FileView, Load, Store, store};
 use crate::ui::controls::{
-    FolderRow, Size, Tone, Variant, avatar, button, check_row, fact_line, file_row_at, folder_row_bound, icon_button, skeleton,
-    skeleton_bar, status_glyph, status_tone,
+    FolderRow, Size, Tone, Variant, avatar, button, check_row, fact_line, file_lines_bound, file_row_at, folder_row_bound, icon_button,
+    skeleton, skeleton_bar, status_glyph, status_tone,
 };
 use crate::ui::icons::Icon;
 use crate::ui::theme::zpx;
@@ -388,6 +388,17 @@ pub(super) struct InFile {
     pub rise: bool,
 }
 
+/// A commit's lines added and removed per file, compared by identity
+/// (one map per load).
+#[derive(Clone, Default)]
+struct Lines(std::sync::Arc<std::collections::HashMap<String, (usize, usize)>>);
+
+impl PartialEq for Lines {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// A commit's file: in the Path look (`depth` `None`), or in its tree.
 fn commit_file(
     store: Store,
@@ -397,6 +408,7 @@ fn commit_file(
     depth: Option<Memo<usize>>,
     row_ref: ElementRef,
     refs: &crate::shell::KeyRefs<String>,
+    lines: Memo<Lines>,
 ) -> View {
     let (id, parent) = (commit.id.clone(), commit.parents.first().cloned());
     let source = computed(move || {
@@ -427,6 +439,11 @@ fn commit_file(
         },
         Vec::new(),
     )
+    // Its lines added and removed, at the row's end.
+    .child(file_lines_bound(move || {
+        let path = file.with(|f| f.as_ref().map(|f| f.path.clone()))?;
+        lines.with(|l| l.0.get(&path).copied())
+    }))
     .element_ref(&row_ref)
     // The file's menu: File History, Blame, Open in Editor, Copy Path.
     .on_context_menu(move |e: &ContextMenuEvent| super::file_menu::open(store, &path_of(file)(), e.page_position));
@@ -468,6 +485,10 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
     let files = computed(move || match detail.get() {
         Load::Ready(d) => d.files,
         _ => Vec::new(),
+    });
+    let lines = computed(move || match detail.get() {
+        Load::Ready(d) => Lines(d.lines),
+        _ => Lines::default(),
     });
     let all_files = signal(false);
     let ready = move || matches!(detail.get(), Load::Ready(_));
@@ -589,7 +610,7 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
                                 let shown = first_files(files, all_files);
                                 match store.file_view() {
                                     FileView::Path => untracked(|| {
-                                        file_list(shown, move |f, at| commit_file(store, in_file, &row_commit, f, None, at, &refs))
+                                        file_list(shown, move |f, at| commit_file(store, in_file, &row_commit, f, None, at, &refs, lines))
                                     })
                                     .into_element(),
                                     // A commit's folders open and close for
@@ -609,7 +630,7 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
                                                 });
                                             },
                                             |_, _| Vec::new(),
-                                            move |f, depth, at| commit_file(store, in_file, &row_commit, f, Some(depth), at, &refs),
+                                            move |f, depth, at| commit_file(store, in_file, &row_commit, f, Some(depth), at, &refs, lines),
                                             None,
                                         )
                                     })

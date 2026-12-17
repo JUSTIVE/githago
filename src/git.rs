@@ -1456,6 +1456,9 @@ impl DiffSource {
 pub struct CommitDetail {
     pub message: String,
     pub files: Vec<FileChange>,
+    /// Each file's lines added and removed, by its (new) path; a binary
+    /// file is not in it.
+    pub lines: std::sync::Arc<std::collections::HashMap<String, (usize, usize)>>,
 }
 
 impl CommitDetail {
@@ -1466,12 +1469,52 @@ impl CommitDetail {
     /// git's reason.
     pub fn load(root: &Path, id: &str, parent: Option<&str>) -> Result<Self, String> {
         let message = git(root, &["log", "-1", "--format=%B", id])?.trim_end().to_owned();
-        let names = match parent {
-            Some(parent) => git(root, &["diff", "--name-status", "-z", "-M", parent, id])?,
-            None => git(root, &["diff-tree", "--root", "-r", "--no-commit-id", "--name-status", "-z", "-M", id])?,
+        // One read for both: `--raw` says each file's status, `--numstat`
+        // its lines (docs/design/commit-file-lines.md).
+        let out = match parent {
+            Some(parent) => git(root, &["diff", "--raw", "--numstat", "-z", "-M", parent, id])?,
+            None => git(root, &["diff-tree", "--root", "-r", "--no-commit-id", "--raw", "--numstat", "-z", "-M", id])?,
         };
-        Ok(Self { message, files: parse_name_status(&names) })
+        let (files, lines) = parse_raw_numstat(&out);
+        Ok(Self { message, files, lines: std::sync::Arc::new(lines) })
     }
+}
+
+/// `--raw --numstat -z`: first the raw records (`:modes shas STATUS`,
+/// then one path, or two for a rename or copy), then the numstat ones
+/// (`added\tremoved\tpath`, or `added\tremoved\t` then the old and new
+/// paths for a rename; `-` for a binary file's counts).
+pub fn parse_raw_numstat(out: &str) -> (Vec<FileChange>, std::collections::HashMap<String, (usize, usize)>) {
+    let mut files = Vec::new();
+    let mut lines = std::collections::HashMap::new();
+    let mut fields = out.split('\0').filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        if let Some(raw) = field.strip_prefix(':') {
+            let code = raw.rsplit(' ').next().and_then(|s| s.bytes().next()).unwrap_or(b'M');
+            if matches!(code, b'R' | b'C') {
+                fields.next();
+            }
+            let Some(path) = fields.next() else { break };
+            files.push(FileChange { path: path.to_owned(), change: Change::of(code).unwrap_or(Change::Modified) });
+            continue;
+        }
+        let mut parts = field.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let path = if path.is_empty() {
+            // A rename: the old path, then the new.
+            fields.next();
+            match fields.next() {
+                Some(new) => new,
+                None => break,
+            }
+        } else {
+            path
+        };
+        if let (Ok(a), Ok(r)) = (added.parse(), removed.parse()) {
+            lines.insert(path.to_owned(), (a, r));
+        }
+    }
+    (files, lines)
 }
 
 /// `--name-status -z`: a status (`M`, `R100`), then one path, or two for a
@@ -2494,6 +2537,38 @@ pub mod probe {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn raw_and_numstat_give_each_file_its_status_and_lines() {
+        let out = concat!(
+            ":100644 100644 aaa bbb M\0src/a.rs\0",
+            ":100644 100644 ccc ddd R087\0old/b.rs\0new/b.rs\0",
+            ":000000 100644 000 eee A\0img.png\0",
+            ":100644 000000 fff 000 D\0gone.txt\0",
+            "12\t3\tsrc/a.rs\0",
+            "4\t1\t\0old/b.rs\0new/b.rs\0",
+            "-\t-\timg.png\0",
+            "0\t7\tgone.txt\0",
+        );
+        let (files, lines) = super::parse_raw_numstat(out);
+        let got: Vec<(&str, super::Change)> = files.iter().map(|f| (f.path.as_str(), f.change)).collect();
+        assert_eq!(
+            got,
+            [
+                ("src/a.rs", super::Change::Modified),
+                ("new/b.rs", super::Change::of(b'R').unwrap()),
+                ("img.png", super::Change::Added),
+                ("gone.txt", super::Change::Deleted),
+            ]
+        );
+        assert_eq!(lines.get("src/a.rs"), Some(&(12, 3)));
+        assert_eq!(lines.get("new/b.rs"), Some(&(4, 1)), "a rename by its new path");
+        assert_eq!(lines.get("img.png"), None, "a binary file has no lines");
+        assert_eq!(lines.get("gone.txt"), Some(&(0, 7)));
+        // The same files as --name-status gives.
+        let names = "M\0src/a.rs\0R087\0old/b.rs\0new/b.rs\0A\0img.png\0D\0gone.txt\0";
+        assert_eq!(files, super::parse_name_status(names));
+    }
+
+    #[test]
     fn only_worktrees_on_a_listed_commit_are_read() {
         let wt =
             |path: &str, head: &str| Worktree { path: path.into(), branch: None, head: Some(head.into()), bare: false, prunable: false };
@@ -2809,6 +2884,7 @@ mod tests {
         let detail = CommitDetail::load(&dir, &id, Some(&root_id)).unwrap();
         assert_eq!(detail.message, "Second\n\nBody");
         assert_eq!(detail.files, [FileChange { path: "a.txt".into(), change: Change::Modified }]);
+        assert_eq!(detail.lines.get("a.txt"), Some(&(1, 1)));
         let first = CommitDetail::load(&dir, &root_id, None).unwrap();
         assert_eq!(first.files[0].change, Change::Added);
 
