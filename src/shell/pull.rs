@@ -88,9 +88,18 @@ fn body(store: Store, pr: PullDetail) -> impl IntoElement {
                     ),
             )
             .child(section_header("DESCRIPTION", None))
-            .child(
-                Type::Body.apply(text(description)).px(zpx(16.0)).pb(zpx(16.0)).selectable(true).when(empty_body, |t| t.text_color(muted)),
-            )
+            .child(if empty_body {
+                Type::Body.apply(text(description)).px(zpx(16.0)).pb(zpx(16.0)).text_color(muted).into_element()
+            } else {
+                // GitHub's Markdown, as GitHub shows a description: its
+                // line breaks kept (docs/design/markdown-rendering.md).
+                view()
+                    .px(zpx(16.0))
+                    .pb(zpx(16.0))
+                    .test_id("pull-description")
+                    .child(crate::ui::markdown::markdown(description.into(), crate::ui::markdown::Doc::pull()))
+                    .into_element()
+            })
             .children(checks.map(|c| checks_list(&c)))
             .child(section_header("COMMITS", Some(pr.commits.len())))
             .child(view().pb(zpx(8.0)).children(pr.commits.into_iter().map({

@@ -45,6 +45,21 @@ fn lens(store: Store) -> Lens {
     store.inspect().open.with(|o| o.as_ref().map_or(Lens::History, |o| o.lens))
 }
 
+/// A Markdown file's Blame shows its blame, not the document (tracked;
+/// remembered for every tab, docs/design/markdown-rendering.md §4).
+fn markdown_source() -> bool {
+    crate::prefs::prefs().get(|s| s.markdown_source)
+}
+
+fn set_markdown_source(source: bool) {
+    crate::prefs::prefs().update(|s| s.markdown_source = source);
+}
+
+/// Whether the Blame of the open file shows the document rendered.
+fn rendered(store: Store) -> bool {
+    !markdown_source() && crate::markdown::is_markdown_path(&open_path(store))
+}
+
 /// Leaves the file view: the diff it came from returns; else the history
 /// fades back as after a diff.
 fn back(store: Store, moves: DiffMotion) {
@@ -161,6 +176,19 @@ fn header(
                         .child(crate::shell::diff::layout_toggle(store)),
                 )
                 .child(view().style_when(move || !history(), Styled::hidden).child(crate::shell::diff::options_menu(store)))
+                // A Markdown file's Blame: the document rendered, or its
+                // blame (docs/design/markdown-rendering.md §4).
+                .child(
+                    controls::segments(
+                        "Markdown",
+                        [
+                            controls::word_segment("Rendered", move || !markdown_source(), move || set_markdown_source(false))
+                                .into_element(),
+                            controls::word_segment("Source", markdown_source, move || set_markdown_source(true)).into_element(),
+                        ],
+                    )
+                    .style_when(move || history() || !crate::markdown::is_markdown_path(&path()), Styled::hidden),
+                )
                 .child(
                     view()
                         .flex_row()
@@ -468,6 +496,49 @@ fn blame_list(store: Store, blame: Blame) -> impl IntoElement {
         .child(view().w(zpx(width)).h(percentage(1.0)).child(list))
 }
 
+/// A Markdown file at the blame's revision, rendered: its lines as one
+/// document, a column of at most 760 pt centred in the middle, its own
+/// images from the work tree.
+fn rendered_body(store: Store, blame: &Blame) -> impl IntoElement {
+    let path = open_path(store);
+    let mut source = String::with_capacity(blame.lines.iter().map(|l| l.text.len() + 1).sum());
+    for line in &blame.lines {
+        source.push_str(&line.text);
+        source.push('\n');
+    }
+    let root = store.dir.with(|d| d.clone());
+    let arrive = motion().entering(motion::fade());
+    let at = element_ref();
+    #[cfg(debug_assertions)]
+    let started = std::time::Instant::now();
+    let document = crate::ui::markdown::markdown(source.into(), crate::ui::markdown::Doc::file(root, path.clone()));
+    #[cfg(debug_assertions)]
+    let (built, first) = (started.elapsed(), stored(true));
+    scroll()
+        .flex_1()
+        .min_h(px(0.0))
+        .bind_motion(&arrive)
+        .element_ref(&at)
+        .test_id("markdown-file")
+        .label(format!("{path}, rendered"))
+        .child(
+            view()
+                .w_full()
+                .items_center()
+                .px(zpx(24.0))
+                .pt(zpx(20.0))
+                .pb(crate::shell::dock::diff_clearance())
+                .on_layout(move |_: &Bounds<Points>| {
+                    #[cfg(debug_assertions)]
+                    if first.replace(false) {
+                        super::scene::perf_markdown(at, built);
+                    }
+                    let _ = at;
+                })
+                .child(view().w_full().max_w(zpx(760.0)).child(document)),
+        )
+}
+
 /// Blame: its lines, or why there are none. Built again as its shape
 /// changes, and as a blame read before is shown for another file or
 /// revision (`blame_shown`: Ready to Ready).
@@ -481,10 +552,10 @@ fn blame_body(store: Store) -> impl IntoElement {
             Load::Ready(b) if b.lines.is_empty() => 3,
             Load::Ready(_) => 4,
         });
-        (kind, inspect.blame_shown.get())
+        (kind, inspect.blame_shown.get(), rendered(store))
     });
     view().relative().flex_1().min_h(px(0.0)).child(dynamic(move || {
-        let (shape, _) = shape.get();
+        let (shape, _, rendered) = shape.get();
         untracked(|| match shape {
             0 => view().flex_1().label("Loading blame").child(blame_skeleton()).into_element(),
             1 => failed(store, move || match inspect.blame.get() {
@@ -495,6 +566,7 @@ fn blame_body(store: Store) -> impl IntoElement {
             2 => notice(|| Some("Binary file: no blame".into()), false).into_element(),
             3 => notice(|| Some("Empty file".into()), false).into_element(),
             _ => match inspect.blame.get() {
+                Load::Ready(b) if rendered => rendered_body(store, &b).into_element(),
                 Load::Ready(b) => blame_list(store, b).into_element(),
                 _ => view().into_element(),
             },

@@ -15,6 +15,7 @@ pub mod hunks;
 pub mod image_diff;
 pub mod keymap;
 pub mod lines;
+pub mod markdown;
 pub mod operation;
 mod palette;
 mod prefs;

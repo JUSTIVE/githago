@@ -57,6 +57,9 @@
 //! | `flight-scroll` | `commit`, then from 3.5 s the details pane scrolled down 28 pt every 16 ms for 3 s, then up for 3 s, with the first row on show focused at 3 s: CHANGED FILES scrolls holding one twin, the focused row's (run with `NSH_FPS=hidden`) |
 //! | `perf-scroll` | the history scrolled down 40 pt every 16 ms for 3 s, from 1.5 s after the load, then up for 3 s (docs/design/perf-pass.md; run with `NSH_FPS=hidden`) |
 //! | `perf-sidebar` | REMOTE opened, then TAGS, TAGS scrolled to its end, then the filter set to `f`, `fe`, `fea`, `feat` and empty, 300 ms apart (same) |
+//! | `commit-markdown` | the second commit's details (a repository whose second commit's message is Markdown; docs/design/markdown-rendering.md) |
+//! | `file-markdown`, `file-markdown-source` | `GITHAGO_SCENE_FILE` (default README.md) in the file view's Blame, rendered or as its blame |
+//! | `perf-markdown` | `file-markdown`, then the time to its first layout logged and the document scrolled as `perf-scroll` does (same) |
 //! | `insights-loading` | the Insights page with its first read held for good: the skeleton |
 
 use std::time::Duration;
@@ -287,6 +290,19 @@ pub fn apply(store: Store) {
         }
         "commit" | "flight-scroll" => store.select_row(Some(0)),
         "flight-file" => flight_file(store, 600),
+        // The second commit's details: a repository whose second commit's
+        // message is Markdown (docs/design/markdown-rendering.md).
+        "commit-markdown" => store.select_row(Some(1)),
+        // A Markdown file's Blame, rendered or as its source:
+        // `GITHAGO_SCENE_FILE` (default README.md).
+        "file-markdown" | "file-markdown-source" | "perf-markdown" => {
+            if let Some(prefs) = prefs {
+                prefs.update(|s| s.markdown_source = scene == "file-markdown-source");
+            }
+            let path = std::env::var("GITHAGO_SCENE_FILE").unwrap_or_else(|_| "README.md".to_owned());
+            *MARKDOWN_OPENED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+            store.open_file(path, crate::store::Lens::Blame);
+        }
         "diff" | "split" => {
             if scene == "split"
                 && let Some(prefs) = prefs
@@ -658,6 +674,47 @@ pub fn perf_scroll(list: ElementRef) {
             };
             if let Some(at) = at {
                 list.scroll_to_offset(px(at as f32 * 40.0), false);
+            }
+        }));
+    });
+}
+
+/// When `perf-markdown` opened the file.
+static MARKDOWN_OPENED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// `perf-markdown` (docs/design/markdown-rendering.md §8): a rendered
+/// Markdown file laid out for the first time, `built` after its blame was
+/// read. Logs the time from the open, then scrolls `scroll` down 40 pt
+/// every 16 ms for 3 s and back up for 3 s (run with `NSH_FPS=hidden`).
+pub fn perf_markdown(scroll: ElementRef, built: Duration) {
+    if std::env::var("GITHAGO_SCENE").as_deref() != Ok("perf-markdown") {
+        return;
+    }
+    let opened = MARKDOWN_OPENED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some(opened) = opened else { return };
+    eprintln!(
+        "perf-markdown: first layout {:.1} ms after the open (view built in {:.1} ms)",
+        opened.elapsed().as_secs_f64() * 1e3,
+        built.as_secs_f64() * 1e3
+    );
+    let tick = stored(0u32);
+    set_timeout(Duration::from_secs(1), move || {
+        eprintln!("perf-markdown: scroll starts");
+        drop(set_interval(Duration::from_millis(16), move || {
+            let n = tick.replace(tick.with(|n| *n) + 1);
+            let down = 3000 / 16;
+            let at = if n < down {
+                Some(n)
+            } else if n < 2 * down {
+                Some(2 * down - n)
+            } else {
+                None
+            };
+            if let Some(at) = at {
+                scroll.scroll_to_offset(px(at as f32 * 40.0), false);
+            }
+            if n == 2 * down {
+                eprintln!("perf-markdown: scroll ends");
             }
         }));
     });

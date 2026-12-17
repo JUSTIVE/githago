@@ -257,6 +257,10 @@ pub struct Settings {
     /// Other worktrees' uncommitted changes are rows of the history, off
     /// the commit each worktree is on (docs/design/worktree-wip.md).
     pub history_worktrees: bool,
+    /// A Markdown file in the file view's Blame shows its blame (Source)
+    /// rather than the document rendered (docs/design/markdown-rendering.md
+    /// §4). Off by default: Rendered.
+    pub markdown_source: bool,
     /// The window's zoom (View ▸ Zoom In, ⌘=; docs/design/ui-zoom.md): one
     /// of [`crate::ui::theme::zoom::STEPS`], 1.0 for 100 %. A value that
     /// is not a number reads as 100 %, any other as the nearest step.
@@ -311,6 +315,7 @@ impl Default for Settings {
             history_columns: HistoryColumns::default(),
             history_stashes: true,
             history_worktrees: true,
+            markdown_source: false,
             zoom: crate::ui::theme::zoom::DEFAULT,
         }
     }
@@ -558,6 +563,7 @@ mod tests {
             history_columns: HistoryColumns::default(),
             history_stashes: false,
             history_worktrees: false,
+            markdown_source: true,
             zoom: 1.25,
         };
         settings.save(&file).unwrap();

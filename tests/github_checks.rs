@@ -111,7 +111,9 @@ fn checks_marks_and_the_pull_request_pane() -> Result<(), String> {
         "label:No conflicts with the base branch",
         "label:Approved",
         "label:1 of 3 checks running",
-        "text:Caches the parsed config.\n\nFixes #12.",
+        // The description is Markdown: two paragraphs.
+        "id:pull-description >> text:Caches the parsed config.",
+        "id:pull-description >> text:Fixes #12.",
         "label:Commits (2)",
         "label:Test the cache, Bo, commit 2222222, opens on GitHub",
         "label:test, Running",

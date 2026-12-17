@@ -487,6 +487,28 @@ pub(super) fn loading() -> impl IntoElement {
     )
 }
 
+/// A commit's message under its summary (docs/design/markdown-rendering.md
+/// §2): nothing when it has none; as written, in Body, unless it reads as
+/// Markdown; else the Markdown rendered, with its line breaks kept, and
+/// its trailers under it as written.
+fn message_body(body: &str) -> AnyElement {
+    if body.is_empty() {
+        return view().into_element();
+    }
+    let plain = |t: &str| Type::Body.apply(text(t.to_owned())).selectable(true);
+    if !crate::markdown::reads_as_markdown(body) {
+        return plain(body).mt(zpx(8.0)).into_element();
+    }
+    let (prose, trailers) = crate::markdown::split_trailers(body);
+    view()
+        .mt(zpx(8.0))
+        .gap(zpx(8.0))
+        .test_id("commit-message")
+        .child(crate::ui::markdown::markdown(prose.to_owned().into(), crate::ui::markdown::Doc::commit()))
+        .children((!trailers.is_empty()).then(|| plain(trailers)))
+        .into_element()
+}
+
 /// A commit's body: message, author, parents, checks and changed files,
 /// from `detail` (the history's selected commit's, or the file view's).
 pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetail>>, in_file: Option<InFile>) -> impl IntoElement {
@@ -574,19 +596,11 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
                                     }))
                                     .selectable(true),
                             )
-                            .child(
-                                Type::Body
-                                    .apply(text(move || {
-                                        let m = message();
-                                        m.split_once('\n').map(|(_, rest)| rest.trim().to_owned()).unwrap_or_default()
-                                    }))
-                                    .mt(zpx(8.0))
-                                    .selectable(true)
-                                    .style_when(
-                                        move || message().split_once('\n').is_none_or(|(_, r)| r.trim().is_empty()),
-                                        Styled::hidden,
-                                    ),
-                            )
+                            .child(dynamic(move || {
+                                let m = message();
+                                let rest = m.split_once('\n').map(|(_, rest)| rest.trim().to_owned()).unwrap_or_default();
+                                untracked(|| message_body(&rest))
+                            }))
                             .child(
                                 view()
                                     .mt(zpx(16.0))
