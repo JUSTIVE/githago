@@ -79,13 +79,22 @@ pub fn toolbar() -> impl IntoElement {
                 .min_w(px(0.0))
                 .gap(zpx(2.0))
                 .test_id("toolbar-title")
-                .child(Type::Title.apply(text(move || store.snapshot.with(|s| s.name.clone()))).truncate())
+                // The repository's name, bold in its accent, and its
+                // branch in the same hue: the title reads as the sidebar's
+                // repository (the rail's mark is in that colour too).
+                .child(
+                    Type::Title
+                        .apply(text(move || store.snapshot.with(|s| s.name.clone())))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(move || theme().primary)
+                        .truncate(),
+                )
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .gap(zpx(4.0))
-                        .text_color(move || theme().muted_foreground)
+                        .text_color(move || theme().primary)
                         .child(icon(Icon::Branch, 12.0))
                         .child(Type::Meta.apply(text(move || store.head_name())).truncate().min_w(px(0.0)))
                         .child(when(

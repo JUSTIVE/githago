@@ -150,12 +150,14 @@ fn marks_wear_their_own_colour_and_the_app_follows_the_shown_tab() -> Result<(),
     assert_eq!(run.mark("alpha"), Some(VIOLET.1), "alpha's name gives violet");
     assert_eq!(run.mark("beta"), Some(SKY.1), "beta's name gives sky");
     assert_eq!(run.wash(), Some(VIOLET.0));
+    assert_eq!(run.background("title-underlay"), Some(VIOLET.0), "the title bar's band is in the wash before the pane fades in");
     assert_eq!(run.accent()?, Some(VIOLET.1));
 
     run.app.press("role:tab[beta]")?;
     run.app.wait_for_within("First of beta", WAIT)?;
     run.settle()?;
     assert_eq!(run.wash(), Some(SKY.0), "the sidebar is beta's");
+    assert_eq!(run.background("title-underlay"), Some(SKY.0), "so is the title bar's band");
     assert_eq!(run.accent()?, Some(SKY.1), "so is the accent");
     assert_eq!(run.mark("alpha"), Some(VIOLET.1), "the marks do not change with the tab shown");
     assert_eq!(run.mark("beta"), Some(SKY.1));

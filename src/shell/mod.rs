@@ -242,9 +242,7 @@ impl MouseBack {
         // Settings' own dialog (Add remote, Remove) is the repository's
         // prompt, and a shortcut being recorded is Escape's too: Back
         // leaves both alone.
-        if prefs.recording.get_untracked()
-            || ws.current().is_some_and(|r| r.store.prompt.with_untracked(Option::is_some))
-        {
+        if prefs.recording.get_untracked() || ws.current().is_some_and(|r| r.store.prompt.with_untracked(Option::is_some)) {
             return;
         }
         if prefs.shown.get_untracked() {
@@ -359,6 +357,28 @@ pub fn window() -> impl IntoElement {
                 .test_id("sidebar-underlay")
         },
     );
+    // The toolbar's band under the title bar, in the same wash: the
+    // toolbar fades in with its pane (at launch, and on every switch), and
+    // without this the title bar showed the window's background until the
+    // fade was done, so its colour seemed to arrive late.
+    let title_underlay = when(
+        move || shown.get().is_some(),
+        move || {
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .top(px(0.0))
+                .h(move || px(crate::ui::theme::zf(crate::ui::theme::TOOLBAR_H)))
+                .bg(move || theme().sidebar)
+                .transition_colors()
+                .duration(if reduce_motion() { 0.0 } else { motion::FAST })
+                .ease_out()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .test_id("title-underlay")
+        },
+    );
     let in_settings = move || prefs.shown.get();
     view()
         .relative()
@@ -379,22 +399,24 @@ pub fn window() -> impl IntoElement {
                 .relative()
                 .flex_1()
                 .min_w(px(0.0))
-                .child(view().relative().flex_1().style_when(in_settings, Styled::hidden).child(underlay).child(dynamic(move || {
-                    let id = shown.get();
-                    untracked(|| match id.and_then(|id| ws.get(id)) {
-                        Some(repo) => {
-                            #[cfg(debug_assertions)]
-                            crate::rail_probe::record(
-                                "pane",
-                                format!("repository pane made, loaded: {}", repo.store.loaded.get_untracked()),
-                            );
-                            provide_context(repo.store);
-                            let arrive = motion().entering(motion::fade());
-                            view().flex_1().bind_motion(&arrive).child(repository()).into_element()
-                        }
-                        None => empty().into_element(),
-                    })
-                })))
+                .child(view().relative().flex_1().style_when(in_settings, Styled::hidden).child(title_underlay).child(underlay).child(
+                    dynamic(move || {
+                        let id = shown.get();
+                        untracked(|| match id.and_then(|id| ws.get(id)) {
+                            Some(repo) => {
+                                #[cfg(debug_assertions)]
+                                crate::rail_probe::record(
+                                    "pane",
+                                    format!("repository pane made, loaded: {}", repo.store.loaded.get_untracked()),
+                                );
+                                provide_context(repo.store);
+                                let arrive = motion().entering(motion::fade());
+                                view().flex_1().bind_motion(&arrive).child(repository()).into_element()
+                            }
+                            None => empty().into_element(),
+                        })
+                    }),
+                ))
                 .child(when(in_settings, settings::settings_page))
                 .child(zoom_indicator()),
         )
