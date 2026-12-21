@@ -1168,7 +1168,13 @@ fn section_chrome(
                 } else {
                     t::zf(size::LIST_ROW + body + 6.0)
                 };
-                s.flex_grow(1.0).flex_shrink(1.0).min_h(zpx(size::LIST_ROW)).max_h(px(max_h))
+                // `flex: 1 1 0`: the open sections share the height evenly,
+                // each up to its own rows, and what a short one leaves goes
+                // to the long ones. Grown from their own heights instead,
+                // they would shrink in proportion to them, and a few
+                // worktrees under hundreds of branches would get no row
+                // (docs/design/sidebar-share.md).
+                s.flex_1().min_h(zpx(size::LIST_ROW)).max_h(px(max_h))
             } else {
                 s.flex_grow(0.0).flex_shrink(0.0).h(zpx(size::LIST_ROW))
             }
