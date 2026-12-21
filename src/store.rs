@@ -202,6 +202,52 @@ enum Origin {
     Watcher,
 }
 
+/// What the sidebar shows (docs/design/sidebar-tabs.md): one tab at a time,
+/// at the sidebar's full height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarTab {
+    #[default]
+    Branches,
+    Worktrees,
+    Stashes,
+    GitHub,
+}
+
+/// What the sidebar's tabs keep for the repository (docs/design/
+/// sidebar-tabs.md), for the session, not saved. Behind one handle.
+#[derive(Clone, Copy)]
+pub struct SidebarState {
+    /// The shown tab; every repository opens on Branches.
+    pub tab: Signal<SidebarTab>,
+    /// The Worktrees, Stashes and GitHub tabs' own queries (`Store::filter`
+    /// is Branches').
+    pub worktree_filter: Signal<String>,
+    pub stash_filter: Signal<String>,
+    pub hub_filter: Signal<String>,
+}
+
+impl SidebarTab {
+    pub const ALL: [SidebarTab; 4] = [SidebarTab::Branches, SidebarTab::Worktrees, SidebarTab::Stashes, SidebarTab::GitHub];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap_or(0)
+    }
+
+    pub fn at(index: usize) -> SidebarTab {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
+
+    /// The tab's name: the heading and the tab's spoken name.
+    pub fn name(self) -> &'static str {
+        match self {
+            SidebarTab::Branches => "Branches",
+            SidebarTab::Worktrees => "Worktrees",
+            SidebarTab::Stashes => "Stashes",
+            SidebarTab::GitHub => "GitHub",
+        }
+    }
+}
+
 /// Where the keyboard focus goes once the read of a sidebar row's own
 /// operation lands (docs/design/everyday-git-1.md, section 6, "Focus
 /// after actions"): the row it acted on is gone or renamed.
@@ -357,7 +403,7 @@ fn gate<R>(key: &Path, f: impl FnOnce(&mut RepoGate) -> R) -> R {
 }
 
 /// The store's handles behind one `Stored` ([`Store`]'s `handles`).
-type Handles = (Focusing, Progress, Search, Inspect, Hubbing, Listing, Insights, Picks);
+type Handles = (Focusing, Progress, Search, Inspect, Hubbing, Listing, Insights, Picks, SidebarState);
 
 #[derive(Clone, Copy)]
 pub struct Store {
@@ -851,6 +897,12 @@ impl Store {
                 },
                 Insights::new(),
                 picks,
+                SidebarState {
+                    tab: signal(SidebarTab::default()),
+                    worktree_filter: signal(String::new()),
+                    stash_filter: signal(String::new()),
+                    hub_filter: signal(String::new()),
+                },
             )),
             history: signal(History::default()),
             loads: stored(Loads::default()),
@@ -883,6 +935,11 @@ impl Store {
     /// refresh that changes the status only reruns none of them.
     pub fn narrow(&self) -> Narrow {
         self.weaving.with(|w| w.narrow)
+    }
+
+    /// The sidebar's shown tab and the queries of its tabs.
+    pub fn sidebar(&self) -> SidebarState {
+        self.handles.with(|h| h.8)
     }
 
     /// The Insights page: the repository's commit statistics.

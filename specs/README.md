@@ -337,6 +337,17 @@ everystate -config StripBottomBefore.cfg StripBottom.tla                  # 0.1.
 everystate -config StripBottomBeforeShort.cfg StripBottom.tla             # 0.1.29, NoShort: passes
 everystate -config StripBottomRowsClamp.cfg StripBottom.tla               # suggested fix (rows kept and set by the size report, which pulls the aim back), NoShort: passes
 everystate -config StripBottomRowsClampPast.cfg StripBottom.tla           # suggested fix, NoStuckPast: passes
+everystate SidebarTabFocus.tla                                             # 0.1.39 round 2, the code (the field row counts as "within"; every show clears filter_wanted): passes
+everystate -config SidebarTabFocusAsWritten.cfg SidebarTabFocus.tla        # 0.1.39 round 1 as a mutation (caret in a field, a show hides it): must exit 12 (NeverHidden)
+everystate -config SidebarTabFocusNoHeld.cfg SidebarTabFocus.tla           # mutation (show never moves the keyboard): must exit 12 (NeverHidden)
+everystate -config SidebarTabFocusBatch.cfg SidebarTabFocus.tla            # round 1 (no ClearWish), two keys in one turn: must exit 12 (NoStaleFilter)
+everystate -config SidebarTabFocusBatchClear.cfg SidebarTabFocus.tla       # the same with every show clearing filter_wanted (the code): passes
+everystate -config SidebarTabFocusLate.cfg SidebarTabFocus.tla             # round 1 if a layout event came after a later key: must exit 12 (NoStaleFilter)
+everystate -config SidebarTabFocusLateClear.cfg SidebarTabFocus.tla        # the same with every show clearing filter_wanted: passes
+everystate -config StashDropFocusAsWritten.cfg StashDropFocus.tla          # 0.1.39 round 1 as a mutation (at from the whole list, keys from the filtered one): must exit 12 (NextShown)
+everystate -config StashDropFocusSkip.cfg StashDropFocus.tla               # 0.1.39 round 2, the code (local_rows' LocalAt rule: skip at, find shown), no push: passes
+everystate -config StashDropFocusSkipPush.cfg StashDropFocus.tla           # the code with a stash pushed elsewhere mid-drop: must exit 12 (NextShown; open finding, minor)
+everystate StashDropFocus.tla                                              # a suggested fix (by id: the next shown id at the drop still listed): passes
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -464,8 +475,21 @@ its generations are unchanged (`StoreRefresh`).
 | `MouseBackPress` | `MouseBack::press` and the Back `repository()` registers (src/shell/mod.rs), `prefs.close` (src/prefs.rs), Settings' `prompt_layer(repo.store, ..)` and the repository's `prompt_layer(store, .., !prefs.shown)` (src/shell/settings.rs, src/shell/mod.rs), `prefs.recording` (src/shell/shortcuts.rs) | a press of the mouse's Back with a dialog up, or while a shortcut records, changes nothing (`DialogStays`; docs/design/nsh-0.10.md 4.1's table, dialog first) | 2026-12-17, 0.1.30: `MouseBackPressAsWritten.cfg` (the code) exits 12 (160 distinct states: Settings shown, Add remote… opens its dialog, Back closes Settings and the dialog is left over the repository pane); `MouseBackPress.cfg` (suggested fix) passes; both mutations exit 12. Confirmed headless (see the finding). Booleans only; leaves out the palette and Clone dialog layering (checked first in the code), a dialog's exit (`PromptMotion::leaving`, which Escape waits for and Back does not), the custom-accent popover |
 | `MouseBackSlot` | `MouseBack::set` / `clear` (token = the slot's + 1), `repository()`'s `set` and `cleanup(clear(token))` (src/shell/mod.rs); `window()`'s `dynamic` over `shown` (one pane at a time, the old disposed and the new made in one run) | the Back the window calls is the shown pane's (`ShownHeard`) and never a disposed one's (`NoDeadBack`) | 2026-12-17, 0.1.30, `Panes = 4`: `MouseBackSlot.cfg` (the code, both orders within a run, the last tab closed) passes (302 distinct states); `MouseBackSlotOverlap.cfg` exits 12 (pane 1 then 2 made; 2 disposed, the slot empties; 3 made gets token 1 again; 1's late cleanup clears 3's Back): not reachable while a pane never outlives its successor's making, as with today's single `dynamic` and no exit motion; `MouseBackSlotCounter.cfg` (a counter) passes |
 | `StripBottom` | `col_resize_strip`'s `on_wheel` (`top` from `ListScroll.content`/`viewport`), `commit_list`'s `on_content_size_change` and `on_layout` (new), `on_scroll` (src/shell/history.rs); `Store::load_more` | a strip wheel down goes as far as one beside the strip (`NoShort`); once the list has reported its size, the strip's aim is not past the bottom (`NoStuckPast`, A8f) | 2026-12-17, 0.1.30, `P = 3`, `MaxPages = 2`: the code passes `NoStuckPast` (24 distinct states) and exits 12 on `NoShort` (`StripBottomShort.cfg`: a page lands, a strip wheel before its size report is clamped to the old bottom, a step lost); 0.1.29 is the reverse (`StripBottomBefore.cfg` exits 12, A8f); the suggested `rowsClamp` passes both. Leaves out: the hold (see `StripWheelHold`), shrinking content (a search narrowing), the viewport changing |
+| `SidebarTabFocus` | `sidebar`'s `show` (reads `within`, sets `SidebarState.tab`, bumps `focus_tab`), `within` (`panels.on_focus_in` / `on_focus_out`), the `FilterBranches` binding (`filter_wanted`) and the Branches field's `on_layout` (`src/shell/sidebar.rs`); `sidebar_tabs`' `at` effect (`src/ui/controls.rs`); nsh's `drop_focus` (a hidden view's keyboard goes to the window's root) and `Core::commit` / `deliver_events` | once a turn is committed the keyboard is never on a hidden field or panel, nor dropped to the root (`NeverHidden`); ⌥⌘F's wish puts the caret in the Branches field only for the show it caused (`NoStaleFilter`) | 2026-12-21, sidebar tabs 0.1.39 (uncommitted on `ebd13c3`), tabs B and W, MaxEv = 2: `SidebarTabFocusAsWritten.cfg` (the code) exits 12 on `NeverHidden` (24 distinct states: caret in Filter branches, ⌥⌘2, the field hides, the keyboard drops to the root); `SidebarTabFocusNoHeld.cfg` (mutation) exits 12; `SidebarTabFocusBatch.cfg` exits 12 on `NoStaleFilter` (105) and `SidebarTabFocusLate.cfg` too (160); `SidebarTabFocus.cfg` (fix: `FieldHeld`, `ClearWish`) passes (52), `SidebarTabFocusBatchClear.cfg` (97) and `SidebarTabFocusLateClear.cfg` (174) pass. Checked headless in a scratch copy (`probe_tabs`). Leaves out: a click and a key in one turn under `Batch` (then `within` is a turn old and no `within`-based fix holds: only a focus query at `show` time would), Settings shown, the Stashes drop path (`StashDropFocus`), the strip's own ←/→ (they focus the tab, which is shown). 2026-12-21 round 2: the code now has `within` = `in_panels || in_fields` (a second ref on the filter row) and `show` clears `filter_wanted`, i.e. `FieldHeld` and `ClearWish`: `SidebarTabFocus.cfg` (now the code) passes (52), `AsWritten`/`NoHeld`/`Batch`/`Late` (round 1 and mutations) still exit 12, `BatchClear` (97) and `LateClear` (174) pass. `tests/sidebar_tabs.rs` `a_tab_chosen_from_a_field_takes_the_keyboard` fails with `held` = `in_panels` only (scratch copy) |
+| `StashDropFocus` | `Store::stash_op_focusing` (`at` from `snapshot.stashes`), `refresh_focusing`'s `RowFocus::Stash(at)` (`src/store.rs`); `stash_list`'s effect (`at_or_last(&keys, at)` on the filtered `stashes`, else `focus_tab`) (`src/shell/sidebar.rs`); `local_rows`' `LocalAt` rule for comparison | after a Drop or Pop the keyboard lands on the stash the user saw right after the dropped one if still shown, else the last shown, else the Stashes tab (`NextShown`) | 2026-12-21, sidebar tabs 0.1.39, N = 4, MaxDrops = 2, every filter (SUBSET of ids): `StashDropFocusAsWritten.cfg` (the code) exits 12 in 3 states (74 distinct): stashes 1 2 3 4, the filter shows 2 3 4, drop 2 (`at` = 1), keys after = 3 4, keys[1] = 4, not 3; `StashDropFocusSkip.cfg` passes (176); `StashDropFocusSkipPush.cfg` exits 12 (a push elsewhere shifts `at`); `StashDropFocus.cfg` (by id, MaxPush = 1) passes (928). With every stash shown and no push, the code is 0.1.38's and right. Leaves out: the filter changing while the drop runs, Pop's conflict path (the stash stays). 2026-12-21 round 2: `stash_list` now walks `narrow().stashes` from `at` and takes the first id the filter shows, else the last shown: `Mode = "skip"`. `StashDropFocusSkip.cfg` (now the code) passes (176); `StashDropFocusSkipPush.cfg` still exits 12 (open, minor); `StashDropFocusAsWritten.cfg` (round 1) exits 12. `a_drop_under_a_filter_focuses_the_next_stash_shown` fails with the round-1 `keys.get(at)` rule (scratch copy) |
 
 ## Open findings
+
+- **0.1.39 round 2: a stash pushed elsewhere during a Drop shifts the
+  focus** (minor; `StashDropFocusSkipPush.cfg`, exit 12 on `NextShown`).
+  `stash_op_focusing` keeps the dropped stash's place `at`, not its id or
+  the ids shown. A `git stash push` from another tab or a terminal between
+  the read of `at` and the refresh adds one stash on top, so `skip(at)`
+  starts one stash early and the keyboard can land on the dropped one's
+  predecessor rather than the next one shown. The same was true in 0.1.38
+  (no filter), so this is not new. Fix: carry the ids shown after the
+  dropped one in `RowFocus::Stash` and take the first still listed
+  (`StashDropFocus.cfg`, by id, passes).
 
 - **0.1.30: the mouse's Back closes Settings with Settings' own dialog up**
   (major; `MouseBackPressAsWritten.cfg`, exit 12 on `DialogStays`).
@@ -1101,6 +1125,42 @@ comments still name `ref_tips`, now `Tips::key`.
   check.
 
 ## Resolved findings
+
+- **0.1.39: a tab change drops the caret of a filter field to nothing**
+  (major, round 1; fixed in round 2; `SidebarTabFocusAsWritten.cfg`, exit 12 on `NeverHidden`). `show`
+  moves the keyboard to the chosen tab only when `within` holds, and
+  `within` is the `panels` element's focus-in/out: the filter row sits
+  outside it. With the caret in Filter branches (⌥⌘F), ⌥⌘2 or a press on
+  another tab hides that field and nsh's `drop_focus` gives the keyboard
+  to the window's root. Checked headless in a scratch copy: after ⌥⌘F then
+  ⌥⌘2, → did not move the strip (it does when the strip has the
+  keyboard). Fix: put the filter row under the element `within` watches
+  (or a second ref ORed in), so the chosen tab takes the keyboard
+  (`SidebarTabFocus.cfg`, passes).
+
+- **0.1.39: with a Stashes filter, a Drop puts the keyboard on the wrong
+  stash** (major, round 1; fixed in round 2 by the `local_rows` rule; `StashDropFocusAsWritten.cfg`, exit 12 on `NextShown`).
+  `stash_op_focusing` takes `at` from the whole `snapshot.stashes`, and
+  `stash_list` looks it up in the filtered `stashes`
+  (`at_or_last(&keys, at)`). Stashes "other", "keep one", "keep two",
+  "keep three", filter "keep", Drop "keep one" (`at` = 1): the keyboard
+  lands on "keep three", skipping "keep two" (headless, scratch copy). A
+  further ⌘⌫ then asks to drop a stash the user did not look at. Fix:
+  map by id, as `local_rows` does for `LocalAt` (`StashDropFocusSkip.cfg`
+  passes) or, robust to a push elsewhere mid-drop, keep the shown ids at
+  the drop (`StashDropFocus.cfg` passes; `StashDropFocusSkipPush.cfg`
+  shows the index rule failing then).
+
+- **0.1.39: a ⌥⌘F wish can outlive its show** (minor, round 1; fixed in round 2;
+  `SidebarTabFocusBatch.cfg` / `SidebarTabFocusLate.cfg`, exit 12 on
+  `NoStaleFilter`). `filter_wanted` is cleared only by the Branches
+  field's `on_layout` with a height. ⌥⌘F then ⌥⌘2 handled in one turn
+  (the field never laid out), or a layout event heard after a later key,
+  leaves it set; the next time Branches shows (a press, ⌥⌘1) the caret
+  jumps into Filter branches, or into the hidden field from a stale event.
+  Not reproduced (needs two keys in one turn). Fix: clear `filter_wanted`
+  in `show` (`SidebarTabFocusBatchClear.cfg`, `SidebarTabFocusLateClear.cfg`
+  pass).
 
 - **Search without scopes (0.1.17): a newer keystroke stopped one of the
   three walks** (blocker, round 1; fixed in round 2). `Hits::begin` gave the

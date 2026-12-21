@@ -709,6 +709,11 @@ pub const FILE_HISTORY_W: f32 = 256.0;
 pub const FILE_DIFF_MIN: f32 = 480.0;
 /// The toolbar's height, which is also the window's title bar.
 pub const TOOLBAR_H: f32 = 52.0;
+/// The gap between the sidebar's four tabs (docs/design/sidebar-tabs.md).
+pub const SIDEBAR_TAB_GAP: f32 = 2.0;
+/// The sidebar width (at 100 %) below which the heading's count hides, so
+/// the heading has the room.
+pub const SIDEBAR_COUNT_MIN_W: f32 = 220.0;
 /// The floating dock of the repository's actions (docs/design/dock.md).
 /// The pill: `PAD` round its `BUTTON`-tall buttons inside a 1 pt hairline
 /// (so `H` is 42), `GAP` between the items of a group and `GROUP_GAP`

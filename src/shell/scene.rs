@@ -51,6 +51,7 @@
 //! | `accent-custom-<rrggbb>` | the history with every repository's accent forced to that custom colour for the run, as `accent-<key>` |
 //! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
 //! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
+//! | `sidebar-worktrees`, `sidebar-stashes`, `sidebar-github` | the history with that sidebar tab chosen once the repository has been read, HEAD's branch selected (docs/design/sidebar-tabs.md) |
 //! | `flight-file` | `commit` (or `GITHAGO_SCENE_COMMIT`'s), then the first CHANGED FILES row wholly on show focused (which mounts its twin) and, once the twin rests, its diff opened (T4: its file name flies from the row to the diff's header; docs/design/shared-element-transitions.md) |
 //! | `flight-history` | `file-diff`, then History (T7: the header's leading group flies right), then Back after 1 s (T8) |
 //! | `flight-slow` | `file-diff`, then History once the diff's leading group has settled (1.5 s plus the flight's length: with `GITHAGO_FLIGHT_MS=60000` about 62 s), so it flies (T7). Shoot it with `GITHAGO_FLIGHT_MS=60000` from a window-server capture taken after that: the move is held for a minute, so the capture is mid-flight |
@@ -295,6 +296,9 @@ pub fn apply(store: Store) {
                 store.select_and_reveal(&target);
             }
         }
+        "sidebar-worktrees" => store.sidebar().tab.set(crate::store::SidebarTab::Worktrees),
+        "sidebar-stashes" => store.sidebar().tab.set(crate::store::SidebarTab::Stashes),
+        "sidebar-github" => store.sidebar().tab.set(crate::store::SidebarTab::GitHub),
         "commit" | "flight-scroll" => store.select_row(Some(0)),
         // The two authors with most commits highlighted (and their list
         // opened by the history, `opens_author_picker`); `perf-scroll`

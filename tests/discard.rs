@@ -79,11 +79,8 @@ fn discard_confirms_and_keeps_a_copy() -> Result<(), String> {
     assert_eq!(last_alert().1.split(" A copy").next(), Some("new.txt is deleted."));
     assert_eq!(stashes(&dir)[0], "githago discard: new.txt");
     assert_eq!(git(&dir, &["show", "stash@{0}:new.txt"]), "new\n");
-    // The sidebar counts the copies under STASHES.
-    app.wait_until("the stashes", WAIT, |screen| {
-        let texts = screen.texts();
-        texts.iter().position(|t| *t == "STASHES").and_then(|i| texts.get(i + 1)).is_some_and(|n| *n == "2")
-    })?;
+    // The sidebar's Stashes tab counts the copies.
+    app.wait_for_within("label:Stashes (2)", WAIT)?;
 
     // Discard all: the rest goes, with a copy.
     app.press("label:Discard all changes")?;

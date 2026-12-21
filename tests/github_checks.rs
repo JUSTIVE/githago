@@ -101,7 +101,8 @@ fn checks_marks_and_the_pull_request_pane() -> Result<(), String> {
     let asked = std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with("api graphql")).count();
     assert_eq!(asked, 1, "a commit's checks are asked once, then kept");
 
-    // The pull request in the sidebar opens the PR pane.
+    // The pull request in the sidebar's GitHub tab opens the PR pane.
+    app.press("role:tab[/^GitHub/]")?;
     app.wait_for_within("label:#7 Cache the parsed config", WAIT)?;
     app.press("label:#7 Cache the parsed config")?;
     app.wait_for_within("id:pull-pane >> text:main ← config-cache", WAIT)?;

@@ -309,6 +309,26 @@ pub struct Worktree {
     pub prunable: bool,
 }
 
+impl Worktree {
+    /// Whether the worktree passes the sidebar's query (lower case): its
+    /// branch or folder name contains it. An empty query passes all.
+    pub fn matches(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let folder = self.path.rsplit('/').next().unwrap_or_default();
+        folder.to_lowercase().contains(query) || self.branch.as_deref().unwrap_or("detached").to_lowercase().contains(query)
+    }
+}
+
+impl Stash {
+    /// Whether the stash passes the sidebar's query (lower case): its label
+    /// contains it. An empty query passes all.
+    pub fn matches(&self, query: &str) -> bool {
+        query.is_empty() || self.label().to_lowercase().contains(query)
+    }
+}
+
 /// Another worktree's uncommitted work, as the history shows it
 /// (docs/design/worktree-wip.md): where it is, which commit it grew from
 /// and how many entries `git status` printed.
@@ -2544,6 +2564,18 @@ pub mod probe {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_worktree_matches_by_branch_or_folder_and_a_stash_by_label() {
+        let w = Worktree { path: "/work/crepe-api".into(), branch: Some("Feat/Login".into()), head: None, bare: false, prunable: false };
+        assert!(w.matches(""));
+        assert!(w.matches("login") && w.matches("crepe") && !w.matches("nope"));
+        let detached = Worktree { branch: None, ..w };
+        assert!(detached.matches("detach"));
+        let stash =
+            Stash { name: "stash@{0}".into(), id: "a".into(), time: 0, message: "On main: Try The Cache".into(), base: String::new() };
+        assert!(stash.matches("cache") && stash.matches("") && !stash.matches("main"));
+    }
+
     #[test]
     fn raw_and_numstat_give_each_file_its_status_and_lines() {
         let out = concat!(

@@ -247,3 +247,41 @@ fn shift_tab_into_a_list_scrolled_away_reaches_its_last_row() -> Result<(), Stri
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// Shift+Tab from the sidebar's resize stop goes into the last tag with
+/// TAGS open (docs/design/sidebar-tabs.md, section 6); Tab from the last
+/// tag leaves the list for the stop. Return on the row it reaches presses
+/// it, which selects its commit.
+#[test]
+fn shift_tab_from_the_edge_stop_reaches_the_last_tag() -> Result<(), String> {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::temp_dir().join(format!("githago-virtual-{}-edge", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "--quiet", "-m", "First"]);
+    for i in 1..=3 {
+        git(&dir, &["tag", &format!("v{i}")]);
+    }
+    let mut app = start(&dir)?;
+    app.wait_for_within("label:Tags (3)", WAIT)?;
+    app.press("label:Tags (3)")?;
+    app.wait_for_within("text:v3", WAIT)?;
+    // The filter, LOCAL's header and its one row, REMOTE's header, TAGS'
+    // header, the three tags, then the stop.
+    app.press_key("mod+alt+f")?;
+    for _ in 0..=(1 + 1 + 1 + 1 + 3) {
+        app.press_key("tab")?;
+    }
+    assert!(!app.screen().accessibility_state("role:button[v3]")?.selected, "nothing pressed yet");
+    app.press_key("shift+tab")?;
+    app.press_key("enter")?;
+    app.wait_until("the last tag pressed", WAIT, |s| s.accessibility_state("role:button[v3]").is_ok_and(|a| a.selected))?;
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

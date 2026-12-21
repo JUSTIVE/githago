@@ -78,10 +78,8 @@ fn the_window_follows_the_disk() -> Result<(), String> {
     // A stash in the terminal: its row just appears.
     git(&dir, &["stash", "push", "--quiet", "--include-untracked", "-m", "from the terminal"]);
     app.wait_for_within("Working tree clean", WAIT)?;
-    app.wait_until("the stash counted", WAIT, |screen| {
-        let texts = screen.texts();
-        texts.iter().position(|t| *t == "STASHES").and_then(|i| texts.get(i + 1)).is_some_and(|n| *n == "1")
-    })?;
+    // The Stashes tab says how many there are.
+    app.wait_for_within("label:Stashes (1)", WAIT)?;
 
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);

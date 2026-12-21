@@ -13,10 +13,11 @@ use crate::git::Ref;
 use crate::keymap::CommandId;
 use crate::shell::KeyRefs;
 use crate::shell::github;
-use crate::store::{RowFocus, Shared, Store, store};
+use crate::store::{Load, RowFocus, Shared, SidebarTab, Store, store};
 use crate::ui::controls::{
-    HeaderTabs, RowMeta, TabInto, empty_row, glide, keep_place_on_zoom, sidebar_field, sidebar_row, sidebar_row_bound, sidebar_row_meta,
-    sidebar_row_meta_bound, skeleton, skeleton_bar, sticky_section_lazy, sticky_section_list, with_double_click, with_hint_bound,
+    HeaderTabs, RowMeta, SidebarTabSpec, TabInto, empty_row, glide, keep_place_on_zoom, sidebar_field, sidebar_row, sidebar_row_bound,
+    sidebar_row_meta, sidebar_row_meta_bound, sidebar_tabs, skeleton, skeleton_bar, sticky_section_list, with_double_click,
+    with_hint_bound,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
@@ -56,20 +57,13 @@ impl RowRefs {
         at
     }
 
-    /// Focuses the row of `key`, else `fallback` (the section's header).
-    fn focus(&self, key: Option<&str>, fallback: ElementRef) {
+    /// Focuses the row of `key`, else runs `fallback` (the Stashes tab).
+    fn focus(&self, key: Option<&str>, fallback: impl FnOnce()) {
         match key.and_then(|k| self.0.borrow().1.get(k).map(|(_, r)| *r)) {
             Some(row) => row.focus(),
-            None => fallback.focus(),
+            None => fallback(),
         }
     }
-}
-
-/// The key of the row now at `at` on a list after one of its rows went:
-/// that place's (the next row), else the last (the previous), else none
-/// (the header).
-fn at_or_last(keys: &[String], at: usize) -> Option<&str> {
-    keys.get(at).or_else(|| keys.last()).map(String::as_str)
 }
 
 /// Two skeleton rows, for a section before the first read.
@@ -145,7 +139,7 @@ impl Listing {
     }
 
     fn len(self) -> usize {
-        self.at.with(Vec::len)
+        self.at.with(|v| v.len())
     }
 
     /// The section's body height before the rows are in their places: two
@@ -210,7 +204,13 @@ fn virtual_refs(
         .min_h(px(0.0))
         .child(list)
         .child(when(move || !store.loaded.get() && !store.quiet().get(), skeleton_list))
-        .child(when(move || store.loaded.get() && listing.len() == 0, move || empty_row(none)))
+        .child(when(
+            move || store.loaded.get() && listing.len() == 0,
+            move || {
+                // A query that passes none of a list that has rows says so.
+                empty_row(move || SharedString::from(if listing.refs.with(|r| r.is_empty()) { none } else { "No matches" }))
+            },
+        ))
         .into_element()
 }
 
@@ -311,7 +311,7 @@ impl Walk {
     }
 
     fn len(&self) -> usize {
-        self.keys.with(Vec::len)
+        self.keys.with(|v| v.len())
     }
 
     /// The headers' side of it: whether the list has rows to go into, and
@@ -528,21 +528,72 @@ fn pinned(current: bool, row: View) -> View {
     if current { row.sticky().top(px(0.0)).z_index(1).bg(move || theme().sidebar) } else { row }
 }
 
+/// A signal that turns true the first time `tab` is shown, and stays: the
+/// tab's panel is made then and kept (hidden while another tab shows).
+fn ever_shown(store: Store, tab: SidebarTab) -> Signal<bool> {
+    let made = signal(store.sidebar().tab.get_untracked() == tab);
+    effect(move || {
+        if store.sidebar().tab.get() == tab && !made.get_untracked() {
+            made.set(true);
+        }
+    });
+    made
+}
+
+/// One tab's panel: the sidebar's remaining height, no layout at all while
+/// another tab shows.
+fn panel(store: Store, tab: SidebarTab) -> View {
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .role(AccessibilityRole::TabPanel)
+        .label(tab.name())
+        .style_when(move || store.sidebar().tab.get() != tab, Styled::hidden)
+}
+
+/// The Worktrees' and Stashes' body: one scroll the panel's height.
+fn full_list(body: impl IntoElement) -> impl IntoElement {
+    let at = element_ref();
+    scroll().flex_1().min_h(px(0.0)).element_ref(&at).on_scroll(keep_place_on_zoom(at)).child(view().pb(zpx(4.0)).child(body))
+}
+
+/// "No matches" while a query passes nothing on a list that has rows
+/// (`total`), else `none`.
+fn empty_message(total: impl Fn() -> usize + 'static, none: &'static str) -> impl Fn() -> SharedString + 'static {
+    move || SharedString::from(if total() == 0 { none } else { "No matches" })
+}
+
 /// STASHES: each stash's message and age; a press selects it (the stash
-/// pane, its diff), and its menu pops, applies or drops it (A12).
-fn stash_list(store: Store, header: ElementRef) -> impl Fn() -> AnyElement + 'static {
-    let stashes = computed(move || store.narrow().stashes.with(|s| s.to_vec()));
+/// pane, its diff), and its menu pops, applies or drops it (A12). After a
+/// Pop or Drop the keyboard goes to the row now in its place, else to the
+/// Stashes tab (`focus_tab` gives the chosen tab the keyboard).
+fn stash_list(store: Store, focus_tab: Signal<u64>) -> impl Fn() -> AnyElement + 'static {
+    let stashes = computed(move || {
+        let query = store.sidebar().stash_filter.get().to_lowercase();
+        store.narrow().stashes.with(|s| s.iter().filter(|s| s.matches(&query)).cloned().collect::<Vec<_>>())
+    });
     let refs = RowRefs::default();
+    let to_tab = move || focus_tab.update(|n| *n += 1);
     // After a Pop or Drop, the row now in its place (the next), else the
-    // last (the previous), else the header.
+    // last (the previous), else the tab. Without the panel shown, the
+    // chosen tab has the keyboard.
     effect({
         let refs = refs.clone();
         move || {
             let Some(RowFocus::Stash(at)) = store.focus().row.get() else { return };
             let refs = refs.clone();
             after_answer(move || {
+                if store.sidebar().tab.get_untracked() != SidebarTab::Stashes {
+                    return to_tab();
+                }
+                // The stash after the dropped one that the filter shows, else the last shown.
                 let keys = stashes.with_untracked(|s| s.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
-                refs.focus(at_or_last(&keys, at), header);
+                let key = store
+                    .narrow()
+                    .stashes
+                    .with_untracked(|all| all.iter().skip(at).find(|s| keys.contains(&s.id)).map(|s| s.id.clone()))
+                    .or_else(|| keys.last().cloned());
+                refs.focus(key.as_deref(), to_tab);
             });
         }
     });
@@ -592,10 +643,153 @@ fn stash_list(store: Store, header: ElementRef) -> impl Fn() -> AnyElement + 'st
                         )
                     },
                 ))
-                .child(when(move || stashes.with(Vec::is_empty), || empty_row("No stashes"))),
+                .child(when(
+                    move || stashes.with(Vec::is_empty),
+                    move || empty_row(empty_message(move || untracked(|| store.narrow().stashes.with(|v| v.len())), "No stashes")),
+                )),
         )
         .into_element()
     }
+}
+
+/// WORKTREES: this window's worktree first and pinned, the rest in git's
+/// order. A press selects the worktree's branch commit; the menu opens it
+/// in a new tab or in Finder.
+fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
+    // This window's worktree first, the rest in git's order.
+    let root = computed(move || store.snapshot.with(|s| s.root.to_string_lossy().into_owned()));
+    let worktrees = computed(move || {
+        let root = root.get();
+        let query = store.sidebar().worktree_filter.get().to_lowercase();
+        let mut list = store.narrow().worktrees.with(|w| w.iter().filter(|w| w.matches(&query)).cloned().collect::<Vec<_>>());
+        list.sort_by_key(|w| w.path != root);
+        list
+    });
+    move || {
+        loaded(
+            store,
+            view()
+                .child(each(
+                    worktrees,
+                    |w: &crate::git::Worktree| w.path.clone(),
+                    move |w, _| {
+                        let w = w.get_untracked();
+                        let folder = w.path.rsplit('/').next().unwrap_or_default().to_owned();
+                        let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
+                        let branch = w.branch.clone();
+                        let path = w.path.clone();
+                        let row = sidebar_row(
+                            Icon::Worktree,
+                            w.branch.unwrap_or_else(|| "detached".into()),
+                            current,
+                            || false,
+                            move || {
+                                // Scroll to the worktree's branch commit (never open Finder on click).
+                                let target = store.snapshot.with_untracked(|s| {
+                                    branch.as_deref().and_then(|b| s.local.iter().find(|r| r.name == b).map(|r| r.target.clone())).or_else(
+                                        || {
+                                            if current { s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone()) } else { None }
+                                        },
+                                    )
+                                });
+                                if let Some(id) = target {
+                                    store.select_and_reveal(&id);
+                                }
+                            },
+                        )
+                        .child(Type::Meta.apply(text(folder)).truncate().max_w(zpx(80.0)));
+                        pinned(
+                            current,
+                            with_menu(
+                                row,
+                                move |at| {
+                                    use nsh_core::element::desktop::{MenuItem, popup_menu_at};
+                                    let ws = workspace();
+                                    let open_path = std::path::PathBuf::from(path.clone());
+                                    let finder_path = std::path::PathBuf::from(path.clone());
+                                    let items = vec![
+                                        MenuItem::new("Open in new tab").on_select(move || ws.open(open_path.clone())),
+                                        MenuItem::new("Reveal in Finder").on_select(move || {
+                                            drop(reveal_path(finder_path.clone()));
+                                        }),
+                                    ];
+                                    let menu = popup_menu_at(items, at);
+                                    spawn(async move {
+                                        menu.await;
+                                    });
+                                },
+                                || {},
+                                None,
+                            ),
+                        )
+                    },
+                ))
+                .child(when(
+                    move || worktrees.with(Vec::is_empty),
+                    move || empty_row(empty_message(move || untracked(|| store.narrow().worktrees.with(|v| v.len())), "No worktrees")),
+                )),
+        )
+        .into_element()
+    }
+}
+
+/// The sidebar's header (docs/design/sidebar-tabs.md): the shown tab's
+/// name and, on Worktrees and Stashes, its count, then the tab strip. The
+/// word rises in as the tab changes (nothing under reduced motion).
+fn header(store: Store, strip: View) -> View {
+    let geometry = geometry();
+    let m = motion();
+    let last = stored(untracked(|| store.sidebar().tab.get()));
+    effect(move || {
+        let tab = store.sidebar().tab.get();
+        if last.replace(tab) == tab || reduce_motion() {
+            return;
+        }
+        m.reset();
+        m.play(motion::rise());
+    });
+    let count = move || match store.sidebar().tab.get() {
+        SidebarTab::Worktrees => store.narrow().worktrees.with(|v| v.len()),
+        SidebarTab::Stashes => store.narrow().stashes.with(|v| v.len()),
+        _ => 0,
+    };
+    let counted = move || {
+        matches!(store.sidebar().tab.get(), SidebarTab::Worktrees | SidebarTab::Stashes)
+            && store.loaded.get()
+            && geometry.shown.get() >= t::SIDEBAR_COUNT_MIN_W
+    };
+    super::details::pane_header(false)
+        .child(
+            view()
+                .flex_row()
+                .items_baseline()
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .accessibility_elements_hidden(true)
+                .bind_motion(&m)
+                .child(
+                    Type::Heading
+                        .apply(text(move || SharedString::from(store.sidebar().tab.get().name())))
+                        .text_color(move || theme().foreground)
+                        .truncate()
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .test_id("sidebar-heading"),
+                )
+                .child(
+                    Type::Meta
+                        .apply(text(move || SharedString::from(count().to_string())))
+                        .text_color(move || theme().muted_foreground)
+                        .tabular_nums()
+                        .ml(zpx(6.0))
+                        .flex_shrink_0()
+                        .number_of_lines(1)
+                        .test_id("sidebar-count")
+                        .style_when(move || !counted(), Styled::hidden),
+                ),
+        )
+        .child(view().flex_1().min_w(zpx(4.0)))
+        .child(strip)
 }
 
 pub fn sidebar(edge: Edge) -> impl IntoElement {
@@ -603,42 +797,183 @@ pub fn sidebar(edge: Edge) -> impl IntoElement {
     let local_open = signal(true);
     let remote_open = signal(false);
     let tags_open = signal(false);
-    let worktrees_open = signal(true);
-    let stashes_open = signal(false);
-    let (local_header, stashes_header) = (element_ref(), element_ref());
+    let local_header = element_ref();
     let filter = element_ref();
     let prefs = crate::prefs::prefs();
+    // Each change gives the chosen tab the keyboard.
+    let focus_tab = signal(0_u64);
+    // Whether the keyboard is inside the panels or the filter fields: a tab
+    // chosen by a shortcut hides the panel or field that holds it, and the
+    // keyboard goes to the tab then.
+    let in_panels = signal(false);
+    let in_fields = signal(false);
+    let panels = element_ref();
+    panels.on_focus_in(move || in_panels.set(true));
+    panels.on_focus_out(move || in_panels.set(false));
+    let fields = element_ref();
+    fields.on_focus_in(move || in_fields.set(true));
+    fields.on_focus_out(move || in_fields.set(false));
+    // The caret goes to Branches' field only for the show ⌥⌘F caused.
+    let filter_wanted = stored(false);
+    let show = move |tab: SidebarTab| {
+        if store.sidebar().tab.get_untracked() == tab {
+            return;
+        }
+        filter_wanted.replace(false);
+        let held = in_panels.get_untracked() || in_fields.get_untracked();
+        store.sidebar().tab.set(tab);
+        if held {
+            focus_tab.update(|n| *n += 1);
+        }
+    };
+    for (id, tab) in [
+        (CommandId::SidebarBranches, SidebarTab::Branches),
+        (CommandId::SidebarWorktrees, SidebarTab::Worktrees),
+        (CommandId::SidebarStashes, SidebarTab::Stashes),
+        (CommandId::SidebarGithub, SidebarTab::GitHub),
+    ] {
+        super::keys::bind(id, KeyOptions::default(), move || {
+            if !prefs.shown.get_untracked() {
+                show(tab);
+            }
+        });
+    }
+    // ⌥⌘F shows Branches and puts the caret in its field, which waits for
+    // its layout when Branches was hidden.
     super::keys::bind(CommandId::FilterBranches, KeyOptions::default(), move || {
-        if !prefs.shown.get_untracked() {
+        if prefs.shown.get_untracked() {
+            return;
+        }
+        if store.sidebar().tab.get_untracked() == SidebarTab::Branches {
             filter.focus();
+        } else {
+            filter_wanted.replace(true);
+            store.sidebar().tab.set(SidebarTab::Branches);
         }
     });
 
-    // This window's worktree first, the rest in git's order.
-    let root = computed(move || store.snapshot.with(|s| s.root.to_string_lossy().into_owned()));
-    let worktrees = computed(move || {
-        let root = root.get();
-        let mut list = store.narrow().worktrees.with(|w| w.to_vec());
-        list.sort_by_key(|w| w.path != root);
-        list
-    });
     let (local, remote, tags) = (
         Listing::new(store, store.narrow().local, true),
         Listing::new(store, store.narrow().remote, false),
         Listing::new(store, store.narrow().tags, false),
     );
-    let (remote_header, tags_header, worktrees_header) = (element_ref(), element_ref(), element_ref());
+    let (remote_header, tags_header) = (element_ref(), element_ref());
     let (local_make, local_walk) = local_rows(store, local, local_header, local_open);
     let (remote_make, remote_walk) =
         ref_rows(store, remote, Icon::Cloud, "No remote branches", "remote-list", true, (remote_header, remote_open));
     let (tags_make, tags_walk) = ref_rows(store, tags, Icon::Tag, "No tags", "tags-list", false, (tags_header, tags_open));
-    // The stashes' list is made with its section; its focus after a drop is
-    // wired here, as the section may never have been opened.
-    let stash_make = stash_list(store, stashes_header);
+    // The stashes' list is made with its panel; its focus after a drop is
+    // wired here, as the tab may never have been shown.
+    let stash_make = stash_list(store, focus_tab);
+    let worktree_make = worktree_list(store);
     #[cfg(debug_assertions)]
     super::scene::perf_sidebar(store, remote_open, tags_open, tags_walk.list);
 
+    // The tabs: each says what it holds, and its shortcut as its hint.
+    let specs: Vec<SidebarTabSpec> = SidebarTab::ALL
+        .iter()
+        .map(|&tab| {
+            let (glyph, id) = match tab {
+                SidebarTab::Branches => (Icon::Branch, CommandId::SidebarBranches),
+                SidebarTab::Worktrees => (Icon::Worktree, CommandId::SidebarWorktrees),
+                SidebarTab::Stashes => (Icon::Archive, CommandId::SidebarStashes),
+                SidebarTab::GitHub => (Icon::Github, CommandId::SidebarGithub),
+            };
+            let name: Rc<dyn Fn() -> SharedString> = Rc::new(move || {
+                let n = match tab {
+                    SidebarTab::Branches => Some(store.narrow().local.with(|v| v.len())),
+                    SidebarTab::Worktrees => Some(store.narrow().worktrees.with(|v| v.len())),
+                    SidebarTab::Stashes => Some(store.narrow().stashes.with(|v| v.len())),
+                    SidebarTab::GitHub => match store.hub.get() {
+                        Load::Ready(hub) => Some(hub.pulls.len() + hub.issues.len()),
+                        _ => None,
+                    },
+                };
+                SharedString::from(match n {
+                    Some(n) => format!("{} ({n})", tab.name()),
+                    None => tab.name().to_owned(),
+                })
+            });
+            let hint: Rc<dyn Fn() -> SharedString> = Rc::new(move || SharedString::from(crate::prefs::hinted(tab.name(), id)));
+            (glyph, name, hint)
+        })
+        .collect();
+    let strip =
+        sidebar_tabs("Sidebar", specs, move || store.sidebar().tab.get().index(), move |i| show(SidebarTab::at(i)), Some(focus_tab));
+
+    // The panels come in from the side the new tab lies on.
+    let enter = motion();
+    let from = stored(untracked(|| store.sidebar().tab.get()));
+    effect(move || {
+        let tab = store.sidebar().tab.get();
+        let before = from.replace(tab);
+        if before == tab || reduce_motion() {
+            return;
+        }
+        let side = if tab.index() > before.index() { motion::slide() } else { -motion::slide() };
+        enter.reset();
+        enter.play(motion::enter(motion::FAST, Easing::EaseOut, &[(MotionChannel::Opacity, 0.0), (MotionChannel::TranslateX, side)]));
+    });
+
+    let branches = panel(store, SidebarTab::Branches)
+        .child(sticky_section_list(
+            "LOCAL",
+            move || store.narrow().local.with(|l| l.len()),
+            local_open,
+            Some(local_header),
+            move || local.body_h(store),
+            HeaderTabs { forward: Some(local_walk.tabs_into(local_open, false)), back: None },
+            local_make,
+        ))
+        .child(sticky_section_list(
+            "REMOTE",
+            move || store.narrow().remote.with(|l| l.len()),
+            remote_open,
+            Some(remote_header),
+            move || remote.body_h(store),
+            HeaderTabs { forward: Some(remote_walk.tabs_into(remote_open, false)), back: Some(local_walk.tabs_into(local_open, true)) },
+            remote_make,
+        ))
+        .child(sticky_section_list(
+            "TAGS",
+            move || store.narrow().tags.with(|l| l.len()),
+            tags_open,
+            Some(tags_header),
+            move || tags.body_h(store),
+            HeaderTabs { forward: Some(tags_walk.tabs_into(tags_open, false)), back: Some(remote_walk.tabs_into(remote_open, true)) },
+            tags_make,
+        ));
+    let (worktrees_made, stashes_made, github_made) =
+        (ever_shown(store, SidebarTab::Worktrees), ever_shown(store, SidebarTab::Stashes), ever_shown(store, SidebarTab::GitHub));
+    let worktrees = panel(store, SidebarTab::Worktrees).child(when(move || worktrees_made.get(), move || full_list(worktree_make())));
+    let stashes = panel(store, SidebarTab::Stashes).child(when(move || stashes_made.get(), move || full_list(stash_make())));
+    let github = panel(store, SidebarTab::GitHub).child(when(
+        move || github_made.get(),
+        move || view().flex_1().min_h(px(0.0)).child(github::pull_requests(store)).child(github::issues(store)),
+    ));
+
+    // Shift+Tab from the edge's stop goes into the last tag, made or not.
+    let (tags_whether, tags_go) = tags_walk.tabs_into(tags_open, true);
+    let edge_back: TabInto = (Rc::new(move || store.sidebar().tab.get() == SidebarTab::Branches && tags_whether()), tags_go);
+
     let geometry = geometry();
+    // One field per tab, only the shown tab's laid out: each keeps its own
+    // caret and undo.
+    let field = |tab: SidebarTab, input: nsh_base::Input, id: &'static str| {
+        view().style_when(move || store.sidebar().tab.get() != tab, Styled::hidden).child(input.test_id(id))
+    };
+    let branches_field = with_hint_bound(
+        sidebar_field("Filter branches", store.filter).pr(zpx(26.0)).element_ref(&filter).test_id("filter-branches"),
+        || SharedString::from(crate::prefs::hinted("Filter branches", CommandId::FilterBranches)),
+    );
+    let branches_field = view()
+        .style_when(move || store.sidebar().tab.get() != SidebarTab::Branches, Styled::hidden)
+        .child(branches_field)
+        .on_layout(move |b: &Bounds<Points>| {
+            if b.size.height.0 > 0.0 && filter_wanted.replace(false) {
+                filter.focus();
+            }
+        });
     view()
         .relative()
         .w(move || px(geometry.width.get()))
@@ -646,20 +981,30 @@ pub fn sidebar(edge: Edge) -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_r_1()
         .border_color(move || theme().border)
+        .child(header(store, strip))
         .child(
             view()
                 .relative()
                 .px(zpx(12.0))
-                .pt(zpx(12.0))
                 .pb(zpx(8.0))
-                .child(with_hint_bound(sidebar_field("Filter", store.filter).pr(zpx(26.0)).element_ref(&filter), || {
-                    SharedString::from(crate::prefs::hinted("Filter branches", CommandId::FilterBranches))
-                }))
+                .element_ref(&fields)
+                .child(branches_field)
+                .child(field(
+                    SidebarTab::Worktrees,
+                    sidebar_field("Filter worktrees", store.sidebar().worktree_filter).pr(zpx(26.0)),
+                    "filter-worktrees",
+                ))
+                .child(field(
+                    SidebarTab::Stashes,
+                    sidebar_field("Filter stashes", store.sidebar().stash_filter).pr(zpx(26.0)),
+                    "filter-stashes",
+                ))
+                .child(field(SidebarTab::GitHub, sidebar_field("Filter GitHub", store.sidebar().hub_filter).pr(zpx(26.0)), "filter-github"))
                 .child(
                     view()
                         .absolute()
                         .right(zpx(18.0))
-                        .top(zpx(19.0))
+                        .top(zpx(7.0))
                         .text_color(move || theme().muted_foreground)
                         .accessibility_elements_hidden(true)
                         .child(icon(Icon::Search, size::GLYPH_SM)),
@@ -672,137 +1017,20 @@ pub fn sidebar(edge: Edge) -> impl IntoElement {
                 .overflow_hidden()
                 // Room for the dock when it covers the sidebar.
                 .pb(super::dock::sidebar_clearance())
-                .child(sticky_section_list(
-                    "LOCAL",
-                    move || store.narrow().local.with(|l| l.len()),
-                    local_open,
-                    Some(local_header),
-                    move || local.body_h(store),
-                    HeaderTabs { forward: Some(local_walk.tabs_into(local_open, false)), back: None },
-                    local_make,
-                ))
-                .child(sticky_section_list(
-                    "REMOTE",
-                    move || store.narrow().remote.with(|l| l.len()),
-                    remote_open,
-                    Some(remote_header),
-                    move || remote.body_h(store),
-                    HeaderTabs {
-                        forward: Some(remote_walk.tabs_into(remote_open, false)),
-                        back: Some(local_walk.tabs_into(local_open, true)),
-                    },
-                    remote_make,
-                ))
-                .child(sticky_section_list(
-                    "TAGS",
-                    move || store.narrow().tags.with(|l| l.len()),
-                    tags_open,
-                    Some(tags_header),
-                    move || tags.body_h(store),
-                    HeaderTabs {
-                        forward: Some(tags_walk.tabs_into(tags_open, false)),
-                        back: Some(remote_walk.tabs_into(remote_open, true)),
-                    },
-                    tags_make,
-                ))
-                .child(sticky_section_lazy(
-                    "WORKTREES",
-                    move || store.narrow().worktrees.with(|l| l.len()),
-                    worktrees_open,
-                    Some(worktrees_header),
-                    move || {
-                        if !store.loaded.get() {
-                            return 2.0 * size::LIST_ROW;
-                        }
-                        (store.narrow().worktrees.with(|w| w.len()).max(1) as f32) * size::LIST_ROW
-                    },
-                    HeaderTabs { forward: None, back: Some(tags_walk.tabs_into(tags_open, true)) },
-                    move || {
-                        loaded(
-                            store,
-                            view().child(each(
-                                worktrees,
-                                |w: &crate::git::Worktree| w.path.clone(),
-                                move |w, _| {
-                                    let w = w.get_untracked();
-                                    let folder = w.path.rsplit('/').next().unwrap_or_default().to_owned();
-                                    let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
-                                    let branch = w.branch.clone();
-                                    let path = w.path.clone();
-                                    let row = sidebar_row(
-                                        Icon::Worktree,
-                                        w.branch.unwrap_or_else(|| "detached".into()),
-                                        current,
-                                        || false,
-                                        move || {
-                                            // Scroll to the worktree's branch commit (never open Finder on click).
-                                            let target = store.snapshot.with_untracked(|s| {
-                                                branch
-                                                    .as_deref()
-                                                    .and_then(|b| s.local.iter().find(|r| r.name == b).map(|r| r.target.clone()))
-                                                    .or_else(|| {
-                                                        if current {
-                                                            s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone())
-                                                        } else {
-                                                            None
-                                                        }
-                                                    })
-                                            });
-                                            if let Some(id) = target {
-                                                store.select_and_reveal(&id);
-                                            }
-                                        },
-                                    )
-                                    .child(Type::Meta.apply(text(folder)).truncate().max_w(zpx(80.0)));
-                                    pinned(
-                                        current,
-                                        with_menu(
-                                            row,
-                                            move |at| {
-                                                use nsh_core::element::desktop::{MenuItem, popup_menu_at};
-                                                let ws = workspace();
-                                                let open_path = std::path::PathBuf::from(path.clone());
-                                                let finder_path = std::path::PathBuf::from(path.clone());
-                                                let items = vec![
-                                                    MenuItem::new("Open in new tab").on_select(move || ws.open(open_path.clone())),
-                                                    MenuItem::new("Reveal in Finder").on_select(move || {
-                                                        drop(reveal_path(finder_path.clone()));
-                                                    }),
-                                                ];
-                                                let menu = popup_menu_at(items, at);
-                                                spawn(async move {
-                                                    menu.await;
-                                                });
-                                            },
-                                            || {},
-                                            None,
-                                        ),
-                                    )
-                                },
-                            )),
-                        )
-                        .into_element()
-                    },
-                ))
-                .child(sticky_section_lazy(
-                    "STASHES",
-                    move || store.narrow().stashes.with(|l| l.len()),
-                    stashes_open,
-                    Some(stashes_header),
-                    move || {
-                        if !store.loaded.get() {
-                            return 2.0 * size::LIST_ROW;
-                        }
-                        (store.narrow().stashes.with(|s| s.len()).max(1) as f32) * size::LIST_ROW
-                    },
-                    HeaderTabs::default(),
-                    stash_make,
-                ))
-                .child(github::pull_requests(store))
-                .child(github::issues(store)),
+                .child(
+                    view()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .element_ref(&panels)
+                        .bind_motion(&enter)
+                        .child(branches)
+                        .child(worktrees)
+                        .child(stashes)
+                        .child(github),
+                ),
         )
-        // After the last section, before the history, for Tab.
-        .child(edge.stop())
+        // After the last panel, before the history, for Tab.
+        .child(edge.stop(Some(edge_back)))
 }
 
 /// The sidebar's width and where it stands, made by the window and shared
@@ -946,11 +1174,12 @@ impl Edge {
             .on_responder_terminate(move |_: &ResponderEvent| self.end())
     }
 
-    /// The edge's one Tab stop and the one screen readers hear: a
+    /// The edge's one Tab stop (`back`: where Shift+Tab goes from it, as a
+    /// section header's does) and the one screen readers hear: a
     /// strip on the sidebar's hairline, in the sidebar (so it comes after
     /// the sidebar's last section and before the history for Tab), under the
     /// history and taking no pointer (the [`Edge::handle`] over it does).
-    fn stop(self) -> View {
+    fn stop(self, back: Option<TabInto>) -> View {
         use crate::settings::sidebar;
         let geometry = self.geometry;
         effect(move || {
@@ -964,7 +1193,7 @@ impl Edge {
             }
         });
         let action = |name: &str| nsh_core::AccessibilityActionDef { name: name.into(), label: None };
-        edge_frame(view())
+        let stop = edge_frame(view())
             .right(zpx(-5.0))
             .test_id("sidebar-edge-stop")
             .pointer_events(PointerEvents::None)
@@ -989,7 +1218,9 @@ impl Edge {
             })
             .focusable(true)
             .on_focus(move || self.focused.set(true))
-            .on_blur(move || self.focused.set(false))
+            .on_blur(move || self.focused.set(false));
+        // Shift+Tab goes into the shown panel's end (`back`).
+        HeaderTabs { forward: None, back }.on(stop)
     }
 
     /// The edge as it is seen and pressed (`sidebar-edge`): the 8 pt strip

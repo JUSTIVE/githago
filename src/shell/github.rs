@@ -39,10 +39,33 @@ fn notice_row(message: impl Fn() -> Option<SharedString> + Copy + 'static) -> im
     empty_row(move || message().unwrap_or_default()).style_when(move || message().is_none(), Styled::hidden)
 }
 
+/// "No matches" while the filter passes none of a group's rows (and there
+/// is no notice in their place).
+fn no_matches<T: Clone + PartialEq + 'static>(
+    shown: Memo<Vec<T>>,
+    all: Memo<Vec<T>>,
+    notice: impl Fn() -> Option<SharedString> + Copy + 'static,
+) -> impl IntoElement {
+    empty_row("No matches").style_when(move || !shown.with(Vec::is_empty) || all.with(Vec::is_empty) || notice().is_some(), Styled::hidden)
+}
+
+/// `text` while the list came in empty (no notice in its place).
+fn none_row<T: Clone + PartialEq + 'static>(
+    all: Memo<Vec<T>>,
+    notice: impl Fn() -> Option<SharedString> + Copy + 'static,
+    text: &'static str,
+) -> impl IntoElement {
+    empty_row(text).style_when(move || !all.with(Vec::is_empty) || notice().is_some(), Styled::hidden)
+}
+
 pub fn pull_requests(store: Store) -> impl IntoElement {
     let pulls = computed(move || match store.hub.get() {
         Load::Ready(hub) => hub.pulls,
         _ => Vec::new(),
+    });
+    let shown = computed(move || {
+        let query = store.sidebar().hub_filter.get().to_lowercase();
+        pulls.with(|p| p.iter().filter(|p| p.matches(&query)).cloned().collect::<Vec<_>>())
     });
     let open = signal(true);
     let unavailable = notice(store);
@@ -52,7 +75,7 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
         open,
         None,
         move || {
-            let n = pulls.with(Vec::len);
+            let n = shown.with(Vec::len);
             // Toolbar row + PR rows (44pt each) or notice row.
             size::LIST_ROW + (n.max(1) as f32) * 44.0
         },
@@ -72,8 +95,10 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
                     .child(view().flex_1())
                     .child(icon_button(Icon::Fetch, "Refresh pull requests", move || store.refresh_hub())),
             )
+            .child(none_row(pulls, unavailable, "No open pull requests"))
+            .child(no_matches(shown, pulls, unavailable))
             .child(each(
-                pulls,
+                shown,
                 |p: &PullRequest| p.number,
                 move |p, _| {
                     let p = p.get_untracked();
@@ -103,30 +128,38 @@ pub fn issues(store: Store) -> impl IntoElement {
         Load::Ready(hub) => hub.issues,
         _ => Vec::new(),
     });
-    let open = signal(false);
+    let shown = computed(move || {
+        let query = store.sidebar().hub_filter.get().to_lowercase();
+        issues.with(|i| i.iter().filter(|i| i.matches(&query)).cloned().collect::<Vec<_>>())
+    });
+    let open = signal(true);
     sticky_section(
         "ISSUES",
         move || issues.with(Vec::len),
         open,
         None,
-        move || (issues.with(Vec::len).max(1) as f32) * 44.0,
-        view().child(notice_row(notice(store))).child(each(
-            issues,
-            |i: &Issue| i.number,
-            |i, _| {
-                let i = i.get_untracked();
-                let url = i.url;
-                item_row(
-                    Icon::Issue,
-                    format!("#{} {}", i.number, i.title),
-                    i.author.login,
-                    AccessibilityRole::Link,
-                    || false,
-                    move || {
-                        drop(open_url(url.clone()));
-                    },
-                )
-            },
-        )),
+        move || (shown.with(Vec::len).max(1) as f32) * 44.0,
+        view()
+            .child(notice_row(notice(store)))
+            .child(none_row(issues, notice(store), "No issues"))
+            .child(no_matches(shown, issues, notice(store)))
+            .child(each(
+                shown,
+                |i: &Issue| i.number,
+                |i, _| {
+                    let i = i.get_untracked();
+                    let url = i.url;
+                    item_row(
+                        Icon::Issue,
+                        format!("#{} {}", i.number, i.title),
+                        i.author.login,
+                        AccessibilityRole::Link,
+                        || false,
+                        move || {
+                            drop(open_url(url.clone()));
+                        },
+                    )
+                },
+            )),
     )
 }

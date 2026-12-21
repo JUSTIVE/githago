@@ -1,7 +1,7 @@
 //! Focus after a row's own action (docs/design/everyday-git-1.md, section
 //! 6), headless and by keyboard only: Drop (⌘⌫) of the focused stash row
 //! gives the focus to the next stash row, then, the list empty, to the
-//! STASHES header; Rename keeps it on the row under its new name; Delete
+//! Stashes tab (selected, and with the keyboard); Rename keeps it on the row under its new name; Delete
 //! (⌘⌫) gives it to the next LOCAL row.
 
 use std::path::{Path, PathBuf};
@@ -95,9 +95,14 @@ fn the_focus_follows_a_rows_own_action() -> Result<(), String> {
         *mode.lock().unwrap() = Mode::Act;
         app.press_key("cmd+backspace")
     };
-    // From the filter, Tab until `row` has the focus.
-    let tab_to = |app: &mut Headless, row: &str| -> Result<(), String> {
-        app.press_key("mod+alt+f")?;
+    // From a filter (`field`'s, else Branches' by ⌥⌘F), Tab until `row` has
+    // the focus.
+    let tab_to = |app: &mut Headless, field: Option<&str>, row: &str| -> Result<(), String> {
+        match field {
+            // Typing puts the keyboard in the field; the query passes every row.
+            Some(field) => app.type_text(field, "s")?,
+            None => app.press_key("mod+alt+f")?,
+        }
         for _ in 0..30 {
             app.press_key("tab")?;
             if focused(app)?.as_deref() == Some(row) {
@@ -108,19 +113,23 @@ fn the_focus_follows_a_rows_own_action() -> Result<(), String> {
     };
 
     // ⌘⌫ on the first stash row, confirmed: the next one has the focus.
-    tab_to(&mut app, "Drop stash “second”?")?;
+    tab_to(&mut app, Some("text:Filter stashes"), "Drop stash “second”?")?;
     act(&mut app)?;
     app.wait_for_within("label:Stashes (1)", WAIT)?;
     app.wait(Duration::from_millis(200))?;
     assert_eq!(focused(&mut app)?.as_deref(), Some("Drop stash “first”?"), "the next row");
 
-    // The last one: the header has it, and Return closes the section.
+    // The last one: the Stashes tab has it, selected. ← and → act on a tab
+    // that has the keyboard, so → moving to GitHub shows it had.
     act(&mut app)?;
     app.wait_for_within("label:Stashes (0)", WAIT)?;
     app.wait(Duration::from_millis(200))?;
-    assert_eq!(app.screen().accessibility_state("label:Stashes (0)")?.expanded, Some(true));
-    app.press_key("enter")?;
-    app.wait_until("the header pressed", WAIT, |s| s.accessibility_state("label:Stashes (0)").is_ok_and(|a| a.expanded == Some(false)))?;
+    assert!(app.screen().accessibility_state("label:Stashes (0)")?.selected, "the tab is selected");
+    app.press_key("right")?;
+    app.wait_until("the keyboard was on the tab", WAIT, |s| s.accessibility_state("role:tab[/^GitHub/]").is_ok_and(|a| a.selected))?;
+    // Branches again, for the rows below.
+    app.press("label:Branches (4)")?;
+    app.wait_for_within("label:b-one", WAIT)?;
 
     // Rename, from b-one's menu: the row under its new name has the focus.
     app.right_click("label:b-one")?;

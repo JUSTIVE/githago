@@ -1018,7 +1018,7 @@ pub struct HeaderTabs {
 pub type TabInto = (Rc<dyn Fn() -> bool>, Rc<dyn Fn()>);
 
 impl HeaderTabs {
-    fn on(&self, hdr: View) -> View {
+    pub fn on(&self, hdr: View) -> View {
         if self.forward.is_none() && self.back.is_none() {
             return hdr;
         }
@@ -1070,31 +1070,6 @@ pub fn sticky_section(
         .style_when(move || !open.get(), Styled::hidden)
         .child(view().pb(zpx(4.0)).child(body));
     section_chrome(title, count, open, header, ideal_body_h, HeaderTabs::default(), scrolled)
-}
-
-/// [`sticky_section`] whose body is made the first time the section opens
-/// and kept after that: a folded section holds no rows, and folding it
-/// again keeps its place. The header, its count and its name are the same.
-pub fn sticky_section_lazy(
-    title: &'static str,
-    count: impl Fn() -> usize + Copy + 'static,
-    open: Signal<bool>,
-    header: Option<ElementRef>,
-    ideal_body_h: impl Fn() -> f32 + Copy + 'static,
-    tabs: HeaderTabs,
-    body: impl Fn() -> AnyElement + 'static,
-) -> View {
-    let made = ever_open(open);
-    let body_at = element_ref();
-    let keep = keep_place_on_zoom(body_at);
-    let scrolled = scroll()
-        .flex_1()
-        .min_h(px(0.0))
-        .element_ref(&body_at)
-        .on_scroll(keep)
-        .style_when(move || !open.get(), Styled::hidden)
-        .child(view().pb(zpx(4.0)).child(when(move || made.get(), body)));
-    section_chrome(title, count, open, header, ideal_body_h, tabs, scrolled)
 }
 
 /// A signal that turns true the first time `open` is, and stays.
@@ -2723,6 +2698,149 @@ pub fn page_list(
             .child(Type::Body.apply(text(name)).style_with(move |s| if chosen() { s.font_weight(FontWeight::MEDIUM) } else { s }))
     });
     view().role(AccessibilityRole::Tablist).label(label).relative().gap(zpx(PAGE_ROW_GAP)).child(fill).children(rows.collect::<Vec<_>>())
+}
+
+/// One tab of [`sidebar_tabs`]: its glyph, its spoken name and its hint.
+pub type SidebarTabSpec = (Icon, Rc<dyn Fn() -> SharedString>, Rc<dyn Fn() -> SharedString>);
+
+/// The sidebar's tab strip (docs/design/sidebar-tabs.md): a row of icon-only
+/// tabs, `size::SM` squares 2 pt apart, one Tab stop (the chosen tab) whose
+/// ← and → move and choose, stopping at either end (Home and End go to the
+/// first and the last). One `sidebar-accent` fill slides to the chosen tab
+/// (at once under reduced motion); a hovered tab washes `sidebar-hover`,
+/// the chosen one adds nothing over the slide. Each change of `at` gives the
+/// chosen tab the keyboard.
+pub fn sidebar_tabs(
+    label: &'static str,
+    tabs: Vec<SidebarTabSpec>,
+    selected: impl Fn() -> usize + Copy + 'static,
+    on_change: impl Fn(usize) + Copy + 'static,
+    at: Option<Signal<u64>>,
+) -> View {
+    let count = tabs.len();
+    let refs: Vec<ElementRef> = tabs.iter().map(|_| element_ref()).collect();
+    // A focus asked for before the tabs are laid out waits for them.
+    let laid = stored(vec![false; count]);
+    let pending = stored(false);
+    if let Some(at) = at {
+        let refs = refs.clone();
+        // Each change gives the chosen tab the keyboard, not the first value:
+        // a window opens with the keyboard where it was.
+        let first = stored(true);
+        effect(move || {
+            at.get();
+            if first.replace(false) {
+                return;
+            }
+            let i = untracked(selected);
+            if laid.with(|l| l.get(i).copied().unwrap_or(false)) {
+                refs[i].focus();
+            } else {
+                pending.replace(true);
+            }
+        });
+    }
+    let focused = signal(false);
+    let strip = element_ref();
+    strip.on_focus_in(move || focused.set(true));
+    strip.on_focus_out(move || focused.set(false));
+    {
+        let refs = refs.clone();
+        effect(move || {
+            if !focused.get() {
+                return;
+            }
+            for (key, step) in [("right", Some(1_isize)), ("left", Some(-1)), ("home", None), ("end", None)] {
+                let refs = refs.clone();
+                on_key_with(key, KeyOptions { for_focus: true, ..KeyOptions::default() }, move |_| {
+                    let next = match (key, step) {
+                        ("home", _) => 0,
+                        ("end", _) => count - 1,
+                        (_, Some(by)) => untracked(selected).saturating_add_signed(by).min(count - 1),
+                        _ => return,
+                    };
+                    on_change(next);
+                    refs[next].focus();
+                });
+            }
+        });
+    }
+    // A tab's left at the window's zoom (tracked): the cells and the gap are
+    // each on the half point, so the fill is too.
+    let x_of = |i: usize| i as f32 * (t::zf(size::SM) + t::zf(t::SIDEBAR_TAB_GAP));
+    let x = animated_value(untracked(|| x_of(untracked(selected))));
+    let last = stored(untracked(selected));
+    effect(move || {
+        let i = selected();
+        let to = x_of(i);
+        // A new tab slides; a new zoom moves the fill at once with the cells.
+        if reduce_motion() || last.replace(i) == i {
+            x.set(to);
+        } else {
+            x.timing(to, motion::BASE, Easing::EaseInOut);
+        }
+    });
+    let fill = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .size(zpx(size::SM))
+        .rounded(radius::md)
+        .bg(move || theme().sidebar_accent)
+        .accessibility_elements_hidden(true)
+        .test_id("sidebar-tab-fill")
+        .bind_translate_x(&x);
+    let cells = tabs.into_iter().enumerate().map(move |(i, (glyph, name, hint))| {
+        let chosen = move || selected() == i;
+        let me = refs[i];
+        let cell = base_button()
+            .element_ref(&me)
+            .cursor_pointer()
+            .on_press(move || on_change(i))
+            .role(AccessibilityRole::Tab)
+            .accessibility_label(move || Some(name()))
+            .selected(chosen)
+            .focusable(chosen)
+            .on_layout(move |b: &Bounds<Points>| {
+                let shown = b.size.width.0 > 0.0;
+                laid.with(|l| {
+                    if let Some(slot) = l.get_mut(i) {
+                        *slot = shown;
+                    }
+                });
+                if shown && untracked(selected) == i && pending.replace(false) {
+                    me.focus();
+                }
+            })
+            .items_center()
+            .justify_center()
+            .size(zpx(size::SM))
+            .flex_shrink_0()
+            .rounded(radius::md)
+            .transition_colors()
+            .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+            .text_color(move || if chosen() { theme().foreground } else { theme().muted_foreground })
+            // The chosen tab's background is the sliding fill: its hover
+            // wash is none, so a pointer left on it keeps the slide in sight.
+            .hover(move |h| {
+                h.text_color(move || theme().foreground)
+                    .bg(move || if chosen() { t::sidebar_hover().opacity(0.0) } else { t::sidebar_hover() })
+            })
+            .active(move |a| a.bg(move || if chosen() { t::sidebar_hover().opacity(0.0) } else { theme().sidebar_accent }))
+            .focus_visible(focus_ring)
+            .child(icon(glyph, size::GLYPH_SM));
+        with_hint_bound(cell, move || hint())
+    });
+    view()
+        .element_ref(&strip)
+        .role(AccessibilityRole::Tablist)
+        .label(label)
+        .relative()
+        .flex_row()
+        .gap(zpx(t::SIDEBAR_TAB_GAP))
+        .flex_shrink_0()
+        .child(fill)
+        .children(cells.collect::<Vec<_>>())
 }
 
 /// One setting: its name (Heading), an optional description (Meta) 4

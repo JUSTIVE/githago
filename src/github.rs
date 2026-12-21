@@ -33,6 +33,23 @@ pub struct Issue {
     pub author: Author,
 }
 
+impl PullRequest {
+    /// Whether the pull request passes the sidebar's query (lower case): its
+    /// `#number`, title, head branch or author contains it.
+    pub fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || format!("#{} {} {} {}", self.number, self.title, self.head_ref_name, self.author.login).to_lowercase().contains(query)
+    }
+}
+
+impl Issue {
+    /// Whether the issue passes the sidebar's query (lower case): its
+    /// `#number`, title or author contains it.
+    pub fn matches(&self, query: &str) -> bool {
+        query.is_empty() || format!("#{} {} {}", self.number, self.title, self.author.login).to_lowercase().contains(query)
+    }
+}
+
 /// What GitHub knows about the repository, or why it could not be asked.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Hub {
@@ -645,6 +662,22 @@ fn run(root: &Path, args: &[&str]) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pull_request_and_an_issue_match_by_number_title_branch_and_author() {
+        let pr = PullRequest {
+            number: 42,
+            title: "Fix the Login".into(),
+            url: String::new(),
+            head_ref_name: "fix/login".into(),
+            is_draft: false,
+            author: Author { login: "Octocat".into() },
+        };
+        assert!(pr.matches("") && pr.matches("#42") && pr.matches("login") && pr.matches("fix/") && pr.matches("octo"));
+        assert!(!pr.matches("zzz"));
+        let issue = Issue { number: 7, title: "Crash".into(), url: String::new(), author: Author { login: "ann".into() } };
+        assert!(issue.matches("#7") && issue.matches("crash") && issue.matches("ann") && !issue.matches("fix/"));
+    }
+
     use super::*;
 
     #[test]
