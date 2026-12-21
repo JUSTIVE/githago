@@ -1122,7 +1122,14 @@ fn section_chrome(
     tabs: HeaderTabs,
     body: impl IntoElement,
 ) -> View {
-    let mut hdr = section_header(title, count, open, false).bg(move || theme().sidebar);
+    // The handle stands a step off the sidebar's fill, in the repository's
+    // hue, so the sections read as folds (docs/design/sidebar-tabs.md).
+    let mut hdr = section_header(title, count, open, false)
+        .bg(t::sidebar_hover)
+        // Eases into the next repository's hue with the sidebar.
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
+        .ease_in_out();
     if let Some(h) = header {
         hdr = hdr.element_ref(&h);
     }

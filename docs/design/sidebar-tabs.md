@@ -387,3 +387,11 @@ Tests kept and updated
    (`sidebar-accent`, `sidebar-hover`), the one accent through its wash, no
    shadows, gradients or bevels. The fill moves in whole points on the
    pixel grid (`zf`), as the rail's does.
+
+## Addendum (0.1.40): the section handles
+
+A sticky section's header (LOCAL, REMOTE, TAGS, PULL REQUESTS, ISSUES) is
+filled with `sidebar-hover`, a step off the sidebar's `sidebar` fill in the
+shown repository's hue, so the folds read as handles apart from their rows.
+The fill eases into the next repository's hue with the sidebar
+(`motion::RECOLOUR`, ease-in-out, 0 under reduced motion).
