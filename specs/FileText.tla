@@ -62,7 +62,8 @@
 \*  KeepSame: writing the text the body already shows does not notify
 \*    (TRUE: `signal`, the code; FALSE: 0.1.43's `SignalEquals::Never`).
 \*  KeyWakes: a body showing the skeleton is built again when text_key
-\*    moves (a suggested fix; FALSE is the code).
+\*    moves (TRUE: the code since 0.1.45, `Inspect.text_asked` tracked
+\*    in the stale arm; FALSE: 0.1.44).
 \*  TakeAny: mutation: every build of the body takes `keep_line`.
 \*  NoGen: mutation: a read lands whatever its number.
 EXTENDS Integers, FiniteSets

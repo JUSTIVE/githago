@@ -693,6 +693,14 @@ fn file_body(store: Store) -> impl IntoElement {
         // A text of another version (the one last read in File, before
         // Diff steps) is not drawn for the selected one.
         let stale = inspect.text_stale();
+        // The skeleton drawn for a stale text is built again once the key
+        // asked comes back to the text held (a read of it cached, or landed
+        // before): without this nothing moves it (specs/FileText.tla,
+        // `Shows`). Only this arm listens, so a code view stays put while a
+        // read of another version runs.
+        if stale && !matches!(read, Load::Loading) {
+            inspect.track_text_asked();
+        }
         untracked(|| match read {
             Load::Loading => after_delay(text_skeleton()).into_element(),
             Load::Ready(_) if stale => after_delay(text_skeleton()).into_element(),

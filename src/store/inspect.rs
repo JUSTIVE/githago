@@ -144,6 +144,10 @@ pub struct Inspect {
     /// The (revision, path) of the text asked last, and how many reads
     /// began (an older one landing later is dropped).
     text_key: Stored<Option<(String, String)>>,
+    /// `text_key`, tracked: only a body drawing the skeleton for a stale
+    /// text listens to it, so it is built again once the key comes back
+    /// to the text held (a code view must not be rebuilt as a read starts).
+    text_asked: Signal<Option<(String, String)>>,
     text_read: Stored<u64>,
 }
 
@@ -195,6 +199,7 @@ impl Inspect {
             blame_key: stored(None),
             texts: stored(std::collections::HashMap::new()),
             text_key: stored(None),
+            text_asked: signal(None),
             text_read: stored(0),
             text: signal(Load::Loading),
             text_of: signal(None),
@@ -252,6 +257,7 @@ impl Inspect {
     fn reset_text(&self) {
         self.texts.with(std::collections::HashMap::clear);
         self.text_key.replace(None);
+        self.text_asked.set(None);
         self.text_forced.set(false);
         self.keep_line.replace(None);
         batch(|| {
@@ -266,6 +272,11 @@ impl Inspect {
     pub fn text_stale(&self) -> bool {
         let of = self.text_of.get();
         self.text_key.with(|k| of.is_some() && *k != of)
+    }
+
+    /// Listens for the key asked to move (tracked; see `text_asked`).
+    pub fn track_text_asked(&self) {
+        self.text_asked.with(|_| ());
     }
 
     /// Registers how to read the scroll offset of the diff that is shown
@@ -546,6 +557,7 @@ impl Store {
         inspect.blames.with(std::collections::HashMap::clear);
         inspect.texts.with(std::collections::HashMap::clear);
         inspect.text_key.replace(None);
+        inspect.text_asked.set(None);
         let shown = inspect.log.with_untracked(|l| matches!(l, Load::Ready(_)));
         batch(|| {
             inspect.note.set(None);
@@ -850,6 +862,7 @@ impl Store {
         let inspect = self.inspect();
         let key = (rev.clone().unwrap_or_else(|| find::WORK_TREE.to_owned()), path.clone());
         let other = inspect.text_key.replace(Some(key.clone())).as_ref() != Some(&key);
+        inspect.text_asked.set(Some(key.clone()));
         if other {
             inspect.text_forced.set(false);
             // The line at the top of the text shown stays at the top of
