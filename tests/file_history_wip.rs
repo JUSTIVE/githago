@@ -71,7 +71,7 @@ fn file_history_lists_the_work_in_progress_first() -> Result<(), String> {
     // The newest commit, below it: its diff of the file.
     let four = git(&dir, &["rev-parse", "--short=7", "HEAD"]).trim().to_owned();
     app.press("label:/^four, Test, .*, commit [0-9a-f]{7}$/")?;
-    app.wait_for_within(&format!("text:Commit {four}"), WAIT)?;
+    app.wait_for_within(&format!("label:Commit {four}"), WAIT)?;
 
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);

@@ -354,6 +354,15 @@ everystate -config StashDropFocusAsWritten.cfg StashDropFocus.tla          # 0.1
 everystate -config StashDropFocusSkip.cfg StashDropFocus.tla               # 0.1.39 round 2, the code (local_rows' LocalAt rule: skip at, find shown), no push: passes
 everystate -config StashDropFocusSkipPush.cfg StashDropFocus.tla           # the code with a stash pushed elsewhere mid-drop: must exit 12 (NextShown; open finding, minor)
 everystate StashDropFocus.tla                                              # a suggested fix (by id: the next shown id at the drop still listed): passes
+everystate -config FileText.cfg FileText.tla                              # a suggested fix (reset_text bumps text_read; an equal text does not notify): passes
+everystate -config FileTextAsWritten.cfg FileText.tla                     # the code (0.1.43): must exit 12 (OwnFile; open finding)
+everystate -config FileTextAsWrittenPlace.cfg FileText.tla                # the code's Never signal, ResetBumps fixed: must exit 12 (KeepsPlace; open finding)
+everystate -config FileTextAsWrittenSettles.cfg FileText.tla              # the code (0.1.43), Settles only: passes
+everystate -config FileTextNoGen.cfg FileText.tla                         # mutation (a read lands whatever its number): must exit 12 (Settles)
+everystate -config DiffFull.cfg DiffFull.tla                              # the code (0.1.43: Full's whole-file args in still_asked): passes
+everystate -config DiffFullNoRefresh.cfg DiffFull.tla                     # the code, no refresh: passes ShapeSettles and Settles
+everystate -config DiffFullSourceOnly.cfg DiffFull.tla                    # mutation (still_asked by source only): must exit 12 (ShapeSettles)
+everystate -config DiffFullSettles.cfg DiffFull.tla                       # the code, refreshes: must exit 12 (Settles; open finding, from before 0.1.43)
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -484,8 +493,51 @@ its generations are unchanged (`StoreRefresh`).
 | `StripBottom` | `col_resize_strip`'s `on_wheel` (`top` from `ListScroll.content`/`viewport`), `commit_list`'s `on_content_size_change` and `on_layout` (new), `on_scroll` (src/shell/history.rs); `Store::load_more` | a strip wheel down goes as far as one beside the strip (`NoShort`); once the list has reported its size, the strip's aim is not past the bottom (`NoStuckPast`, A8f) | 2026-12-17, 0.1.30, `P = 3`, `MaxPages = 2`: the code passes `NoStuckPast` (24 distinct states) and exits 12 on `NoShort` (`StripBottomShort.cfg`: a page lands, a strip wheel before its size report is clamped to the old bottom, a step lost); 0.1.29 is the reverse (`StripBottomBefore.cfg` exits 12, A8f); the suggested `rowsClamp` passes both. Leaves out: the hold (see `StripWheelHold`), shrinking content (a search narrowing), the viewport changing |
 | `SidebarTabFocus` | `sidebar`'s `show` (reads `within`, sets `SidebarState.tab`, bumps `focus_tab`), `within` (`panels.on_focus_in` / `on_focus_out`), the `FilterBranches` binding (`filter_wanted`) and the Branches field's `on_layout` (`src/shell/sidebar.rs`); `sidebar_tabs`' `at` effect (`src/ui/controls.rs`); nsh's `drop_focus` (a hidden view's keyboard goes to the window's root) and `Core::commit` / `deliver_events` | once a turn is committed the keyboard is never on a hidden field or panel, nor dropped to the root (`NeverHidden`); ⌥⌘F's wish puts the caret in the Branches field only for the show it caused (`NoStaleFilter`) | 2026-12-21, sidebar tabs 0.1.39 (uncommitted on `ebd13c3`), tabs B and W, MaxEv = 2: `SidebarTabFocusAsWritten.cfg` (the code) exits 12 on `NeverHidden` (24 distinct states: caret in Filter branches, ⌥⌘2, the field hides, the keyboard drops to the root); `SidebarTabFocusNoHeld.cfg` (mutation) exits 12; `SidebarTabFocusBatch.cfg` exits 12 on `NoStaleFilter` (105) and `SidebarTabFocusLate.cfg` too (160); `SidebarTabFocus.cfg` (fix: `FieldHeld`, `ClearWish`) passes (52), `SidebarTabFocusBatchClear.cfg` (97) and `SidebarTabFocusLateClear.cfg` (174) pass. Checked headless in a scratch copy (`probe_tabs`). Leaves out: a click and a key in one turn under `Batch` (then `within` is a turn old and no `within`-based fix holds: only a focus query at `show` time would), Settings shown, the Stashes drop path (`StashDropFocus`), the strip's own ←/→ (they focus the tab, which is shown). 2026-12-21 round 2: the code now has `within` = `in_panels || in_fields` (a second ref on the filter row) and `show` clears `filter_wanted`, i.e. `FieldHeld` and `ClearWish`: `SidebarTabFocus.cfg` (now the code) passes (52), `AsWritten`/`NoHeld`/`Batch`/`Late` (round 1 and mutations) still exit 12, `BatchClear` (97) and `LateClear` (174) pass. `tests/sidebar_tabs.rs` `a_tab_chosen_from_a_field_takes_the_keyboard` fails with `held` = `in_panels` only (scratch copy) |
 | `StashDropFocus` | `Store::stash_op_focusing` (`at` from `snapshot.stashes`), `refresh_focusing`'s `RowFocus::Stash(at)` (`src/store.rs`); `stash_list`'s effect (`at_or_last(&keys, at)` on the filtered `stashes`, else `focus_tab`) (`src/shell/sidebar.rs`); `local_rows`' `LocalAt` rule for comparison | after a Drop or Pop the keyboard lands on the stash the user saw right after the dropped one if still shown, else the last shown, else the Stashes tab (`NextShown`) | 2026-12-21, sidebar tabs 0.1.39, N = 4, MaxDrops = 2, every filter (SUBSET of ids): `StashDropFocusAsWritten.cfg` (the code) exits 12 in 3 states (74 distinct): stashes 1 2 3 4, the filter shows 2 3 4, drop 2 (`at` = 1), keys after = 3 4, keys[1] = 4, not 3; `StashDropFocusSkip.cfg` passes (176); `StashDropFocusSkipPush.cfg` exits 12 (a push elsewhere shifts `at`); `StashDropFocus.cfg` (by id, MaxPush = 1) passes (928). With every stash shown and no push, the code is 0.1.38's and right. Leaves out: the filter changing while the drop runs, Pop's conflict path (the stash stays). 2026-12-21 round 2: `stash_list` now walks `narrow().stashes` from `at` and takes the first id the filter shows, else the last shown: `Mode = "skip"`. `StashDropFocusSkip.cfg` (now the code) passes (176); `StashDropFocusSkipPush.cfg` still exits 12 (open, minor); `StashDropFocusAsWritten.cfg` (round 1) exits 12. `a_drop_under_a_filter_focuses_the_next_stash_shown` fails with the round-1 `keys.get(at)` rule (scratch copy) |
+| `FileText` | `Store::follow_text` / `read_text`, `Inspect::reset_text` (from `open_file`, `switch_file`), `retry_file`'s clear (`src/store/inspect.rs`); `file_view::file_body`'s `dynamic` over `Inspect.text` (a `SignalEquals::Never` signal) and `code_view` (`src/shell/file_view.rs`) | the File body never shows another file's text (`OwnFile`); with File shown and no current read in flight, the text is the open file at the selected row, the work tree as it is now for the work in progress, or a failure (`Settles`); while File stays on the same text the code view is not built again by a FILE HISTORY page or re-read (`KeepsPlace`, the user's scroll) | 2026-12-24, rigor review of the file display 0.1.43 (uncommitted on `394658f`). Files f, g, commits r1, r2 and the work tree, `MaxWv = 1`, `MaxSteps = 5` (also run at 6: same results, 3.5M distinct states for the fix). `FileTextAsWritten.cfg` (the code) exits 12 on `OwnFile`; `FileTextAsWrittenPlace.cfg` exits 12 on `KeepsPlace`; `FileTextAsWrittenSettles.cfg` (the code) passes `Settles`; `FileTextNoGen.cfg` (mutation) exits 12 on `Settles`; `FileText.cfg` (`ResetBumps`, `KeepSame`: a suggested fix) passes all three. Effects run in the same turn as the change that moves them; reads land in any order or fail. Leaves out: `text_forced` (Show anyway), Markdown Rendered / Source, the `at` with no row selected (see the finding), a commit step's scroll (design §5.6, not implemented, acknowledged) |
+| `DiffFull` | `Store::follow_diff`'s computed `args` with `reads_whole_file` and its effect, `diff_options::still_asked` (`src/store.rs`, `src/store/inspect.rs`); the file view's History body and the diff panel after Back | once no diff read is in flight the patch shown has the context now asked: the whole file under Full, hunks in Diff and in the diff panel after Back (`ShapeSettles`); and is the source now as the disk is now (`Settles`) | 2026-12-24, rigor review of the file display 0.1.43, sources a, b, `MaxSteps = 6`: `DiffFull.cfg` (the code, `MaxWv = 1`) passes `ShapeSettles` (13,073 distinct states); `DiffFullNoRefresh.cfg` passes both (1,871); `DiffFullSourceOnly.cfg` (mutation) exits 12; `DiffFullSettles.cfg` (the code) exits 12 on `Settles`: two refresh reads of the same source and args land out of order, the older applied last (`still_asked` cannot tell them apart; from before 0.1.43, see the finding). Leaves out: Full's first-change scroll (`want`), the large-diff hold, images |
 
 ## Open findings
+
+- **0.1.43: the File display builds its code view again on a FILE HISTORY
+  page or re-read** (major; `FileTextAsWrittenPlace.cfg`, exit 12 on
+  `KeepsPlace`). `follow_text` reads `Inspect::selected()`, which reads
+  `Inspect.log`; a page landing (`file_log_more`, as the user scrolls FILE
+  HISTORY near its end) or `reread_file_log` (any applied read that moved
+  HEAD or the file's change) reruns it, `read_text` finds the same
+  (revision, path) in `texts` and writes `Inspect.text` again. `text` is
+  `SignalEquals::Never`, so `file_body`'s `dynamic` makes a new `Editor`,
+  back at line 1, with the same text. With the work in progress selected,
+  each such rerun re-reads the work tree and the landing does the same.
+  Fix: skip the write when the key and value are the ones shown (or make
+  `text` a PartialEq `signal`); `FileText.cfg` (`KeepSame`) passes.
+
+- **0.1.43: the File display can show the previous file's text** (minor;
+  `FileTextAsWritten.cfg`, exit 12 on `OwnFile`). `reset_text` sets
+  `text` to Loading but does not bump `text_read`. A read of file f in
+  flight when another file g opens without a File read (Blame, Diff or
+  Full, or `switch_file` from the Commit pane in Diff) lands with the
+  newest number and sets `text` to f's text; when File is then shown on g,
+  `read_text` keeps a Ready text while g's read runs, so f's text shows
+  under g's header (`At <sha>`) until g lands. Fix: `reset_text` bumps
+  `text_read` (`FileText.cfg`, `ResetBumps`, passes).
+
+- **0.1.43: File stays on its skeleton with no row selected** (minor; a
+  code path, not modelled). `follow_text` returns without a read when
+  `selected()` is None and `at` is None or the work tree. `read_file_log`
+  leaves `at` None when the first read of FILE HISTORY fails
+  (`Load::Failed`, `first_of` gives None unless the file is changed), so
+  File shows "Loading file" for good while the column shows the error and
+  Try again (Blame reads HEAD in the same case). Fix: show the column's
+  failure (or a notice) in File when the list failed, or read the text at
+  HEAD as Blame does.
+
+- **follow_diff: an older refresh read of the same diff can land last**
+  (minor; from before 0.1.43, shown with Full: `DiffFullSettles.cfg`, exit
+  12 on `Settles`). `still_asked` compares the source and the git
+  arguments only. Two snapshot changes start two reads with the same ones;
+  if the first finishes last it is applied, and the work tree's diff (or
+  Full) shows the file as it was until the next read. Fix: a read number
+  bumped by the effect, checked on landing, as `read_text` does.
 
 - **0.1.41: a far step lands over the user's own selection** (major;
   `SearchSeekAsWrittenYank.cfg`, exit 12 on `NoYank`). `go_to` to a match

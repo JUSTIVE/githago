@@ -1524,6 +1524,66 @@ impl DiffSource {
     }
 }
 
+/// A file's content as the file view's File display reads it
+/// (docs/design/file-display.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileText {
+    /// Its text (lossy as UTF-8).
+    Text(String),
+    /// It has a NUL byte: there is no text to show.
+    Binary,
+    /// The revision has no such file (a commit that deleted it), or the
+    /// work tree has none.
+    Missing,
+}
+
+impl FileText {
+    /// The text of `path` at `rev`, or in the work tree for `None`.
+    ///
+    /// # Errors
+    ///
+    /// git's reason, or why the work-tree file can't be read.
+    pub fn read(root: &Path, rev: Option<&str>, path: &str) -> Result<Self, String> {
+        let bytes = match rev {
+            Some(rev) => match blob_at(root, &format!("{rev}:{path}"))? {
+                Some(bytes) => bytes,
+                // A path the commit does not have: a deletion, not a failure.
+                None => return Ok(Self::Missing),
+            },
+            None => match std::fs::read(root.join(path)) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::Missing),
+                Err(e) => return Err(format!("{path}: {e}")),
+            },
+        };
+        if bytes.contains(&0) {
+            return Ok(Self::Binary);
+        }
+        Ok(Self::Text(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+}
+
+/// The blob `spec` (`rev:path`) names, in one `git cat-file --batch`
+/// process: `None` when there is no such path (a deletion), whatever the
+/// language git speaks. A directory is not a file: `None` too.
+fn blob_at(root: &Path, spec: &str) -> Result<Option<Vec<u8>>, String> {
+    let out = git_with_raw(root, &["cat-file", "--batch"], format!("{spec}\n").as_bytes())?;
+    // `<oid> <type> <size>\n<content>\n`, or `<spec> missing\n`.
+    let Some(end) = out.iter().position(|b| *b == b'\n') else { return Ok(None) };
+    let header = String::from_utf8_lossy(&out[..end]);
+    if header.ends_with(" missing") {
+        return Ok(None);
+    }
+    let mut parts = header.rsplitn(3, ' ');
+    let size = parts.next().and_then(|n| n.parse::<usize>().ok());
+    let kind = parts.next();
+    match (kind, size) {
+        (Some("blob"), Some(size)) if out.len() >= end + 1 + size => Ok(Some(out[end + 1..end + 1 + size].to_vec())),
+        (Some("tree" | "commit" | "tag"), _) => Ok(None),
+        _ => Err(format!("{spec}: {header}")),
+    }
+}
+
 /// A commit's whole message and the files it changed.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CommitDetail {
@@ -2124,6 +2184,31 @@ pub(crate) fn git_with_bytes(dir: &Path, args: &[&str], input: &[u8]) -> Result<
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
     }
+}
+
+/// [`git_with_bytes`] returning the output's bytes (a blob).
+fn git_with_raw(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    #[cfg(debug_assertions)]
+    probe::ran(dir);
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git: {e}"))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
+    let _ = writer.join();
+    if out.status.success() { Ok(out.stdout) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
 }
 
 fn run_git(dir: &Path, args: &[&str], ok: i32, c_locale: bool) -> Result<String, String> {
@@ -3449,6 +3534,23 @@ mod tests {
         git(&dir, &["add", "."]).unwrap();
         git(&dir, &["commit", "--quiet", "-m", "First"]).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_files_text_is_read_in_one_process_with_a_missing_path_told_apart() {
+        let dir = scratch("file-text");
+        std::fs::write(dir.join("bin.dat"), b"a\0b\xff\n").unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/f.txt"), "one\ntwo\n").unwrap();
+        git(&dir, &["add", "."]).unwrap();
+        git(&dir, &["commit", "--quiet", "-m", "Second"]).unwrap();
+        assert_eq!(FileText::read(&dir, Some("HEAD"), "sub/f.txt"), Ok(FileText::Text("one\ntwo\n".into())));
+        assert_eq!(FileText::read(&dir, Some("HEAD"), "bin.dat"), Ok(FileText::Binary));
+        assert_eq!(FileText::read(&dir, Some("HEAD"), "nope.txt"), Ok(FileText::Missing));
+        assert_eq!(FileText::read(&dir, Some("HEAD~1"), "sub/f.txt"), Ok(FileText::Missing));
+        assert_eq!(FileText::read(&dir, Some("HEAD"), "sub"), Ok(FileText::Missing), "a directory is no file");
+        assert_eq!(FileText::read(&dir, None, "a.txt"), Ok(FileText::Text("a\n".into())));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

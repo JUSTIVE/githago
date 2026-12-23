@@ -12,10 +12,12 @@ use nsh_core::prelude::*;
 
 use crate::find::{self, Blame, FileCommit};
 use crate::git::DiffSource;
+use crate::keymap::CommandId;
+use crate::settings::FileDisplay;
 use crate::shell::details::pane_header;
 use crate::shell::diff::DiffMotion;
 use crate::shell::flight;
-use crate::store::{Lens, Load, Store, store};
+use crate::store::{Lens, Load, Store, TextRead, store};
 use crate::ui::controls::{
     self, BlameLineParts, Size, Variant, after_delay, blame_gutter, blame_line, button, commit_line, icon_button, skeleton, skeleton_bar,
 };
@@ -43,6 +45,22 @@ fn open_name(store: Store) -> String {
 
 fn lens(store: Store) -> Lens {
     store.inspect().open.with(|o| o.as_ref().map_or(Lens::History, |o| o.lens))
+}
+
+/// The origin text's first word: File is the file at that point, not a
+/// change.
+fn origin_word(display: FileDisplay) -> &'static str {
+    if display == FileDisplay::File { "At" } else { "Commit" }
+}
+
+/// What the History lens shows of the file (tracked): the saved choice.
+fn display(store: Store) -> FileDisplay {
+    store.file_display()
+}
+
+/// The History lens in File: the file's text, no diff (tracked).
+fn plain(store: Store) -> bool {
+    lens(store) == Lens::History && display(store) == FileDisplay::File
 }
 
 /// A Markdown file's Blame shows its blame, not the document (tracked;
@@ -74,6 +92,39 @@ pub(super) fn back(store: Store, moves: DiffMotion) {
     }
 }
 
+/// The room the History lens's tail needs with glyphs for Unified, Split,
+/// History and Blame and words for Diff, Full and File, in points at
+/// 100 %: the header folds when the name and this would not fit
+/// (docs/design/file-display.md §2.2).
+const TAIL_MIN: f32 = 290.0;
+
+/// The room the folded tail needs: the layout toggle, [⚙], the words of
+/// Diff, Full and File and [⋯]. The display words stay while this fits;
+/// only a name that leaves less puts them in [⋯] too.
+const TAIL_TIGHT: f32 = 232.0;
+
+/// The command that chooses `d`.
+fn display_command(d: FileDisplay) -> CommandId {
+    match d {
+        FileDisplay::Diff => CommandId::DiffDisplayDiff,
+        FileDisplay::Full => CommandId::DiffDisplayFull,
+        FileDisplay::File => CommandId::DiffDisplayFile,
+    }
+}
+
+/// A display segment's hint: what it shows, then its key.
+fn display_hint(d: FileDisplay, key: Option<String>) -> String {
+    let words = match d {
+        FileDisplay::Diff => "Diff · changed lines and their context",
+        FileDisplay::Full => "Full · the whole file, changes marked",
+        FileDisplay::File => "File · the file at this commit",
+    };
+    match key {
+        Some(key) => format!("{words}  {key}"),
+        None => words.to_owned(),
+    }
+}
+
 /// The middle header: Back, the path (its folder muted, its name in
 /// Heading), where it comes from, Unified/Split (History), the
 /// History/Blame segments and the file's [⋯].
@@ -86,7 +137,7 @@ fn header(
     root: (f32, f32),
 ) -> impl IntoElement {
     let inspect = store.inspect();
-    let squeeze = crate::shell::diff::Squeeze::new();
+    let squeeze = crate::shell::diff::Squeeze::with_tail_mins(TAIL_MIN, TAIL_TIGHT);
     let path = move || open_path(store);
     let shown_path = move || inspect.selected().map_or_else(path, |f| f.path);
     let dir = move || {
@@ -101,11 +152,18 @@ fn header(
         let at = inspect.at.get().filter(|a| a != find::WORK_TREE).map(|a| a[..a.len().min(7)].to_owned());
         SharedString::from(match (lens(store), selected) {
             (_, Some(f)) if f.is_work_tree() => "Work in progress".to_owned(),
-            (Lens::History, Some(f)) => match &f.was {
-                Some(was) => format!("Commit {} · was {was}", f.commit.short_id()),
-                None => format!("Commit {}", f.commit.short_id()),
-            },
-            (Lens::History, None) => at.map(|a| format!("Commit {a}")).unwrap_or_default(),
+            // File is the file at that point, not a change: `At`, as Blame.
+            (Lens::History, Some(f)) => {
+                let word = origin_word(display(store));
+                match &f.was {
+                    Some(was) => format!("{word} {} · was {was}", f.commit.short_id()),
+                    None => format!("{word} {}", f.commit.short_id()),
+                }
+            }
+            (Lens::History, None) => {
+                let word = origin_word(display(store));
+                at.map(|a| format!("{word} {a}")).unwrap_or_default()
+            }
             (Lens::Blame, Some(f)) => format!("At {}", f.commit.short_id()),
             (Lens::Blame, None) => format!("At {}", at.unwrap_or_else(|| "HEAD".to_owned())),
         })
@@ -167,17 +225,18 @@ fn header(
                     view()
                         .flex_row()
                         .gap(zpx(4.0))
-                        .style_when(move || !history() || squeeze.fold.get(), Styled::hidden)
+                        .style_when(move || !history() || squeeze.fold.get() || plain(store), Styled::hidden)
                         .child(crate::shell::diff::layout_segments(store, move || squeeze.compact.get())),
                 )
                 .child(
                     view()
-                        .style_when(move || !history() || !squeeze.fold.get(), Styled::hidden)
+                        .style_when(move || !history() || !squeeze.fold.get() || plain(store), Styled::hidden)
                         .child(crate::shell::diff::layout_toggle(store)),
                 )
-                .child(view().style_when(move || !history(), Styled::hidden).child(crate::shell::diff::options_menu(store)))
-                // A Markdown file's Blame: the document rendered, or its
-                // blame (docs/design/markdown-rendering.md §4).
+                .child(view().style_when(move || !history() || plain(store), Styled::hidden).child(crate::shell::diff::options_menu(store)))
+                // A Markdown file's Blame, or its File: the document
+                // rendered, or its source (docs/design/markdown-rendering.md
+                // §4, docs/design/file-display.md §2.1).
                 .child(
                     controls::segments(
                         "Markdown",
@@ -187,7 +246,24 @@ fn header(
                             controls::word_segment("Source", markdown_source, move || set_markdown_source(true)).into_element(),
                         ],
                     )
-                    .style_when(move || history() || !crate::markdown::is_markdown_path(&path()), Styled::hidden),
+                    .style_when(move || (history() && !plain(store)) || !crate::markdown::is_markdown_path(&path()), Styled::hidden),
+                )
+                // Diff, Full or File, remembered for every tab. They stay
+                // while History and Blame fold into [⋯]; a name too long
+                // for even these puts them there too.
+                .child(
+                    controls::segments(
+                        "Display",
+                        FileDisplay::ALL.map(|d| {
+                            let id = display_command(d);
+                            controls::with_hint_bound(
+                                controls::word_segment(d.name(), move || display(store) == d, move || store.set_file_display(d)),
+                                move || SharedString::from(display_hint(d, crate::prefs::shortcut_label(id))),
+                            )
+                            .into_element()
+                        }),
+                    )
+                    .style_when(move || !history() || squeeze.shut.get(), Styled::hidden),
                 )
                 .child(
                     view()
@@ -217,7 +293,7 @@ fn header(
                         Icon::More,
                         move || SharedString::from(format!("More actions for {}", name())),
                         move || {
-                            super::file_menu::open_under(store, shown_path(), more);
+                            super::file_menu::open_under_file(store, shown_path(), more);
                         },
                     )
                     .element_ref(&more),
@@ -244,15 +320,156 @@ fn notice(message: impl Fn() -> Option<SharedString> + Copy + 'static, destructi
         )
 }
 
-/// History: the selected commit's diff of the file, under its path there.
-fn history_body(store: Store, quiet: bool, back: ElementRef) -> impl IntoElement {
+/// A line in the middle of a pane with a smaller line under it.
+fn notice_with(message: &'static str, under: impl Fn() -> Option<SharedString> + Copy + 'static) -> View {
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .items_center()
+        .justify_center()
+        .gap(zpx(4.0))
+        .pb(crate::shell::dock::diff_clearance())
+        .child(Type::Body.apply(text(message)).text_color(move || theme().muted_foreground))
+        .child(Type::Meta.apply(text(move || under().unwrap_or_default())).text_color(move || theme().muted_foreground))
+}
+
+/// A large diff or file waits behind one line and two buttons: Show
+/// anyway, and the way back to a smaller read (docs/design/file-display.md
+/// §5.5).
+fn large_notice(
+    visible: impl Fn() -> bool + Copy + 'static,
+    message: impl Fn() -> SharedString + Copy + 'static,
+    show: impl Fn() + Copy + 'static,
+    other: (&'static str, &'static str, impl Fn() + Copy + 'static),
+) -> View {
+    let arrive = motion().entering(motion::fade());
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .items_center()
+        .justify_center()
+        .gap(zpx(12.0))
+        .pb(crate::shell::dock::diff_clearance())
+        .style_when(move || !visible(), Styled::hidden)
+        .bind_motion(&arrive)
+        .child(Type::Body.apply(text(message)).text_color(move || theme().muted_foreground))
+        .child(
+            view()
+                .flex_row()
+                .gap(zpx(8.0))
+                .child(button("Show anyway", Variant::Default, Size::Sm, show).accessibility_label("Show the large file anyway"))
+                .child(button(other.0, Variant::Ghost, Size::Sm, other.2).accessibility_label(other.1)),
+        )
+}
+
+/// One change of a Full or Diff body: its lines in the new text and where
+/// its rows are, in points from the top of all rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Change {
+    new_start: u32,
+    new_lines: u32,
+    top: f32,
+    bottom: f32,
+}
+
+impl Change {
+    fn end(self) -> u32 {
+        self.new_start + self.new_lines
+    }
+}
+
+/// The changes of the diff view, with their rows' boxes.
+fn changes_of(api: &nsh_base::DiffViewApi) -> Vec<Change> {
+    let bounds = api.hunk_bounds();
+    api.hunks()
+        .into_iter()
+        .filter_map(|h| {
+            let b = bounds.iter().find(|b| b.index == h.index)?.bounds;
+            Some(Change { new_start: h.new_start, new_lines: h.new_lines, top: b.origin.y.0, bottom: b.origin.y.0 + b.size.height.0 })
+        })
+        .collect()
+}
+
+/// The line of the new text at the top of rows scrolled `y` points: whole
+/// file rows are one per line between the changes.
+fn top_line(changes: &[Change], y: f32, line_h: f32) -> u32 {
+    let rows = |points: f32| (points / line_h).floor().max(0.0) as u32;
+    let Some(i) = changes.iter().rposition(|c| c.top <= y) else {
+        return match changes.first() {
+            Some(c) => c.new_start.saturating_sub((((c.top - y) / line_h).ceil().max(0.0)) as u32).max(1),
+            None => rows(y) + 1,
+        };
+    };
+    let c = changes[i];
+    if y < c.bottom {
+        // Inside a change: its rows are its deleted lines, then its added.
+        (c.new_start + rows(y - c.top)).min(c.new_start + c.new_lines.saturating_sub(1)).max(1)
+    } else if let Some(n) = changes.get(i + 1).filter(|n| n.top - y < y - c.bottom) {
+        // Nearer the next change: counted back from it. A Diff body's rows
+        // between two git hunks (the trailing context, a 'Lines …'
+        // separator, the leading context) are not one per line, so a count
+        // forward from the earlier change would run past the lines git
+        // skipped.
+        n.new_start.saturating_sub(((n.top - y) / line_h).ceil() as u32).max(1)
+    } else {
+        c.end() + rows(y - c.bottom)
+    }
+}
+
+/// The scroll offset that puts `line` of the new text at the top of the
+/// rows of a whole-file diff (the inverse of [`top_line`]).
+fn line_y(changes: &[Change], line: u32, line_h: f32) -> f32 {
+    let y = match changes.iter().rposition(|c| c.end() <= line) {
+        Some(i) => changes[i].bottom + (line - changes[i].end()) as f32 * line_h,
+        None => match changes.first() {
+            Some(c) => c.top + (line as f32 - c.new_start as f32) * line_h,
+            None => line.saturating_sub(1) as f32 * line_h,
+        },
+    };
+    y.max(0.0)
+}
+
+/// The change nearest the lines `line` of the new text (a Diff body shows
+/// only the lines around its changes).
+fn nearest_change(changes: &[Change], line: u32) -> Option<usize> {
+    changes
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, c)| {
+            let last = c.new_start + c.new_lines.saturating_sub(1);
+            if line < c.new_start { c.new_start - line } else { line.saturating_sub(last) }
+        })
+        .map(|(i, _)| i)
+}
+
+/// Whether a patch is git's line for a file with no text.
+fn binary_patch(patch: &str) -> bool {
+    patch.lines().any(|l| l.starts_with("Binary files ") || l == "GIT binary patch")
+}
+
+/// History in Diff or Full: the selected commit's diff of the file, under
+/// its path there. Full reads the whole file as one hunk, without the
+/// hunk's separator row, and starts at its first change.
+fn history_body(store: Store, quiet: bool, back: ElementRef, full: bool) -> impl IntoElement {
+    let held = move || full && store.patch_extra.with(crate::store::PatchExtra::held);
+    // A patch read with another context (Diff's, as Full is chosen, or the
+    // other way) is not this body's: it waits for its own.
+    let fresh = move || store.patch_extra.with(|e| e.whole) == full;
     let patch = move || match store.patch.get() {
-        Load::Ready(p) if !p.trim().is_empty() => Some(p),
+        Load::Ready(p) if fresh() && !(p.trim().is_empty() || held() || full && binary_patch(&p)) => Some(p),
         _ => None,
     };
     let message = move || match store.patch.get() {
         Load::Failed(e) => Some(e),
+        Load::Ready(_) if !fresh() => None,
         Load::Ready(p) if p.trim().is_empty() => Some("No changes to this file in this commit".into()),
+        Load::Ready(p) if full && binary_patch(&p) => Some("Binary file: no text to show".into()),
         _ => None,
     };
     let arrive = motion().entering(motion::fade());
@@ -261,13 +478,79 @@ fn history_body(store: Store, quiet: bool, back: ElementRef) -> impl IntoElement
     inspect.watch_scroll(move || dv.api::<nsh_base::DiffViewApi>().map(|api| api.scroll_offset().y.0));
     // Opened from a diff, on that same diff: the middle stays where it was
     // read. Another commit's diff starts at the top.
-    let from_here = inspect.open.with_untracked(|o| o.as_ref().and_then(|o| o.from.clone())) == store.diff.get_untracked();
+    let from_here = !full && inspect.open.with_untracked(|o| o.as_ref().and_then(|o| o.from.clone())) == store.diff.get_untracked();
     // Set on the view's first layout with its rows, before a frame is
     // drawn: never at the top first, and no timer or hiding.
     let restore = crate::shell::diff::restore_scroll(store, dv, if from_here { inspect.scroll.with(|s| *s) } else { None });
+    // The line a display switch kept at the top, else Full's first change,
+    // three lines down from the top: at once as the patch lands (and each
+    // time another does), then as the view lays its rows out.
+    let keep = stored(inspect.keep_line.replace(None));
+    let want = stored(full || keep.with(|k| k.is_some()));
+    let line_h = || crate::ui::theme::zf(size::DIFF_LINE);
+    let jump = move || {
+        if !want.with(|w| *w) || !matches!(untracked(|| store.patch.get()), Load::Ready(_)) || !untracked(fresh) {
+            return;
+        }
+        let Some(api) = dv.api::<nsh_base::DiffViewApi>() else { return };
+        let changes = changes_of(&api);
+        if changes.is_empty() {
+            return;
+        }
+        want.replace(false);
+        match keep.replace(None) {
+            Some(line) if full => api.set_scroll_offset(Point::new(px(0.0), px(line_y(&changes, line, line_h())))),
+            Some(line) => {
+                if let Some(i) = nearest_change(&changes, line) {
+                    api.go_to_hunk(i as u32);
+                }
+            }
+            None => {
+                let y = (changes[0].new_start as f32 - 3.0).max(0.0) * line_h();
+                api.set_scroll_offset(Point::new(px(0.0), px(y)));
+            }
+        }
+    };
+    effect(move || {
+        store.patch.with(|_| ());
+        untracked(|| want.replace(full || keep.with(|k| k.is_some())));
+        set_timeout(std::time::Duration::ZERO, jump);
+    });
+    // The line at the top, for the next display to keep.
+    inspect.watch_top_line(move || {
+        let api = dv.api::<nsh_base::DiffViewApi>()?;
+        Some(top_line(&changes_of(&api), api.scroll_offset().y.0, line_h()))
+    });
+    let on_scroll = move |e: &nsh_base::DiffViewEvent| {
+        restore(e);
+        jump();
+    };
     // After a hunk button acts, the keyboard returns to the same hunk's
     // button, else Back.
     let separator = crate::shell::diff::hunk_separator(store, back);
+    // ⌥↓ / ⌥↑: the next and previous change.
+    let step = move |by: isize| {
+        let Some(api) = dv.api::<nsh_base::DiffViewApi>() else { return };
+        let n = api.hunks().len();
+        if n == 0 {
+            return;
+        }
+        let next = match api.current_hunk() {
+            Some(at) => (at as isize + by).clamp(0, n as isize - 1),
+            None => 0,
+        };
+        api.go_to_hunk(next as u32);
+    };
+    let keys = || KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
+    super::keys::bind(CommandId::DiffNextHunk, keys(), move || step(1));
+    super::keys::bind(CommandId::DiffPreviousHunk, keys(), move || step(-1));
+    let file = open_path(store);
+    let label = move || {
+        let at = store.inspect().selected().map_or_else(String::new, |f| {
+            if f.is_work_tree() { "work in progress".to_owned() } else { format!("commit {}", f.commit.short_id()) }
+        });
+        SharedString::from(if full { format!("{file}, {at}, whole file") } else { format!("{file}, {at}") })
+    };
     view()
         .relative()
         .flex_1()
@@ -280,17 +563,162 @@ fn history_body(store: Store, quiet: bool, back: ElementRef) -> impl IntoElement
                 .line_height(zpx(size::DIFF_LINE))
                 .patch(patch)
                 .layout(move || crate::shell::diff::layout(store))
-                .render_separator(move |sep: &nsh_base::DiffSeparator| separator(sep))
+                .render_separator(move |sep: &nsh_base::DiffSeparator| if full { view().h(px(0.0)).into_element() } else { separator(sep) })
                 .content_inset({
                     let clear = crate::shell::dock::diff_clearance();
                     move || EdgeInsets { bottom: clear(), ..EdgeInsets::default() }
                 })
-                .on_scroll(restore)
+                .on_scroll(on_scroll)
                 .component_ref(&dv)
+                .test_id("file-diff")
+                .accessibility_label(label)
                 .flex_1()
                 .style_when(move || patch().is_none(), Styled::hidden),
         )
         .child(notice(message, false).pb(crate::shell::dock::diff_clearance()))
+        .child(large_notice(
+            move || full && matches!(store.patch.get(), Load::Ready(_)) && held(),
+            move || SharedString::from(store.patch_extra.with(|e| e.facts.notice())),
+            move || store.show_large_diff(),
+            ("Changes only", "Show changes only", move || store.set_file_display(FileDisplay::Diff)),
+        ))
+}
+
+/// Twelve skeleton lines of a file's text: a number bar, a gap and a code
+/// bar of varying length.
+fn text_skeleton() -> impl IntoElement {
+    skeleton(view().pt(zpx(8.0)).children((0..12).map(|i| {
+        let code = [0.5, 0.35, 0.62, 0.28, 0.44, 0.55][i % 6];
+        view()
+            .h(zpx(size::DIFF_LINE))
+            .flex_row()
+            .items_center()
+            .pl(zpx(12.0))
+            .child(skeleton_bar(zpx(24.0)))
+            .child(view().w(zpx(12.0)))
+            .child(skeleton_bar(percentage(code)))
+    })))
+    .label("Loading file")
+}
+
+/// The file's text in a read-only code view: one number column, syntax
+/// colours from the path, no marks.
+fn code_view(store: Store, text: SharedString, at: f32, ed: ComponentRef<nsh_base::Editor>) -> impl IntoElement {
+    let path = open_path(store);
+    let line_h = crate::ui::theme::zf(size::DIFF_LINE);
+    store.inspect().watch_top_line(move || {
+        let api = ed.api::<nsh_base::EditorApi>()?;
+        Some((api.scroll_offset().y.0 / line_h).floor().max(0.0) as u32 + 1)
+    });
+    // Where the text was scrolled to (another version of the same file, or
+    // the same text again): put back once the rows are laid out.
+    let pending = stored(at > 0.0);
+    let on_layout = move |_: &Bounds<Points>| {
+        if pending.replace(false) {
+            set_timeout(std::time::Duration::ZERO, move || restore_offset(ed, at, 0));
+        }
+    };
+    let selected = untracked(|| store.inspect().selected());
+    let label = match &selected {
+        Some(f) if f.is_work_tree() => format!("{path}, work in progress"),
+        Some(f) => format!("{path} at {}", f.commit.short_id()),
+        None => path.clone(),
+    };
+    let arrive = motion().entering(motion::fade());
+    // The last newline ends the last line; it does not start another.
+    let shown = SharedString::from(text.strip_suffix('\n').unwrap_or(&text).to_owned());
+    // The caret's line is not marked in a view with no caret to see.
+    let mut classes = nsh_base::EditorClasses::default();
+    classes.active_line_number = Some("text-muted-foreground".into());
+    view()
+        .relative()
+        .flex_1()
+        .min_h(px(0.0))
+        .pt(zpx(8.0))
+        .pb(crate::shell::dock::diff_clearance())
+        .bind_motion(&arrive)
+        .test_id("file-text")
+        .on_layout(on_layout)
+        .child(
+            nsh_base::editor()
+                .value(shown)
+                .classes(classes)
+                .read_only(true)
+                .language(path)
+                .line_numbers(true)
+                .folding(false)
+                .active_line(false)
+                .indent_guides(false)
+                .show_whitespaces(false)
+                .scroll_beyond_last_line(false)
+                .soft_wrap(false)
+                .font_size(zpx_text(13.0))
+                .line_height(zpx(size::DIFF_LINE))
+                .accessibility_label(label)
+                .component_ref(&ed)
+                .flex_1(),
+        )
+}
+
+/// Scrolls the code view to `y`, again a few frames later while the rows
+/// are not all laid out to reach it.
+fn restore_offset(ed: ComponentRef<nsh_base::Editor>, y: f32, tries: u32) {
+    let Some(api) = ed.api::<nsh_base::EditorApi>() else { return };
+    api.set_scroll_offset(Point::new(px(0.0), px(y)));
+    if (api.scroll_offset().y.0 - y).abs() > 1.0 && tries < 10 {
+        set_timeout(std::time::Duration::from_millis(16), move || restore_offset(ed, y, tries + 1));
+    }
+}
+
+/// History in File: the file as it was at the selected commit (the work
+/// tree's for the work in progress), or why there is none to show.
+fn file_body(store: Store) -> impl IntoElement {
+    let inspect = store.inspect();
+    // Narrow reads: a settings save that moves neither does not build the
+    // text again.
+    let markdown_on = computed(markdown_source);
+    let path = computed(move || open_path(store));
+    // The code view shown: its top line is what the next one keeps.
+    let shown = component_ref::<nsh_base::Editor>();
+    view().relative().flex_1().min_h(px(0.0)).child(dynamic(move || {
+        let read = inspect.text.get();
+        let forced = inspect.text_forced.get();
+        let rendered = path.with(|p| crate::markdown::is_markdown_path(p)) && !markdown_on.get();
+        let line_h = crate::ui::theme::zf(size::DIFF_LINE);
+        // The line kept at the top: noted by a display switch, or as the
+        // text of another version was asked for.
+        // Only the code view takes it: until the text it was meant for is
+        // on screen, it stays noted.
+        let at = move || untracked(|| inspect.keep_line.replace(None)).map_or(0.0, |line| line.saturating_sub(1) as f32 * line_h);
+        // A text of another version (the one last read in File, before
+        // Diff steps) is not drawn for the selected one.
+        let stale = inspect.text_stale();
+        untracked(|| match read {
+            Load::Loading => after_delay(text_skeleton()).into_element(),
+            Load::Ready(_) if stale => after_delay(text_skeleton()).into_element(),
+            Load::Failed(e) => failed(store, move || e.clone()).into_element(),
+            Load::Ready(TextRead::Binary) => notice(|| Some("Binary file: no text to show".into()), false).into_element(),
+            Load::Ready(TextRead::Missing) => {
+                if inspect.selected().is_some_and(|f| f.is_work_tree()) {
+                    notice(|| Some("Deleted in the work tree".into()), false).into_element()
+                } else {
+                    notice_with("Deleted in this commit", || Some("Diff and Full show what it held".into())).into_element()
+                }
+            }
+            Load::Ready(TextRead::Text(t, _)) if t.is_empty() => notice(|| Some("Empty file".into()), false).into_element(),
+            Load::Ready(TextRead::Text(_, facts)) if facts.large() && !forced => large_notice(
+                || true,
+                move || SharedString::from(facts.file_notice()),
+                move || store.show_large_text(),
+                ("Show the diff", "Show the diff", move || store.set_file_display(FileDisplay::Diff)),
+            )
+            .into_element(),
+            Load::Ready(TextRead::Text(t, _)) if rendered && crate::markdown::is_markdown_path(&open_path(store)) => {
+                rendered_document(store, t.to_string()).into_element()
+            }
+            Load::Ready(TextRead::Text(t, _)) => code_view(store, t, at(), shown).into_element(),
+        })
+    }))
 }
 
 /// Twelve skeleton lines of a blame: gutter bars of 48 and 72 and code
@@ -500,12 +928,17 @@ fn blame_list(store: Store, blame: Blame) -> impl IntoElement {
 /// document, a column of at most 760 pt centred in the middle, its own
 /// images from the work tree.
 fn rendered_body(store: Store, blame: &Blame) -> impl IntoElement {
-    let path = open_path(store);
     let mut source = String::with_capacity(blame.lines.iter().map(|l| l.text.len() + 1).sum());
     for line in &blame.lines {
         source.push_str(&line.text);
         source.push('\n');
     }
+    rendered_document(store, source)
+}
+
+/// A Markdown file's `source` rendered as the page of [`rendered_body`].
+fn rendered_document(store: Store, source: String) -> impl IntoElement {
+    let path = open_path(store);
     let root = store.dir.with(|d| d.clone());
     let arrive = motion().entering(motion::fade());
     let at = element_ref();
@@ -626,6 +1059,33 @@ pub fn file_pane(moves: DiffMotion) -> impl IntoElement {
     let first = stored(true);
     let back_ref = element_ref();
     let lens = computed(move || lens(store));
+    let asked = computed(move || (lens.get(), display(store)));
+    // The body shown. Between Diff and Full it changes once the patch read
+    // for the new one has landed: until then the one on screen stays, its
+    // separators and all, not the other's patch drawn as its own.
+    let shown = signal(untracked(|| asked.get()));
+    effect(move || {
+        let want = asked.get();
+        let whole = store.patch_extra.with(|e| e.whole);
+        let ready = store.patch.with(|p| matches!(p, Load::Ready(_)));
+        untracked(|| {
+            let now = shown.get();
+            let diffish = |b: (Lens, FileDisplay)| b.0 == Lens::History && b.1 != FileDisplay::File;
+            let waits = diffish(want) && diffish(now) && ready && whole != (want.1 == FileDisplay::Full);
+            if now != want && !waits {
+                shown.set(want);
+            }
+        });
+    });
+    // ⌃⌘1 – ⌃⌘3 choose Diff, Full and File while the History lens shows.
+    for d in FileDisplay::ALL {
+        super::keys::bind_while(
+            display_command(d),
+            KeyOptions::default(),
+            move || lens.get() == Lens::History,
+            move || store.set_file_display(d),
+        );
+    }
     let root = if travels { (0.0, motion::travel()) } else { (1.0, 0.0) };
     view()
         .flex_1()
@@ -633,12 +1093,16 @@ pub fn file_pane(moves: DiffMotion) -> impl IntoElement {
         .when(travels, |v| v.bind_motion(&arrive))
         .bg(move || theme().background)
         .child(header(store, moves, back_ref, entry, name_flight, root))
-        .child(dynamic(move || match lens.get() {
-            Lens::History => {
-                let quiet = first.replace(false) && still;
-                untracked(|| history_body(store, quiet, back_ref)).into_element()
+        .child(dynamic(move || match shown.get() {
+            (Lens::History, FileDisplay::File) => {
+                first.replace(false);
+                untracked(|| file_body(store)).into_element()
             }
-            Lens::Blame => {
+            (Lens::History, d) => {
+                let quiet = first.replace(false) && still;
+                untracked(|| history_body(store, quiet, back_ref, d == FileDisplay::Full)).into_element()
+            }
+            (Lens::Blame, _) => {
                 first.replace(false);
                 untracked(|| blame_body(store)).into_element()
             }
@@ -876,4 +1340,65 @@ pub fn file_history_column() -> impl IntoElement {
         // Older pages are read for the commit the view was opened on: the
         // skeleton shows under the rows already listed.
         .child(when(move || searching() && !loading(), || after_delay(history_skeleton(3))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_origin_says_at_only_in_file() {
+        assert_eq!(origin_word(FileDisplay::Diff), "Commit");
+        assert_eq!(origin_word(FileDisplay::Full), "Commit");
+        assert_eq!(origin_word(FileDisplay::File), "At");
+    }
+
+    /// Two changes in a whole-file diff at 20 points a row: lines 5 (one
+    /// deleted, one added) and 10 (one added), the rows' boxes as laid out.
+    fn changes() -> Vec<Change> {
+        vec![
+            Change { new_start: 5, new_lines: 1, top: 80.0, bottom: 120.0 },
+            Change { new_start: 10, new_lines: 1, top: 200.0, bottom: 220.0 },
+        ]
+    }
+
+    #[test]
+    fn a_line_and_its_offset_are_each_others_inverse() {
+        let changes = changes();
+        for line in [1, 3, 6, 7, 10, 11, 25] {
+            let y = line_y(&changes, line, 20.0);
+            assert_eq!(top_line(&changes, y, 20.0), line, "line {line} at {y}");
+        }
+        assert!((line_y(&[], 11, 20.0) - 200.0).abs() < 0.01, "no changes: a row a line");
+        assert_eq!(top_line(&[], 200.0, 20.0), 11);
+    }
+
+    /// A Diff body: change at line 10 (rows 100..120), then 3 context rows,
+    /// a separator row, 3 context rows and the change at line 64 (rows
+    /// 260..280). The lines 14..=60 are not in the rows.
+    #[test]
+    fn a_top_in_another_hunk_counts_back_from_its_change() {
+        let changes = vec![
+            Change { new_start: 10, new_lines: 1, top: 100.0, bottom: 120.0 },
+            Change { new_start: 64, new_lines: 1, top: 260.0, bottom: 280.0 },
+        ];
+        // The first trailing context row is line 11.
+        assert_eq!(top_line(&changes, 120.0, 20.0), 11);
+        assert_eq!(top_line(&changes, 150.0, 20.0), 12);
+        // The leading context of the second hunk: three lines above 64.
+        assert_eq!(top_line(&changes, 200.0, 20.0), 61);
+        assert_eq!(top_line(&changes, 240.0, 20.0), 63);
+        // The separator row (180..200) is nearer the leading context.
+        assert_eq!(top_line(&changes, 195.0, 20.0), 60);
+        assert_eq!(top_line(&changes, 260.0, 20.0), 64);
+    }
+
+    #[test]
+    fn the_nearest_change_is_the_one_to_go_to() {
+        let changes = changes();
+        assert_eq!(nearest_change(&changes, 1), Some(0));
+        assert_eq!(nearest_change(&changes, 8), Some(1));
+        assert_eq!(nearest_change(&changes, 40), Some(1));
+        assert_eq!(nearest_change(&[], 3), None);
+    }
 }

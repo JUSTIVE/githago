@@ -189,6 +189,14 @@ impl PatchFacts {
     }
 }
 
+impl PatchFacts {
+    /// The notice over a large file's text (File): `This file is large
+    /// (3.1 MB, 45,210 lines).`
+    pub fn file_notice(self) -> String {
+        format!("This file is large ({}, {} lines).", byte_size(self.bytes as u64), thousands(self.lines))
+    }
+}
+
 /// Whether a finished diff load still answers what is shown: the source
 /// and the options' git arguments it was `asked` with are the ones `now`.
 /// One that does not is dropped, so an older load landing last never

@@ -104,12 +104,16 @@ pub(super) fn options_menu(store: Store) -> impl IntoElement {
             .into_iter()
             .map(|w| MenuItem::new(w.name()).checked(now.whitespace == w).on_select(move || set_options(|o| o.whitespace = w)))
             .collect();
-        items.push(MenuItem::separator());
-        items.extend(
-            Context::ALL
-                .into_iter()
-                .map(|c| MenuItem::new(c.name()).checked(now.context == c).on_select(move || set_options(|o| o.context = c))),
-        );
+        // The file view's Full fixes the context to the whole file: no
+        // context items, rather than disabled ones.
+        if !untracked(|| store.reads_whole_file()) {
+            items.push(MenuItem::separator());
+            items.extend(
+                Context::ALL
+                    .into_iter()
+                    .map(|c| MenuItem::new(c.name()).checked(now.context == c).on_select(move || set_options(|o| o.context = c))),
+            );
+        }
         // Under the button; where the pointer is when it can't be measured.
         let owner = Owner::current();
         spawn(async move {
@@ -791,6 +795,10 @@ const ORIGIN_ROOM: f32 = 100.0;
 /// its five items, in points at 100 %.
 const HEADER_FIXED: f32 = 24.0 + 28.0 + 4.0 * 8.0;
 
+/// The narrowest a file name is cut to (middle ellipsis) to keep the folded
+/// tail's words, in points at 100 %: about fourteen letters.
+const NAME_CUT_MIN: f32 = 120.0;
+
 /// The folder's flex shrink against the origin's 1: it gives its whole
 /// width up before the origin loses a glyph.
 const FOLDER_SHRINK: f32 = 1000.0;
@@ -806,10 +814,24 @@ pub(super) struct Squeeze {
     /// Under [`PAIR_FOLD_MIN`]: History and Blame are only in [⋯], Unified
     /// and Split are one button, the origin is left out and the gaps close.
     pub fold: Signal<bool>,
+    /// Under the narrower `tight_min` (a header that keeps more than the
+    /// toggle and [⋯] while folded, as the file view's Diff Full File):
+    /// those go to [⋯] too. Never set without `tight_min`.
+    pub shut: Signal<bool>,
+    /// The name is cut in the middle, to `name_room`, so the folded tail
+    /// keeps its `tight_min`: the name gives way before the display words.
+    pub name_cut: Signal<bool>,
+    /// The width the cut name takes, in points.
+    pub name_room: Signal<f32>,
     /// The origin is left out whole (hidden, its gap closed): folded, or
     /// less than [`ORIGIN_ROOM`] left for it once the name and buttons are
     /// placed. It is never shown cut to a bare ellipsis.
     pub gone: Signal<bool>,
+    /// The width the tail needs even with glyphs only, in points at 100 %
+    /// (0: only [`PAIR_FOLD_MIN`] folds it).
+    tail_min: f32,
+    /// The width the folded tail needs (0: none, [`Self::shut`] never set).
+    tight_min: f32,
     head: Signal<f32>,
     name: Signal<f32>,
     /// The buttons right of the spacer, as wide as they were last laid out
@@ -827,9 +849,26 @@ pub(super) struct Squeeze {
 
 impl Squeeze {
     pub(super) fn new() -> Self {
+        Self::with_tail_min(0.0)
+    }
+
+    /// A header whose tail is `tail_min` wide at least, glyphs only: it
+    /// folds before the name and that tail would overlap.
+    pub(super) fn with_tail_min(tail_min: f32) -> Self {
+        Self::with_tail_mins(tail_min, 0.0)
+    }
+
+    /// [`Self::with_tail_min`], and a folded tail of `tight_min`: under
+    /// it the header gives up that too.
+    pub(super) fn with_tail_mins(tail_min: f32, tight_min: f32) -> Self {
         Self {
+            tail_min,
+            tight_min,
             compact: signal(false),
             fold: signal(false),
+            shut: signal(false),
+            name_cut: signal(false),
+            name_room: signal(0.0),
             gone: signal(false),
             head: signal(0.0),
             name: signal(0.0),
@@ -848,7 +887,14 @@ impl Squeeze {
         }
         let crowded = tail > 0.0 && head - zf(HEADER_FIXED) - name - tail < zf(ORIGIN_ROOM);
         let compact = untracked(|| head < zf(PAIR_WORDS_MIN) || crowded);
-        let fold = head < zf(PAIR_FOLD_MIN);
+        let fold = head < zf(PAIR_FOLD_MIN) || (name > 0.0 && head - zf(HEADER_FIXED) - name < zf(self.tail_min));
+        // The name is cut to what the folded tail leaves; only a header
+        // too narrow for even a short name there puts the tail's words
+        // away.
+        let name_room = head - zf(HEADER_FIXED) - zf(self.tight_min);
+        let tight = self.tight_min > 0.0 && name > 0.0;
+        let shut = tight && name_room < zf(NAME_CUT_MIN);
+        let name_cut = tight && !shut && name > name_room;
         let tail_now = untracked(|| self.tail_now.get());
         let gone = fold || (tail_now > 0.0 && head - zf(HEADER_FIXED) - name - tail_now < zf(ORIGIN_ROOM));
         // The gaps close while folded, and the origin's with it when gone.
@@ -866,6 +912,15 @@ impl Squeeze {
         }
         if self.fold.get_untracked() != fold {
             self.fold.set(fold);
+        }
+        if self.shut.get_untracked() != shut {
+            self.shut.set(shut);
+        }
+        if self.name_cut.get_untracked() != name_cut {
+            self.name_cut.set(name_cut);
+        }
+        if (self.name_room.get_untracked() - name_room).abs() > 0.5 {
+            self.name_room.set(name_room);
         }
     }
 
@@ -977,7 +1032,7 @@ pub(super) fn path_group(
         .flex_row()
         .items_baseline()
         .relative()
-        .min_w(move || px(name_w.get()))
+        .min_w(move || px(if squeeze.name_cut.get() { squeeze.name_room.get().max(0.0) } else { name_w.get() }))
         .flex_shrink(FOLDER_SHRINK)
         // The whole path, while the folder is cut.
         .tooltip(controls::hint_if(whole, cut))
@@ -1029,14 +1084,33 @@ pub(super) fn path_group(
                 .text_color(move || theme().muted_foreground),
             fade,
         ))
+        // The name's width uncut, from an invisible copy (as the folder's),
+        // since the shown one is cut when the header is tight.
+        .child(
+            view()
+                .flex_row()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .size(px(0.0))
+                .overflow_hidden()
+                .pointer_events(nsh_core::PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .child(Type::Heading.apply(text(name)).number_of_lines(1u32).flex_shrink_0().on_layout(move |b: &Bounds<Points>| {
+                    let w = b.size.width.0;
+                    if (name_w.get_untracked() - w).abs() > 0.5 {
+                        name_w.set(w);
+                        squeeze.update();
+                    }
+                })),
+        )
         .child({
-            let name = Type::Heading.apply(text(name)).truncate().flex_shrink_0().on_layout(move |b: &Bounds<Points>| {
-                let w = b.size.width.0;
-                if (name_w.get_untracked() - w).abs() > 0.5 {
-                    name_w.set(w);
-                    squeeze.update();
-                }
-            });
+            let name = Type::Heading
+                .apply(text(name))
+                .number_of_lines(1u32)
+                .text_overflow(nsh_core::EllipsizeMode::Middle)
+                .min_w(px(0.0))
+                .flex_shrink(1.0);
             match &flight {
                 Some(f) => f.wrap(name).into_element(),
                 None => name.into_element(),

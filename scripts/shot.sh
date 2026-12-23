@@ -8,7 +8,7 @@
 #
 #   scripts/shot.sh <repository> <out.png> [scene] [light|dark]
 #
-# scene: history (default), history-solo, history-solo-search, history-branch, history-author, history-authors-picked, history-authors-menu, history-col-hot, search, search-next, search-far (GITHAGO_SCENE_SEARCH), stash, commit, commit-markdown, file-markdown, file-markdown-source (GITHAGO_SCENE_FILE), diff, split, file-diff, file-diff-history, file-diff-deep, file-diff-history-wip, prompt, prompt-error, error, load-error,
+# scene: history (default), history-solo, history-solo-search, history-branch, history-author, history-authors-picked, history-authors-menu, history-col-hot, search, search-next, search-far (GITHAGO_SCENE_SEARCH), stash, commit, commit-markdown, file-markdown, file-markdown-source (GITHAGO_SCENE_FILE), diff, split, file-diff, file-diff-history, file-full, file-plain, file-plain-markdown (GITHAGO_SCENE_FILE), file-plain-deleted, perf-file-display, file-diff-deep, file-diff-history-wip, prompt, prompt-error, error, load-error,
 # flight-file, flight-history, flight-slow, flight-storm, flight-scroll (shared element flights; docs/design/shared-element-transitions.md), loading, first-load, history-fanned, wip, worktree-wip, changes-tree, empty-window, empty-repo, settings,
 # settings-signed-out, settings-fetch-error, settings-empty, entrance-30, entrance-60,
 # accent-<blue|sky|teal|moss|sand|pink|plum|violet|slate|graphite>, accent-custom-<rrggbb>, settings-repos, settings-repos-custom, sidebar-hot, sidebar-narrow, sidebar-wide, sidebar-worktrees, sidebar-stashes, sidebar-github,

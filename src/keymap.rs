@@ -154,6 +154,9 @@ commands! {
     DiffStage => ("diff.stage", "Stage Hunk or Lines", Diff, Diff, ["s"]),
     DiffUnstage => ("diff.unstage", "Unstage Hunk or Lines", Diff, Diff, ["u"]),
     DiffDiscard => ("diff.discard", "Discard Hunk or Lines…", Diff, Diff, ["mod+backspace"]),
+    DiffDisplayDiff => ("diff.display-diff", "Show Diff", Diff, Diff, ["ctrl+cmd+1"]),
+    DiffDisplayFull => ("diff.display-full", "Show Full File", Diff, Diff, ["ctrl+cmd+2"]),
+    DiffDisplayFile => ("diff.display-file", "Show File", Diff, Diff, ["ctrl+cmd+3"]),
 }
 
 impl CommandId {

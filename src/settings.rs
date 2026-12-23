@@ -79,6 +79,51 @@ impl AuthorDisplay {
     }
 }
 
+/// How much of a file the file view's History lens shows
+/// (docs/design/file-display.md): the changed lines and their context, the
+/// whole file with the commit's changes marked, or the file as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileDisplay {
+    /// The diff: changed lines and their context.
+    #[default]
+    Diff,
+    /// The whole file, the commit's added and removed lines marked.
+    Full,
+    /// The file's text at the commit, no change marks.
+    File,
+}
+
+impl FileDisplay {
+    /// In the order the segments list them.
+    pub const ALL: [FileDisplay; 3] = [FileDisplay::Diff, FileDisplay::Full, FileDisplay::File];
+
+    /// The segment's word.
+    pub fn name(self) -> &'static str {
+        match self {
+            FileDisplay::Diff => "Diff",
+            FileDisplay::Full => "Full",
+            FileDisplay::File => "File",
+        }
+    }
+
+    /// The [⋯] menu item's words.
+    pub fn menu_name(self) -> &'static str {
+        match self {
+            FileDisplay::Diff => "Diff",
+            FileDisplay::Full => "Full File",
+            FileDisplay::File => "File",
+        }
+    }
+}
+
+/// A settings file's `file_display`: Diff for a value this build does not
+/// know.
+fn file_display_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<FileDisplay, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// What a colour in the commit graph follows (docs/design/graph-colors.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -259,6 +304,10 @@ pub struct Settings {
     /// rather than the document rendered (docs/design/markdown-rendering.md
     /// §4). Off by default: Rendered.
     pub markdown_source: bool,
+    /// What the file view's History lens shows of the file: Diff, Full or
+    /// File (docs/design/file-display.md). An unknown value reads as Diff.
+    #[serde(deserialize_with = "file_display_or_default")]
+    pub file_display: FileDisplay,
     /// The window's zoom (View ▸ Zoom In, ⌘=; docs/design/ui-zoom.md): one
     /// of [`crate::ui::theme::zoom::STEPS`], 1.0 for 100 %. A value that
     /// is not a number reads as 100 %, any other as the nearest step.
@@ -323,6 +372,7 @@ impl Default for Settings {
             history_stashes: true,
             history_worktrees: true,
             markdown_source: false,
+            file_display: FileDisplay::Diff,
             zoom: crate::ui::theme::zoom::DEFAULT,
         }
     }
@@ -572,6 +622,7 @@ mod tests {
             history_stashes: false,
             history_worktrees: false,
             markdown_source: true,
+            file_display: FileDisplay::File,
             zoom: 1.25,
         };
         settings.save(&file).unwrap();
@@ -586,6 +637,7 @@ mod tests {
         assert!(text.contains(r#""side_pane_width": 512.0"#), "{text}");
         assert!(text.contains(r#""zoom": 1.25"#), "{text}");
         assert!(text.contains(r#""graph_colors": "author""#), "{text}");
+        assert!(text.contains(r#""file_display": "file""#), "{text}");
         assert_eq!(Settings::load(&file), (settings, None));
         assert!(!file.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());

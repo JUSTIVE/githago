@@ -76,7 +76,7 @@ fn a_commit_made_outside_is_listed_and_selected() -> Result<(), String> {
         s.accessibility_state("label:/^five, Test, .*, commit [0-9a-f]{7}$/").is_ok_and(|a| a.selected)
     })?;
     assert!(!app.screen().matches("label:Work in progress, not committed yet")?, "the work in progress row went");
-    app.wait_for_within(&format!("text:Commit {five}"), WAIT)?;
+    app.wait_for_within(&format!("label:Commit {five}"), WAIT)?;
 
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);

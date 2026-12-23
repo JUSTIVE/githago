@@ -68,13 +68,13 @@ fn history_from_a_diff_keeps_the_commit_and_back_returns_to_it() -> Result<(), S
     app.press("label:Show history of f.txt")?;
     app.wait_for_within("label:History of f.txt, 3 commits", WAIT)?;
     app.wait_until("two selected", WAIT, |s| s.accessibility_state("label:/^two, Test, /").is_ok_and(|a| a.selected))?;
-    app.wait_for_within(&format!("text:Commit {two}"), WAIT)?;
+    app.wait_for_within(&format!("label:Commit {two}"), WAIT)?;
     app.wait_for_within("label:Back to diff of f.txt", WAIT)?;
 
     // Another commit's diff, then Back: the diff opened from.
     app.press("label:/^three, Test, /")?;
     let three = git(&dir, &["rev-parse", "--short=7", "HEAD"]).trim().to_owned();
-    app.wait_for_within(&format!("text:Commit {three}"), WAIT)?;
+    app.wait_for_within(&format!("label:Commit {three}"), WAIT)?;
     app.press("label:Back to diff of f.txt")?;
     app.wait_for_gone("label:History of f.txt, 3 commits", WAIT)?;
     app.wait_for_within(&format!("text:Commit {two}"), WAIT)?;
@@ -329,17 +329,17 @@ fn the_file_view_header_keeps_its_folder_after_history_from_a_diff() -> Result<(
     let dir = repo("folder");
     let deep = "backend/src/services/account";
     std::fs::create_dir_all(dir.join(deep)).unwrap();
-    std::fs::write(dir.join(deep).join("enforcement.service.ts"), "x\n").unwrap();
+    std::fs::write(dir.join(deep).join("enforce.service.ts"), "x\n").unwrap();
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "--quiet", "-m", "deep"]);
     let mut app = start(&dir)?;
     app.wait_for_within("label:/^deep, Test, /", WAIT)?;
     app.press("label:/^deep, Test, /")?;
-    app.wait_for_within("label:/enforcement.service.ts/", WAIT)?;
-    app.press("label:/enforcement.service.ts/")?;
-    app.wait_for_within("label:Show history of enforcement.service.ts", WAIT)?;
-    app.press("label:Show history of enforcement.service.ts")?;
-    app.wait_for_within("label:Back to diff of enforcement.service.ts", WAIT)?;
+    app.wait_for_within("label:/enforce.service.ts/", WAIT)?;
+    app.press("label:/enforce.service.ts/")?;
+    app.wait_for_within("label:Show history of enforce.service.ts", WAIT)?;
+    app.press("label:Show history of enforce.service.ts")?;
+    app.wait_for_within("label:Back to diff of enforce.service.ts", WAIT)?;
     std::thread::sleep(Duration::from_millis(1500));
     let nodes = app.screen().layout_nodes();
     let text = |n: &nsh_testing::LayoutNode| {

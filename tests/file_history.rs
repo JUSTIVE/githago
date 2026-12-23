@@ -72,13 +72,13 @@ fn file_history_follows_a_rename() -> Result<(), String> {
     // Four commits, from both names; the newest selected, its diff shown.
     app.wait_for_within("label:History of new.txt, 4 commits", WAIT)?;
     app.wait_for_within("label:/^three, Test, .*, renamed from old.txt$/", WAIT)?;
-    app.wait_for_within("text:/^Commit [0-9a-f]{7}$/", WAIT)?;
+    app.wait_for_within("label:/^Commit [0-9a-f]{7}$/", WAIT)?;
 
     // The older commit, from before the rename: its diff of old.txt.
     app.press("label:/^two, Test, /")?;
     app.wait_for_within("text:old.txt", WAIT)?;
     let two = git(&dir, &["rev-parse", "--short=7", "HEAD~2"]).trim().to_owned();
-    app.wait_for_within(&format!("text:Commit {two}"), WAIT)?;
+    app.wait_for_within(&format!("label:Commit {two}"), WAIT)?;
 
     // Escape closes the file view: the history is back.
     app.press_key("escape")?;

@@ -29,7 +29,7 @@ pub use hubbing::Hubbing;
 #[cfg(debug_assertions)]
 pub use insights::insights_hold;
 pub use insights::{CHANGED_STEP, Insights, LinesState};
-pub use inspect::{Inspect, Lens, Return};
+pub use inspect::{Inspect, Lens, Return, TextRead};
 pub use narrow::{Narrow, Shared};
 #[cfg(debug_assertions)]
 pub use search::search_hold;
@@ -107,6 +107,10 @@ pub struct PatchExtra {
     pub images: Option<ImagePair>,
     /// Show anyway was pressed on this file's large diff.
     pub forced: bool,
+    /// The patch was read with the whole file as context (the file view's
+    /// Full), not the saved context: what a body checks before it draws
+    /// the patch as its own.
+    pub whole: bool,
 }
 
 impl PatchExtra {
@@ -488,6 +492,9 @@ pub struct Store {
 pub struct Listing {
     /// Path or Tree, as Settings keeps it.
     view: Memo<FileView>,
+    /// The file view's Diff, Full or File, as Settings keeps it: narrowed,
+    /// so a settings save that leaves it alone wakes nothing.
+    display: Memo<crate::settings::FileDisplay>,
     /// The Tree view's closed folders, by group and path: every folder is
     /// open until closed. Kept while the window runs, not saved.
     closed: Signal<std::collections::HashSet<(FileGroup, String)>>,
@@ -878,6 +885,7 @@ impl Store {
                 Hubbing::new(),
                 Listing {
                     view: computed(move || settings.map_or(FileView::Path, |s| s.with(|s| s.file_view))),
+                    display: computed(move || settings.map_or(crate::settings::FileDisplay::Diff, |s| s.with(|s| s.file_display))),
                     closed: signal(std::collections::HashSet::new()),
                     prefs,
                 },
@@ -901,6 +909,7 @@ impl Store {
         this.follow_pages();
         this.follow_worktrees();
         this.follow_file();
+        this.follow_text();
         this.follow_commit_pane();
         this.follow_insights();
         this
@@ -1032,11 +1041,29 @@ impl Store {
     /// an older read landing last would show the diff of before.
     fn follow_diff(&self) {
         let this = *self;
-        let args = computed(move || this.diff_options().with(|o| o.git_args()));
+        // The file view's Full reads the whole file; the saved context stays.
+        let args = computed(move || {
+            let mut options = this.diff_options().get();
+            let whole = this.reads_whole_file();
+            if whole {
+                options.context = crate::diff_options::Context::WholeFile;
+            }
+            options.git_args()
+        });
+        // The file view's File shows no diff: it is not read (and a patch
+        // left over is not shown as the new commit's).
+        let plain = computed(move || this.shows_file_text());
         effect(move || {
             this.snapshot.with(|_| ());
             let Some(source) = this.diff.get() else { return };
+            if plain.get() {
+                if !matches!(this.patch.get_untracked(), Load::Loading) {
+                    this.patch.set(Load::Loading);
+                }
+                return;
+            }
             let options = args.get();
+            let whole = untracked(|| this.reads_whole_file());
             let root = this.root();
             let asked = (source.clone(), options.clone());
             spawn(async move {
@@ -1057,6 +1084,7 @@ impl Store {
                         this.patch_extra.update(|e| {
                             e.facts = facts;
                             e.images = images;
+                            e.whole = whole;
                         });
                         this.patch.set(Load::Ready(patch));
                     }
@@ -1796,6 +1824,11 @@ impl Store {
         if let Some(prefs) = self.handles.with(|h| h.5).prefs {
             prefs.update(|s| s.file_view = view);
         }
+    }
+
+    /// The settings, when the store has them (not in a bare unit test).
+    pub(crate) fn handles_prefs(&self) -> Option<crate::prefs::Prefs> {
+        self.handles.with(|h| h.5).prefs
     }
 
     /// `group`'s closed folders in the Tree view, by path (tracked).

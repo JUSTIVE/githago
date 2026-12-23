@@ -14,6 +14,10 @@
 //! | `file-diff` | the newest commit selected and its first changed file's diff open (one file) |
 //! | `file-diff-history` | `file-diff`, then History pressed: the file view on the same diff, FILE HISTORY loaded |
 //! | `file-diff-deep` | `file-diff` on the newest commit's file with the most folders (shoot at 900x700 and 1100x800: the header's folder is cut at its head, `…/`, or gone) |
+//! | `file-full`, `file-plain` | `file-diff-history` with the file view's display forced to Full (the whole file, changes marked) or File (the file's text) for the run, nothing written (docs/design/file-display.md) |
+//! | `file-plain-markdown` | a Markdown file (`GITHAGO_SCENE_FILE`, default README.md) in the file view's File display, from its newest commit, Rendered |
+//! | `file-plain-deleted` | the newest commit that deletes a file, the file view on that file in File: "Deleted in this commit" |
+//! | `perf-file-display` | `GITHAGO_SCENE_FILE` (default README.md) in File display, then Full 3 s later |
 //! | `file-diff-history-wip` | the first tracked changed file's unstaged diff, then History pressed: the work in progress selected (shoot a repository with changes) |
 //! | `worktree-wip` | the first other worktree's work in progress row of the history, centred, once the first status pass has found it (docs/design/worktree-wip.md) |
 //! | `prompt` | the new-branch dialog |
@@ -388,7 +392,43 @@ pub fn apply(store: Store) {
             store.open_diff(DiffSource::Unstaged(f.path.clone()));
             set_timeout(Duration::from_millis(1500), move || store.open_file(f.path, crate::store::Lens::History));
         }
-        "file-diff" | "file-diff-history" | "file-diff-deep" | "flight-history" | "flight-slow" | "flight-storm" => {
+        // The file view in File, a Markdown file Rendered, or a file the
+        // newest deleting commit removed (docs/design/file-display.md).
+        "file-plain-markdown" | "file-plain-deleted" | "perf-file-display" => {
+            let deleted = if scene == "file-plain-deleted" {
+                let out = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(store.dir.with(|d| d.clone()))
+                    .args(["log", "--diff-filter=D", "--name-only", "--format=", "-1"])
+                    .output();
+                out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find(|l| !l.is_empty()).map(str::to_owned))
+            } else {
+                None
+            };
+            if let Some(prefs) = prefs {
+                prefs.update(|s| {
+                    s.markdown_source = false;
+                    s.file_display = crate::settings::FileDisplay::File;
+                });
+            }
+            let path = deleted.unwrap_or_else(|| std::env::var("GITHAGO_SCENE_FILE").unwrap_or_else(|_| "README.md".to_owned()));
+            *MARKDOWN_OPENED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+            store.open_file(path, crate::store::Lens::History);
+            if scene == "perf-file-display" {
+                set_timeout(Duration::from_secs(3), move || store.set_file_display(crate::settings::FileDisplay::Full));
+            }
+        }
+        "file-diff" | "file-diff-history" | "file-full" | "file-plain" | "file-diff-deep" | "flight-history" | "flight-slow"
+        | "flight-storm" => {
+            if let Some(prefs) = prefs {
+                prefs.update(|s| {
+                    s.file_display = match scene.as_str() {
+                        "file-full" => crate::settings::FileDisplay::Full,
+                        "file-plain" => crate::settings::FileDisplay::File,
+                        _ => crate::settings::FileDisplay::Diff,
+                    };
+                });
+            }
             let Some(c) = store.commit_at(0) else { return };
             store.select(Some(c.id.clone()));
             // Once the commit's files are read.
@@ -403,7 +443,7 @@ pub fn apply(store: Store) {
                 });
                 let Some(path) = file else { return };
                 store.open_diff(DiffSource::Commit { id: c.id.clone(), parent: c.parents.first().cloned(), path: Some(path.clone()) });
-                if scene == "file-diff-history" {
+                if matches!(scene.as_str(), "file-diff-history" | "file-full" | "file-plain") {
                     set_timeout(Duration::from_millis(1500), move || store.open_file(path, crate::store::Lens::History));
                 } else if scene == "flight-slow" {
                     // The diff's leading group is a source only once it has

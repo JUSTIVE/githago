@@ -5,8 +5,10 @@
 use nsh_core::prelude::*;
 
 use super::{Load, Store};
+use crate::diff_options::PatchFacts;
 use crate::find::{self, Blame, FileCommit};
-use crate::git::{self, Commit, CommitDetail, DiffSource, Stop};
+use crate::git::{self, Commit, CommitDetail, DiffSource, FileText, Stop};
+use crate::settings::FileDisplay;
 use crate::ui::controls::{glide, glide_frames};
 use crate::ui::theme::motion;
 
@@ -29,6 +31,17 @@ pub struct FileOpen {
     /// diff, ⇧⌘H): Back returns to it. `None` when opened from the
     /// history, where Back goes to the history.
     pub from: Option<DiffSource>,
+}
+
+/// A file's text as the File display shows it, read off the engine thread
+/// (docs/design/file-display.md).
+#[derive(Clone, PartialEq, Debug)]
+pub enum TextRead {
+    /// Its text and what it says of itself (too large to draw at once).
+    Text(SharedString, PatchFacts),
+    Binary,
+    /// The revision (or the work tree) has no such file.
+    Missing,
 }
 
 /// How the diff pane comes back when the file view returns to it.
@@ -58,6 +71,13 @@ pub struct Inspect {
     pub at: Signal<Option<String>>,
     /// The blame of the file at `at`.
     pub blame: Signal<Load<Blame>>,
+    /// The text of the file at `at` (the File display).
+    pub text: Signal<Load<TextRead>>,
+    /// The (revision, path) of the text in `text`: the body draws it only
+    /// when it is the one asked for last.
+    pub text_of: Signal<Option<(String, String)>>,
+    /// Show anyway was pressed on this file's large text.
+    pub text_forced: Signal<bool>,
     /// Bumped as a blame read before is shown again for another file or
     /// revision (Ready to Ready, with no Loading between): the blame's
     /// lines are built again for it.
@@ -80,6 +100,12 @@ pub struct Inspect {
     /// the file view's), registered as each is built; `None` once it is
     /// gone or has nothing to read.
     probe: Stored<Option<ScrollProbe>>,
+    /// Reads the file view's top line, by its number in the new text (from
+    /// 1), as the body shown registered it.
+    top_line: Stored<Option<ScrollProbe32>>,
+    /// The line a Diff, Full or File switch keeps at the top: noted as the
+    /// display is chosen, taken by the body that is built for it.
+    pub keep_line: Stored<Option<u32>>,
     /// The diff pane takes the keyboard (its History button) as it comes
     /// back from the file view, once.
     pub refocus: Stored<bool>,
@@ -112,9 +138,17 @@ pub struct Inspect {
     blame_stop: Stored<Option<Stop>>,
     /// The (path, revision) of the blame asked last.
     blame_key: Stored<Option<(String, String)>>,
+    /// The texts read while the view lives, by (revision, path); never the
+    /// work tree's.
+    texts: Stored<std::collections::HashMap<(String, String), TextRead>>,
+    /// The (revision, path) of the text asked last, and how many reads
+    /// began (an older one landing later is dropped).
+    text_key: Stored<Option<(String, String)>>,
+    text_read: Stored<u64>,
 }
 
 /// Reads a diff's scroll offset ([`Inspect::watch_scroll`]).
+type ScrollProbe32 = std::rc::Rc<dyn Fn() -> Option<u32>>;
 type ScrollProbe = std::rc::Rc<dyn Fn() -> Option<f32>>;
 
 /// Stops the read `slot` holds and keeps a new one's handle there.
@@ -145,6 +179,8 @@ impl Inspect {
             back: stored(Return::Enter),
             scroll: stored(None),
             probe: stored(None),
+            top_line: stored(None),
+            keep_line: stored(None),
             refocus: stored(false),
             origin: signal(None),
             detail: signal(Load::Loading),
@@ -157,6 +193,12 @@ impl Inspect {
             paging: stored(false),
             blame_stop: stored(None),
             blame_key: stored(None),
+            texts: stored(std::collections::HashMap::new()),
+            text_key: stored(None),
+            text_read: stored(0),
+            text: signal(Load::Loading),
+            text_of: signal(None),
+            text_forced: signal(false),
         }
     }
 
@@ -206,10 +248,43 @@ impl Inspect {
         }
     }
 
+    /// Forgets the texts read: another file is shown.
+    fn reset_text(&self) {
+        self.texts.with(std::collections::HashMap::clear);
+        self.text_key.replace(None);
+        self.text_forced.set(false);
+        self.keep_line.replace(None);
+        batch(|| {
+            self.text_of.set(None);
+            self.text.set(Load::Loading);
+        });
+    }
+
+    /// Whether the text held is not the one asked for last (tracked); a
+    /// text held while nothing has been asked yet counts as stale, so a
+    /// read that lands after `reset_text` never shows under another file.
+    pub fn text_stale(&self) -> bool {
+        let of = self.text_of.get();
+        self.text_key.with(|k| of.is_some() && *k != of)
+    }
+
     /// Registers how to read the scroll offset of the diff that is shown
     /// (the newest registration wins).
     pub fn watch_scroll(&self, read: impl Fn() -> Option<f32> + 'static) {
         self.probe.replace(Some(std::rc::Rc::new(read)));
+    }
+
+    /// Registers how to read the line at the top of the body shown (the
+    /// newest registration wins).
+    pub fn watch_top_line(&self, read: impl Fn() -> Option<u32> + 'static) {
+        self.top_line.replace(Some(std::rc::Rc::new(read)));
+    }
+
+    /// The new-text line at the top of the body shown now, if one can be
+    /// read.
+    fn top(&self) -> Option<u32> {
+        let read = self.top_line.with(|p| p.clone())?;
+        read()
     }
 
     /// The scroll offset of the diff shown now, if one can be read.
@@ -233,6 +308,44 @@ impl Inspect {
 }
 
 impl Store {
+    /// What the file view's History lens shows of the file (tracked): the
+    /// saved choice.
+    pub fn file_display(&self) -> FileDisplay {
+        self.handles.with(|h| h.5).display.get()
+    }
+
+    /// Whether the file view shows the file's text, not a diff (tracked):
+    /// its History lens in File.
+    pub fn shows_file_text(&self) -> bool {
+        self.file_display() == FileDisplay::File && self.inspect().open.with(|o| o.as_ref().is_some_and(|o| o.lens == Lens::History))
+    }
+
+    /// Chooses Diff, Full or File, kept in Settings for every tab.
+    pub fn set_file_display(&self, display: FileDisplay) {
+        if let Some(p) = self.handles_prefs() {
+            if p.values.with_untracked(|s| s.file_display) != display {
+                // The line at the top stays at the top in the next body.
+                let inspect = self.inspect();
+                let history = inspect.open.with_untracked(|o| o.as_ref().is_some_and(|o| o.lens == Lens::History));
+                let line = if history { inspect.top() } else { None };
+                inspect.keep_line.replace(line);
+            }
+            p.update(|s| s.file_display = display);
+        }
+    }
+
+    /// Whether the diff is read with the whole file as context (tracked):
+    /// the file view's History lens in Full. The saved context is not
+    /// changed by it.
+    pub fn reads_whole_file(&self) -> bool {
+        self.file_display() == FileDisplay::Full && self.inspect().open.with(|o| o.as_ref().is_some_and(|o| o.lens == Lens::History))
+    }
+
+    /// Show anyway, on a large file's text.
+    pub fn show_large_text(&self) {
+        self.inspect().text_forced.set(true);
+    }
+
     /// How the shown file is changed in the work tree, if it is (tracked):
     /// FILE HISTORY then lists the work in progress first.
     pub fn file_change(&self) -> Option<git::Change> {
@@ -282,6 +395,7 @@ impl Store {
             _ => None,
         };
         inspect.blame_key.replace(None);
+        inspect.reset_text();
         // The commit read, whose details the right pane keeps showing.
         let origin = self.selected_commit.get_untracked().filter(|c| at.as_ref() == Some(&c.id));
         // Where the diff was read, for the file view to stand on.
@@ -326,6 +440,7 @@ impl Store {
         let at = inspect.at.get_untracked().filter(|a| a != find::WORK_TREE);
         let commit = untracked(|| inspect.commit());
         inspect.blame_key.replace(None);
+        inspect.reset_text();
         inspect.scroll.replace(None);
         inspect.seeking.set(at.is_some());
         batch(|| {
@@ -429,6 +544,8 @@ impl Store {
     pub fn retry_file(&self) {
         let inspect = self.inspect();
         inspect.blames.with(std::collections::HashMap::clear);
+        inspect.texts.with(std::collections::HashMap::clear);
+        inspect.text_key.replace(None);
         let shown = inspect.log.with_untracked(|l| matches!(l, Load::Ready(_)));
         batch(|| {
             inspect.note.set(None);
@@ -694,6 +811,108 @@ impl Store {
                     this.read_blame(rev, path);
                 }
             });
+        });
+    }
+
+    /// The File display reads the file's text at the selected commit (the
+    /// work tree's for the work in progress), once per revision and path;
+    /// the text shown stays until the new one lands.
+    pub(super) fn follow_text(&self) {
+        let this = *self;
+        effect(move || {
+            let inspect = this.inspect();
+            let Some(open) = inspect.open.get() else { return };
+            inspect.retry.get();
+            let selected = inspect.selected();
+            let at = inspect.at.get();
+            if open.lens != Lens::History || this.file_display() != FileDisplay::File {
+                return;
+            }
+            // The work tree's text is read again as the repository is.
+            if selected.as_ref().is_some_and(FileCommit::is_work_tree) {
+                this.snapshot.with(|_| ());
+            }
+            untracked(|| {
+                let (rev, path) = match selected {
+                    Some(f) if f.is_work_tree() => (None, f.path),
+                    Some(f) => (Some(f.commit.id), f.path),
+                    None => match at {
+                        Some(a) if a != find::WORK_TREE => (Some(a), open.path.clone()),
+                        _ => return,
+                    },
+                };
+                this.read_text(rev, path);
+            });
+        });
+    }
+
+    fn read_text(&self, rev: Option<String>, path: String) {
+        let inspect = self.inspect();
+        let key = (rev.clone().unwrap_or_else(|| find::WORK_TREE.to_owned()), path.clone());
+        let other = inspect.text_key.replace(Some(key.clone())).as_ref() != Some(&key);
+        if other {
+            inspect.text_forced.set(false);
+            // The line at the top of the text shown stays at the top of
+            // this version's (a step through FILE HISTORY).
+            if let Some(line) = inspect.top() {
+                inspect.keep_line.replace(Some(line));
+            }
+        }
+        if rev.is_some()
+            && let Some(cached) = inspect.texts.with(|t| t.get(&key).cloned())
+        {
+            inspect.text_read.with(|n| *n += 1);
+            batch(|| {
+                inspect.text_of.set(Some(key));
+                inspect.text.set(Load::Ready(cached));
+            });
+            return;
+        }
+        let n = inspect.text_read.with(|n| {
+            *n += 1;
+            *n
+        });
+        // The text shown stays until the new one lands; with none, loading.
+        if !inspect.text.with_untracked(|t| matches!(t, Load::Ready(_))) {
+            inspect.text.set(Load::Loading);
+        }
+        let root = self.root();
+        let this = *self;
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(async move {
+                let (r, p) = (rev.clone(), path.clone());
+                let result = blocking(move || FileText::read(&root, r.as_deref(), &p)).await.unwrap_or_else(|e| Err(e.to_string()));
+                let inspect = this.inspect();
+                if inspect.text_read.with(|r| *r) != n {
+                    return;
+                }
+                let load = match result {
+                    Ok(FileText::Text(t)) => {
+                        let facts = PatchFacts::of(&t);
+                        Load::Ready(TextRead::Text(SharedString::from(t), facts))
+                    }
+                    Ok(FileText::Binary) => Load::Ready(TextRead::Binary),
+                    Ok(FileText::Missing) => Load::Ready(TextRead::Missing),
+                    Err(e) => Load::Failed(e.into()),
+                };
+                if let Load::Ready(t) = &load
+                    && rev.is_some()
+                {
+                    inspect.texts.with(|m| m.insert(key.clone(), t.clone()));
+                }
+                // The work tree's text changed under the view (a save): the
+                // code view is built again, at the line it shows now.
+                if rev.is_none() && inspect.text.with_untracked(|old| *old != load) {
+                    if let Some(line) = inspect.top() {
+                        inspect.keep_line.replace(Some(line));
+                    }
+                }
+                batch(|| {
+                    inspect.text_of.set(Some(key));
+                    inspect.text.set(load);
+                });
+            })
         });
     }
 
