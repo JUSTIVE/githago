@@ -40,7 +40,7 @@
 //! | `insights-all` | the Insights page, all time on all branches |
 //! | `insights-tip`, `insights-lines-tip`, `insights-heat-tip` | the page with a bar's or a heatmap cell's tip showing; `insights-lines` has Lines chosen |
 //! | `zoom-pill` | the zoom at 125 % and its percentage pill, held for good (docs/design/ui-zoom.md) |
-//! | `accent-<key>` (`accent-blue` … `accent-graphite`) | the history with every repository's accent forced to that hue for the run, nothing written, and HEAD's branch selected (its sidebar row and its commit's row; docs/design/repo-accent-and-sidebar-width.md) |
+//! | `accent-<key>` (`accent-blue` … `accent-graphite`) | the history with every repository's accent forced to that hue for the run, nothing written, and HEAD's branch selected (its sidebar row and its commit's row; docs/design/repo-accent-and-sidebar-width.md); with `GITHAGO_SCENE_SEARCH` the search is lit too, HEAD's commit staying selected (a selected non-match beside the matches) |
 //! | `settings-shortcuts` | Settings on its Shortcuts page (docs/design/shortcuts.md) |
 //! | `settings-shortcuts-changed` | the same with Command Palette on ⇧⌘P, Pull unbound, Fetch on ⌘J, and a keymap.json with entries left out |
 //! | `settings-shortcuts-recording`, `-conflict`, `-blocked` | Fetch waiting for keys with ⇧⌘ held; Command Palette after ⇧⌘P (Pull's); Fetch after ⌘Q |
@@ -49,6 +49,7 @@
 //! | `settings-repos` | Settings on its Repositories page: each repository's accent row |
 //! | `settings-repos-custom` | the same with the shown repository on a custom colour (`#e0592a`) and its custom colour popover open |
 //! | `accent-custom-<rrggbb>` | the history with every repository's accent forced to that custom colour for the run, as `accent-<key>` |
+//! | `search`, `search-next`, `search-far` | the search band with `GITHAGO_SCENE_SEARCH` (default `cache`) typed and its matches lit; `-next` / `-far` step to the next / previous match 2.5 s later (docs/design/search-highlight.md) |
 //! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
 //! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
 //! | `sidebar-worktrees`, `sidebar-stashes`, `sidebar-github` | the history with that sidebar tab chosen once the repository has been read, HEAD's branch selected (docs/design/sidebar-tabs.md) |
@@ -294,12 +295,34 @@ pub fn apply(store: Store) {
             });
             if let Some(target) = target {
                 store.select_and_reveal(&target);
+                // With `GITHAGO_SCENE_SEARCH`, the search is lit too and
+                // HEAD's commit is selected again once it has settled: a
+                // selected non-match beside the matches.
+                if let Ok(text) = std::env::var("GITHAGO_SCENE_SEARCH") {
+                    store.search_for(text);
+                    set_timeout(Duration::from_millis(1500), move || store.select_and_reveal(&target));
+                }
             }
         }
         "sidebar-worktrees" => store.sidebar().tab.set(crate::store::SidebarTab::Worktrees),
         "sidebar-stashes" => store.sidebar().tab.set(crate::store::SidebarTab::Stashes),
         "sidebar-github" => store.sidebar().tab.set(crate::store::SidebarTab::GitHub),
         "commit" | "flight-scroll" => store.select_row(Some(0)),
+        // The search band with `GITHAGO_SCENE_SEARCH` (default `cache`)
+        // typed, the matches lit; `-next` steps to the next match 2.5 s
+        // later, `-far` to the previous one (a wrap to the last match, in
+        // history not yet loaded on a large repository).
+        s if s.starts_with("search") => {
+            store.search_for(std::env::var("GITHAGO_SCENE_SEARCH").unwrap_or_else(|_| "cache".to_owned()));
+            let dir = match s {
+                "search-next" => 1,
+                "search-far" => -1,
+                _ => 0,
+            };
+            if dir != 0 {
+                set_timeout(Duration::from_millis(2500), move || store.step_match(dir, false));
+            }
+        }
         // The two authors with most commits highlighted (and their list
         // opened by the history, `opens_author_picker`); `perf-scroll`
         // highlights `GITHAGO_SCENE_PICK` of them (none by default).

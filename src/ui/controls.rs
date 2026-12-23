@@ -39,6 +39,56 @@ pub fn selection_fill(selected: impl Fn() -> bool + Copy + 'static, focused: imp
         .style_with(move |s| if selected() && focused() { focus_ring_inset(s) } else { s })
 }
 
+/// Whether a history row is a match of the open search, and whether it is
+/// the match the search points at (docs/design/search-highlight.md §3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Found {
+    #[default]
+    No,
+    Match,
+    Current,
+}
+
+/// A search match's fill: like [`selection_fill`], a layer behind the
+/// row's content, from wherever the caller places its left edge. `Match`
+/// is `find_match`, `Current` is `find_current`, `No` is clear. Placed
+/// after the row's `selection_fill`, so it covers the row's hover and
+/// press fills and the selection's wash: a `Current` row is the selected
+/// row, and its fill stands in for the selection's.
+///
+/// `animate` says whether this change is the same row's state changing
+/// (a match landing, the current match moving, the band closing): then it
+/// washes over `INSTANT` (`FAST` into or out of `Current`). A list cell
+/// that comes to show another row passes `false`, and its fill is set at
+/// once, so scrolling never shows a wash. At once under reduced motion.
+/// Never a frame, ring, shadow or badge.
+pub fn find_fill(found: impl Fn() -> Found + Copy + 'static, animate: impl Fn() -> bool + Copy + 'static) -> View {
+    let ms = move || {
+        if reduce_motion() || !animate() {
+            0.0
+        } else if found() == Found::Current {
+            motion::FAST
+        } else {
+            motion::INSTANT
+        }
+    };
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .accessibility_elements_hidden(true)
+        .transition_colors()
+        .duration(ms)
+        .ease_out()
+        .bg(move || match found() {
+            Found::No => t::find_match().opacity(0.0),
+            Found::Match => t::find_match(),
+            Found::Current => t::find_current(),
+        })
+}
+
 /// Runs the layout changes of the commit this call goes out with as a
 /// glide of `ms` (sections folding, the error bar coming and going);
 /// nothing under reduced motion.
@@ -4339,68 +4389,6 @@ pub fn search_field_with(
                 .accessibility_elements_hidden(true),
         )
         .child(view().absolute().right(zpx(2.0)).style_when(move || value().is_empty(), Styled::hidden).child(clear))
-}
-
-/// A filter chip (SM 24): its value and a 12 pt chevron; it opens a menu
-/// (`on_press`). At rest (a default value) no fill and muted text; set (a
-/// value that narrows the list) the `secondary` fill and `foreground`
-/// text; hover washes it (`input` once set), a press scales it to
-/// `PRESS` on the soft settle, and the pressed fill holds while its menu
-/// is `open`. Screen readers hear `name` (`Branches: All branches`), a
-/// button, expanded while the menu is up.
-pub fn filter_chip(
-    label: impl Fn() -> SharedString + 'static,
-    name: impl Fn() -> SharedString + 'static,
-    set: impl Fn() -> bool + Copy + 'static,
-    open: Signal<bool>,
-    disabled: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> View {
-    let reduced = reduce_motion();
-    view()
-        .role(AccessibilityRole::Button)
-        .label(name)
-        .accessibility_state(move || AccessibilityState {
-            expanded: Some(open.get()),
-            disabled: disabled(),
-            ..AccessibilityState::default()
-        })
-        .disabled(disabled)
-        .cursor_pointer()
-        .on_press(move || {
-            if !disabled() {
-                on_press();
-            }
-        })
-        .flex_row()
-        .items_center()
-        .gap(zpx(4.0))
-        .h(zpx(size::SM))
-        .px(zpx(8.0))
-        .flex_shrink_0()
-        .rounded(radius::md)
-        .transition_colors()
-        .duration(if reduced { 0.0 } else { motion::INSTANT })
-        .style_with(move |s| {
-            if open.get() {
-                s.bg(move || theme().input).text_color(move || theme().foreground)
-            } else if set() {
-                s.bg(move || theme().secondary).text_color(move || theme().foreground)
-            } else {
-                s.text_color(move || theme().muted_foreground)
-            }
-        })
-        .hover(move |s| {
-            s.bg(move || if set() || open.get() { theme().input } else { theme().secondary }).text_color(move || theme().foreground)
-        })
-        .active(move |s| {
-            let s = s.bg(move || theme().input);
-            if reduced { s } else { s.scale(motion::PRESS) }
-        })
-        .focus_visible(focus_ring)
-        .disabled_style(|s| s.opacity(0.35))
-        .child(text(label).text_size(zpx_text(14.0)).line_height(zpx_text(20.0)).font_weight(FontWeight::NORMAL).number_of_lines(1))
-        .child(icon(Icon::ChevronDown, 12.0))
 }
 
 /// The toolbar's MD icon button with a selected look: the `secondary`

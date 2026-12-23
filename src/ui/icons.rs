@@ -19,6 +19,8 @@ pub enum Icon {
     Search,
     ChevronRight,
     ChevronDown,
+    /// The search band's previous match (docs/design/search-highlight.md).
+    ChevronUp,
     Laptop,
     Cloud,
     /// Fetch: a cloud and an arrow down out of it (Refresh keeps the turning arrows).
@@ -93,6 +95,7 @@ impl Icon {
             Icon::Search => r#"<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>"#,
             Icon::ChevronRight => r#"<path d="m9 6 6 6-6 6"/>"#,
             Icon::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+            Icon::ChevronUp => r#"<path d="m6 15 6-6 6 6"/>"#,
             Icon::Laptop => r#"<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>"#,
             Icon::Cloud => r#"<path d="M7 18a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 18z"/>"#,
             Icon::CloudDown => {

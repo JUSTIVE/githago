@@ -1,38 +1,71 @@
-//! The history search (docs/design/finding-things.md, sections 5 and 9;
-//! specs/HistorySearch.tla): its query, the generation each run takes, the
-//! git it stops, and the results it shows. Searching writes nothing, so it
-//! never takes the busy gate.
+//! The history search (docs/design/search-highlight.md, specs/HistorySearch.tla):
+//! its query, the generation each run takes, the git it stops, the matches
+//! it lights and the steps to them. The history is never narrowed: a run
+//! produces the ids of its matches, and every row decides its own fill by
+//! one set lookup. Searching writes nothing, so it never takes the busy
+//! gate.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use nsh_core::prelude::*;
 
 use super::Store;
-use crate::find::{self, Author, Branches, Query};
-use crate::git::{self, Commit, Stop};
+use crate::find::{self, Branches, Query};
+use crate::git::Stop;
 use crate::ui::controls::glide;
 use crate::ui::theme::motion;
+
+/// A step this soon after the last is a held key's (or a quick tap):
+/// it lands at once, never gliding.
+const HELD_STEP: Duration = Duration::from_millis(500);
+
+/// The rows a far step reads past its match: about a viewport and more,
+/// not a page (`git::HISTORY_PAGE`).
+const FAR_MARGIN: usize = 400;
 
 /// How long typing must pause before a search runs: behaviour, not motion
 /// (it equals `motion::REVEAL_DELAY` only by coincidence).
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// What the history lists while a search shows: its commits, in history
-/// order, of one generation.
+/// The matches the history lights: the ids of one generation's run, in
+/// history order.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Results {
+pub struct Lit {
     /// The run they came from: only the newest run's land
     /// (specs/HistorySearch.tla, `NewestLands`, `NoStaleLand`).
     pub generation: u64,
     /// What was searched.
     pub query: Query,
-    pub commits: Vec<Commit>,
-    /// Older matches may follow (a page more as the list nears its end).
-    pub more: bool,
-    /// A text query's whole id list, in history order: its next pages read
-    /// from it and run no search again.
-    pub ids: Option<Arc<Vec<String>>>,
+    pub ids: Arc<Vec<String>>,
+    /// The same ids, for a row's one lookup.
+    pub set: Arc<HashSet<String>>,
+    /// Every walk has ended: the ids are the whole list, not its start.
+    pub complete: bool,
+}
+
+/// The history's scroll to a match, asked of the list.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SeekTo {
+    pub id: String,
+    /// Which step asked, so each is a change.
+    pub n: u64,
+    /// A held key's step: no glide.
+    pub instant: bool,
+}
+
+/// The newest step's target (specs/HistorySearch.tla, `Seek`).
+#[derive(Clone, Debug)]
+struct Target {
+    id: String,
+    step: u64,
+    instant: bool,
+    /// The query it is a match of: a step lands only while that query is
+    /// still the one lit (`SeekGuard`).
+    text: String,
+    /// The history read that brings its row has started.
+    loading: bool,
 }
 
 /// The runs' bookkeeping (specs/HistorySearch.tla's `gen`, `running`).
@@ -40,20 +73,20 @@ pub struct Results {
 struct Run {
     /// The generation the newest run took.
     generation: u64,
-    /// Stops the newest run's git (its page, its count, its next page):
-    /// a newer run stops it, so at most the newest runs and one being
-    /// stopped (`BoundedRunning`).
+    /// Stops the newest run's git: a newer run stops it, so at most the
+    /// newest runs and one being stopped (`BoundedRunning`).
     stop: Option<Stop>,
     /// Bumped by each keystroke: a debounce whose keystroke is not the
     /// last does nothing.
     typed: u64,
-    /// A page of the shown results is being read.
-    paging: bool,
-    /// A count that landed before its page: (generation, count).
-    count: Option<(u64, usize)>,
-    /// The list reached its end while a text search's id list was still
-    /// being read: the next page is asked for as it lands.
-    want_page: bool,
+    /// Bumped by each step to a match.
+    step: u64,
+    target: Option<Target>,
+    /// When the last step was asked: a step soon after it is a held key's.
+    stepped: Option<std::time::Instant>,
+    /// The history's limit before the first far step of this query, put
+    /// back when the query changes or the band closes.
+    base_limit: Option<usize>,
 }
 
 /// The search band's state.
@@ -63,26 +96,23 @@ pub struct Search {
     pub open: Signal<bool>,
     /// What the field holds.
     pub query: Signal<String>,
-    pub branches: Signal<Branches>,
-    pub author: Signal<Option<Author>>,
-    /// The results on screen; `None` lists the history itself.
-    pub shown: Signal<Option<Results>>,
-    /// How many of the shown results' query match in all, once its walks
-    /// (or `rev-list --count`, for chips alone) have answered; `None` while nothing is shown. Its
-    /// own signal, so the list and the graph do not rerun as it lands.
-    pub count: Signal<Option<usize>>,
-    /// A run is under way.
+    /// The matches lit, `None` while nothing is.
+    pub lit: Signal<Option<Lit>>,
+    /// A run is under way and has landed nothing yet.
     pub searching: Signal<bool>,
-    /// Why the last run failed (git's first line): the list keeps the
-    /// results it had.
+    /// Why the last run failed (git's first line): the matches it had stay lit.
     pub error: Signal<Option<SharedString>>,
+    /// A step's history read has run past `REVEAL_DELAY`.
+    pub loading: Signal<bool>,
     /// Bumped to give the field the keyboard.
     pub focus: Signal<u64>,
     /// The field has the keyboard (⌘F there closes the band).
     pub field_focused: Stored<bool>,
+    /// The history's first row in view, where a first match is looked for from.
+    pub top: Stored<usize>,
     run: Stored<Run>,
-    /// The ids each branch scope walks, for a text search (dropped with the
-    /// tab).
+    /// The ids the history's branches walk, for a text search (dropped with
+    /// the tab).
     shas: Stored<find::Shas>,
 }
 
@@ -91,14 +121,13 @@ impl Search {
         Self {
             open: signal(false),
             query: signal(String::new()),
-            branches: signal(Branches::All),
-            author: signal(None),
-            shown: signal_with(None, SignalEquals::Never),
-            count: signal(None),
+            lit: signal_with(None, SignalEquals::Never),
             searching: signal(false),
             error: signal(None),
+            loading: signal(false),
             focus: signal(0),
             field_focused: stored(false),
+            top: stored(0),
             run: stored(Run::default()),
             shas: stored(find::Shas::default()),
         }
@@ -106,12 +135,12 @@ impl Search {
 
     /// The query the band holds now (untracked).
     pub fn query_now(&self) -> Query {
-        Query { text: self.query.get_untracked(), branches: self.branches.get_untracked(), author: self.author.get_untracked() }
+        Query { text: self.query.get_untracked() }
     }
 
-    /// The query the band holds (tracked).
-    pub fn query(&self) -> Query {
-        Query { text: self.query.get(), branches: self.branches.get(), author: self.author.get() }
+    /// There is a match to step to (tracked).
+    pub fn can_step(&self) -> bool {
+        self.lit.with(|l| l.as_ref().is_some_and(|l| !l.ids.is_empty()))
     }
 
     /// A new generation: the older run's git is stopped
@@ -120,14 +149,22 @@ impl Search {
         let stop = Stop::default();
         self.run.with(|r| {
             r.generation += 1;
-            r.paging = false;
-            r.count = None;
-            r.want_page = false;
             if let Some(old) = r.stop.replace(stop.clone()) {
                 old.stop();
             }
             (r.generation, stop)
         })
+    }
+
+    /// A selection the user made lets a step still waiting for its
+    /// history read go (specs/SearchSeek.tla, `NoYank`). `land_seek`
+    /// takes its target before it selects, so its own selection finds
+    /// none.
+    pub(super) fn drop_target(&self) {
+        let had = self.run.with(|r| r.target.take().is_some());
+        if had {
+            self.loading.set(false);
+        }
     }
 
     fn is_newest(&self, generation: u64) -> bool {
@@ -161,16 +198,14 @@ impl Store {
         shas
     }
 
-    /// Starts reading the ids of the band's branch scope in the background
-    /// (off the engine thread, nothing on screen), so a sha query finds
-    /// them ready.
+    /// Starts reading the history's ids in the background (off the engine
+    /// thread, nothing on screen), so a sha query finds them ready.
     fn prefetch_shas(&self) {
-        let s = self.search();
-        let (shas, branches, root) = (self.shas(), s.branches.get_untracked(), self.root());
+        let (shas, root) = (self.shas(), self.root());
         let owner = self.owner.with(|o| *o);
         owner.run(|| {
             spawn(async move {
-                let _ = blocking(move || shas.ensure(&root, branches, &Stop::default())).await;
+                let _ = blocking(move || shas.ensure(&root, Branches::All, &Stop::default())).await;
             })
         });
     }
@@ -184,21 +219,8 @@ impl Store {
         self.run_search();
     }
 
-    /// Opens the band listing `author`'s commits on `branches`, whatever
-    /// the field holds (the Insights page's contributors).
-    pub fn search_by_author(&self, author: Author, branches: Branches) {
-        self.open_search();
-        let s = self.search();
-        batch(|| {
-            s.branches.set(branches);
-            s.author.set(Some(author));
-        });
-        self.run_search();
-    }
-
-    /// Closes the band: the query cleared, the chips back to their
-    /// defaults, the full history back with the selected commit revealed
-    /// and the keyboard in it.
+    /// Closes the band: the query cleared, nothing lit, the selection kept
+    /// on the last current match and revealed, the keyboard in the history.
     pub fn close_search(&self) {
         let s = self.search();
         if !s.open.get_untracked() {
@@ -206,14 +228,14 @@ impl Store {
         }
         glide(motion::BASE);
         s.next();
+        s.run.with(|r| r.target = None);
+        self.restore_limit();
         batch(|| {
             s.open.set(false);
             s.query.set(String::new());
-            s.branches.set(Branches::All);
-            s.author.set(None);
-            s.shown.set(None);
-            s.count.set(None);
+            s.lit.set(None);
             s.searching.set(false);
+            s.loading.set(false);
             s.error.set(None);
         });
         let focus = self.focus();
@@ -224,18 +246,24 @@ impl Store {
     }
 
     /// The field changed: the search runs once typing has paused for
-    /// [`SEARCH_DEBOUNCE`] (each keystroke restarts the wait), the shown
-    /// results staying until the new ones land.
+    /// [`SEARCH_DEBOUNCE`] (each keystroke restarts the wait), the lit
+    /// matches staying until the new ones land.
     pub fn set_search_text(&self, text: String) {
         let s = self.search();
         if s.query.with_untracked(|q| *q == text) {
             return;
         }
+        let clear = text.trim().is_empty();
         s.query.set(text);
         let typed = s.run.with(|r| {
             r.typed += 1;
             r.typed
         });
+        // Nothing to look for lights nothing at once (Esc).
+        if clear {
+            self.run_search();
+            return;
+        }
         let this = *self;
         let owner = self.owner.with(|o| *o);
         owner.run(|| {
@@ -248,47 +276,32 @@ impl Store {
         });
     }
 
-    pub fn set_search_branches(&self, branches: Branches) {
-        self.search().branches.set(branches);
-        self.prefetch_shas();
-        self.run_search();
-    }
-
-    pub fn set_search_author(&self, author: Option<Author>) {
-        self.search().author.set(author);
-        self.run_search();
-    }
-
-    /// The empty state's Clear filters: the chips back to their defaults.
-    pub fn clear_search_filters(&self) {
-        let s = self.search();
-        batch(|| {
-            s.branches.set(Branches::All);
-            s.author.set(None);
-        });
-        self.run_search();
-    }
-
     /// Runs the band's query now as a new generation, stopping the older
-    /// one's git. A query that narrows nothing shows the history itself. The shown results stay until this
-    /// run's land, and only if no newer run started meanwhile
+    /// one's git, and goes to its first match. The lit matches stay until
+    /// this run's land, and only if no newer run started meanwhile
     /// (specs/HistorySearch.tla, `Run`, `Land`).
     pub fn run_search(&self) {
-        self.run_search_reading(crate::find::FIRST_ROWS);
+        self.run_search_settling(true);
     }
 
-    /// [`Store::run_search`], its first read taking `rows` rows.
-    fn run_search_reading(&self, rows: usize) {
+    /// [`Store::run_search`]; with `settle` the selection moves to a match
+    /// when it is on none.
+    fn run_search_settling(&self, settle: bool) {
         let s = self.search();
         // A pending debounce is spent.
         s.run.with(|r| r.typed += 1);
         let query = s.query_now();
-        if !query.active() {
+        // Another query: the history is read at its plain size again.
+        if s.lit.with_untracked(|l| l.as_ref().is_some_and(|l| l.query != query)) {
+            self.restore_limit();
+        }
+        if !query.has_text() {
             s.next();
+            s.run.with(|r| r.target = None);
             batch(|| {
-                s.shown.set(None);
-                s.count.set(None);
+                s.lit.set(None);
                 s.searching.set(false);
+                s.loading.set(false);
                 s.error.set(None);
             });
             return;
@@ -298,225 +311,373 @@ impl Store {
         let root = self.root();
         let this = *self;
         let owner = self.owner.with(|o| *o);
-        let (page_root, page_query, page_stop) = (root.clone(), query.clone(), stop.clone());
-        let (count_query, count_stop) = (query.clone(), stop.clone());
         let shas = self.shas();
         owner.run(|| {
             spawn(async move {
-                // The first page, read once the walks have made the start of
-                // the list final; the walks go on to give the whole list.
-                let result = blocking(move || {
-                    let first = find::search_first(&page_root, &page_query, rows, &page_stop, &shas);
+                // The ids final so far, once the walks have made the start
+                // of the list final; the walks go on to give the whole list.
+                let (read_query, read_stop) = (query.clone(), stop.clone());
+                let first = blocking(move || {
+                    let hits = find::Hits::begin(&root, &read_query, &read_stop, &shas)?;
+                    let (ids, complete) = hits.first(find::FIRST_IDS)?;
                     #[cfg(debug_assertions)]
                     search_hold::after_read();
-                    first
+                    Ok::<_, String>((hits, ids, complete))
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
-                let (result, hits) = match result {
-                    Ok((page, hits)) => (Ok(page), hits),
-                    Err(e) => (Err(e), None),
+                let (hits, ids, complete) = match first {
+                    Ok(first) => first,
+                    Err(_) if stop.is_stopped() => return,
+                    Err(e) => return this.fail(generation, &e),
                 };
-                this.land(generation, query, result, &stop);
-                let shown = this.search().shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.generation == generation));
-                if let Some(hits) = hits
-                    && shown
-                    && this.search().is_newest(generation)
-                {
-                    let ids_stop = stop.clone();
-                    owner.run(|| {
-                        spawn(async move {
-                            match blocking(move || hits.all()).await {
-                                Ok(Ok(ids)) => this.land_ids(generation, ids),
-                                Ok(Err(e)) if !ids_stop.is_stopped() => this.fail_ids(generation, &e),
-                                _ => {}
-                            }
-                        })
-                    });
-                }
-            });
-            // A query with text counts with its id list.
-            if count_query.has_text() {
-                return;
-            }
-            spawn(async move {
-                let counted = blocking(move || find::count(&root, &count_query, &count_stop)).await;
-                if let Ok(Ok(n)) = counted {
-                    this.land_count(generation, n);
-                }
-            });
-        });
-    }
-
-    /// The walks behind a first page failed after it landed: the error
-    /// shows, and the list's end stops waiting for more.
-    fn fail_ids(&self, generation: u64, e: &str) {
-        let s = self.search();
-        if self.is_closed() || !s.is_newest(generation) {
-            return;
-        }
-        s.run.with(|r| r.want_page = false);
-        batch(|| {
-            s.shown.update(|r| {
-                if let Some(r) = r {
-                    r.more = false;
-                }
-            });
-            s.error.set(Some(first_line(e)));
-        });
-    }
-
-    /// A text query's whole id list came back after its first page: the
-    /// count is known, and the next pages read from it.
-    fn land_ids(&self, generation: u64, ids: Arc<Vec<String>>) {
-        let s = self.search();
-        if self.is_closed() || !s.is_newest(generation) {
-            return;
-        }
-        let n = ids.len();
-        let shown = s.shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.generation == generation));
-        if !shown {
-            return;
-        }
-        batch(|| {
-            s.shown.update(|r| {
-                if let Some(r) = r {
-                    r.more = n > r.commits.len();
-                    r.ids = Some(ids);
-                }
-            });
-            s.count.set(Some(n));
-        });
-        announce_for_accessibility(commits_text(n, false));
-        if s.run.with(|r| std::mem::take(&mut r.want_page)) {
-            self.search_page();
-        }
-    }
-
-    /// A run's first page came back: applied only if it is the newest
-    /// run's, checked now, as it is applied.
-    fn land(&self, generation: u64, query: Query, result: Result<find::Page, String>, stop: &Stop) {
-        let s = self.search();
-        if self.is_closed() || !s.is_newest(generation) {
-            return;
-        }
-        match result {
-            Ok(page) => {
-                let count = page.total.or_else(|| s.run.with(|r| r.count.take().filter(|(g, _)| *g == generation).map(|(_, n)| n)));
-                let n = count.unwrap_or(page.commits.len());
-                batch(|| {
-                    s.shown.set(Some(Results { generation, query, commits: page.commits, more: page.more, ids: page.ids }));
-                    s.count.set(count);
-                    s.searching.set(false);
-                    s.error.set(None);
-                });
-                // Said once the search settles, not on every keystroke.
-                if count.is_some() || !s.shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.more)) {
-                    announce_for_accessibility(commits_text(n, false));
-                }
-            }
-            Err(_) if stop.is_stopped() => {}
-            Err(e) => batch(|| {
-                s.searching.set(false);
-                s.error.set(Some(first_line(&e)));
-            }),
-        }
-    }
-
-    /// A run's count came back.
-    fn land_count(&self, generation: u64, n: usize) {
-        let s = self.search();
-        if self.is_closed() || !s.is_newest(generation) {
-            return;
-        }
-        let shown = s.shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.generation == generation));
-        if shown {
-            s.count.set(Some(n));
-            announce_for_accessibility(commits_text(n, false));
-        } else {
-            s.run.with(|r| r.count = Some((generation, n)));
-        }
-    }
-
-    /// The next page of the shown results (the list near its end): asked
-    /// of the shown generation only while it is the newest, and appended
-    /// only if it still is as it lands (specs/HistorySearch.tla, `Page`,
-    /// `PageOfSameQuery`).
-    pub(super) fn search_page(&self) {
-        let s = self.search();
-        let Some((generation, query, len, ids)) = s
-            .shown
-            .with_untracked(|r| r.as_ref().filter(|r| r.more).map(|r| (r.generation, r.query.clone(), r.commits.len(), r.ids.clone())))
-        else {
-            return;
-        };
-        let Some(stop) = s.run.with(|r| (r.generation == generation && !r.paging).then(|| r.stop.clone()).flatten()) else { return };
-        // A text search's first page came before its id list: the next page
-        // is asked for as the list lands ([`Store::land_ids`]).
-        if ids.is_none() && query.has_text() {
-            s.run.with(|r| r.want_page = true);
-            return;
-        }
-        s.run.with(|r| r.paging = true);
-        let root = self.root();
-        let this = *self;
-        let owner = self.owner.with(|o| *o);
-        owner.run(|| {
-            spawn(async move {
-                let page = blocking(move || find::search_next(&root, &query, len, git::HISTORY_PAGE, &stop, ids.as_ref())).await;
-                let s = this.search();
-                if this.is_closed() || !s.is_newest(generation) {
+                let was_empty = this.land(generation, &query, ids, complete, settle);
+                if complete || !this.search().is_newest(generation) {
                     return;
                 }
-                s.run.with(|r| r.paging = false);
-                let Ok(Ok(page)) = page else { return };
-                let same = s.shown.with_untracked(|r| r.as_ref().is_some_and(|r| r.generation == generation && r.commits.len() == len));
-                if same {
-                    s.shown.update(|r| {
-                        if let Some(r) = r {
-                            r.commits.extend(page.commits);
-                            r.more = page.more;
-                        }
-                    });
+                let ids_stop = stop.clone();
+                match blocking(move || hits.all()).await {
+                    Ok(Ok(ids)) => this.land_all(generation, ids, settle && was_empty),
+                    Ok(Err(e)) if !ids_stop.is_stopped() => this.fail(generation, &e),
+                    _ => {}
                 }
             })
         });
     }
 
-    /// After a read of the repository is applied: a search that narrows
-    /// the history runs again as a new generation; what it showed stays
-    /// until the rerun lands (specs/HistorySearch.tla, `Refresh`,
-    /// `FilterSurvivesRefresh`). The rerun of the query shown reads as many
-    /// rows as it shows, so the pages the user scrolled to stay listed
-    /// (specs/HistoryKeyStep.tla, `ResultsNotCut`), as the history's
-    /// reads keep their limit.
+    /// A run failed: the error shows, and the matches it had stay lit.
+    fn fail(&self, generation: u64, e: &str) {
+        let s = self.search();
+        if self.is_closed() || !s.is_newest(generation) {
+            return;
+        }
+        batch(|| {
+            s.searching.set(false);
+            s.error.set(Some(first_line(e)));
+        });
+    }
+
+    /// A run's first ids came back (or all of them): lit only if it is the
+    /// newest run's, checked now, as it is applied. Whether the lit list was
+    /// empty before.
+    fn land(&self, generation: u64, query: &Query, ids: Vec<String>, complete: bool, settle: bool) -> bool {
+        let s = self.search();
+        if self.is_closed() || !s.is_newest(generation) {
+            return true;
+        }
+        let n = ids.len();
+        // A rerun of the query already lit in full keeps the whole list
+        // until its own walks end (`LitNoShrink`): the start of the list
+        // would unlight every match past it.
+        let kept = !complete && s.lit.with_untracked(|l| l.as_ref().is_some_and(|l| l.complete && l.query == *query));
+        if kept {
+            batch(|| {
+                s.lit.update(|l| l.iter_mut().for_each(|l| l.generation = generation));
+                s.searching.set(false);
+                s.error.set(None);
+            });
+            return false;
+        }
+        let set: HashSet<String> = ids.iter().cloned().collect();
+        let lit = Lit { generation, query: query.clone(), ids: Arc::new(ids), set: Arc::new(set), complete };
+        batch(|| {
+            s.lit.set(Some(lit));
+            s.searching.set(false);
+            s.error.set(None);
+        });
+        self.drop_stale_target();
+        if complete {
+            announce_for_accessibility(matches_text(n, false));
+        }
+        if settle {
+            self.settle();
+        }
+        n == 0
+    }
+
+    /// The walks ended: the whole list takes the start's place.
+    fn land_all(&self, generation: u64, ids: Arc<Vec<String>>, settle: bool) {
+        let s = self.search();
+        if self.is_closed() || !s.is_newest(generation) {
+            return;
+        }
+        let n = ids.len();
+        let set: HashSet<String> = ids.iter().cloned().collect();
+        s.lit.update(|l| {
+            if let Some(l) = l.as_mut().filter(|l| l.generation == generation) {
+                l.ids = ids;
+                l.set = Arc::new(set);
+                l.complete = true;
+            }
+        });
+        announce_for_accessibility(matches_text(n, false));
+        if settle {
+            self.settle();
+        }
+    }
+
+    /// A step whose query is no longer the one lit lands nowhere
+    /// (specs/HistorySearch.tla, `SeekGuard`).
+    fn drop_stale_target(&self) {
+        let s = self.search();
+        let text = s.lit.with_untracked(|l| l.as_ref().map(|l| l.query.text().to_owned()));
+        let dropped = s.run.with(|r| {
+            let stale = r.target.as_ref().is_some_and(|t| Some(&t.text) != text.as_ref());
+            if stale {
+                r.target = None;
+            }
+            stale
+        });
+        if dropped {
+            s.loading.set(false);
+        }
+    }
+
+    /// As a query lands: the selected match stays; else the search goes to
+    /// the first match at or below the top row in view, or the last above
+    /// it when there is none below.
+    fn settle(&self) {
+        let s = self.search();
+        let Some((ids, set)) = s.lit.with_untracked(|l| l.as_ref().filter(|l| !l.ids.is_empty()).map(|l| (l.ids.clone(), l.set.clone())))
+        else {
+            return;
+        };
+        if self.selected.with_untracked(|id| id.as_ref().is_some_and(|id| set.contains(id))) {
+            return;
+        }
+        let top = s.top.with(|t| *t) as isize;
+        if let Some(id) = self.match_from(&ids, top - 1, 1) {
+            self.go_to(id, true);
+        }
+    }
+
+    /// The match after (`dir` 1) or before (-1) history row `from`,
+    /// wrapping at the ends. A match whose row is not loaded lies past
+    /// every loaded row.
+    fn match_from(&self, ids: &[String], from: isize, dir: isize) -> Option<String> {
+        self.with_listed_untracked(|c| {
+            let rows: HashMap<&str, usize> = c.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
+            if dir > 0 {
+                ids.iter().find(|id| rows.get(id.as_str()).is_none_or(|&r| r as isize > from)).or(ids.first()).cloned()
+            } else {
+                ids.iter().rev().find(|id| rows.get(id.as_str()).is_some_and(|&r| (r as isize) < from)).or(ids.last()).cloned()
+            }
+        })
+    }
+
+    /// Steps to the next (`dir` 1) or previous (-1) match: ↩ ⇧↩ ⌘G ⇧⌘G and
+    /// the band's arrows. From the selected match, the one beside it in
+    /// the list of matches; from anywhere else, the first beyond the
+    /// selected row (the top row in view with nothing selected). A held
+    /// key (`instant`) never glides.
+    pub fn step_match(&self, dir: isize, instant: bool) {
+        let s = self.search();
+        let Some((ids, set)) = s.lit.with_untracked(|l| l.as_ref().filter(|l| !l.ids.is_empty()).map(|l| (l.ids.clone(), l.set.clone())))
+        else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let held = s.run.with(|r| r.stepped.replace(now)).is_some_and(|at| now.duration_since(at) < HELD_STEP);
+        let instant = instant || held;
+        let selected = self.selected.get_untracked().filter(|id| set.contains(id));
+        let target = if let Some(p) = selected.and_then(|id| ids.iter().position(|x| *x == id)) {
+            Some(ids[(p as isize + dir).rem_euclid(ids.len() as isize) as usize].clone())
+        } else {
+            let from = self.selected_row.get_untracked().map_or_else(
+                || {
+                    let top = s.top.with(|t| *t) as isize;
+                    if dir > 0 { top - 1 } else { top }
+                },
+                |r| r as isize,
+            );
+            self.match_from(&ids, from, dir)
+        };
+        if let Some(id) = target {
+            self.go_to(id, instant);
+        }
+    }
+
+    /// Goes to match `id`: selected, its details shown, the history
+    /// scrolled to it. A match whose row is not loaded is read for first:
+    /// the history loads up to it in one read.
+    fn go_to(&self, id: String, instant: bool) {
+        // A search step is the user's newest ask: a key's step, a reveal or
+        // a stash scroll still waiting for a page lets go, as `select` does
+        // for a newer selection, so the older one cannot land over this
+        // when its page comes (specs/SearchSeekOrder.tla, NoLost).
+        self.marks.with(|m| {
+            m.pending = None;
+            m.pending_reveal = None;
+            m.pending_scroll = None;
+        });
+        let s = self.search();
+        let text = s.lit.with_untracked(|l| l.as_ref().map(|l| l.query.text().to_owned())).unwrap_or_default();
+        let step = s.run.with(|r| {
+            r.step += 1;
+            r.target = Some(Target { id: id.clone(), step: r.step, instant, text, loading: false });
+            r.step
+        });
+        s.loading.set(false);
+        if self.row_of(&id).is_some() {
+            self.land_seek(step);
+        } else {
+            self.read_for(id, step);
+        }
+    }
+
+    /// The step's row is past the loaded history: its place in the index
+    /// tells how far to read.
+    fn read_for(&self, id: String, step: u64) {
+        let (shas, root) = (self.shas(), self.root());
+        let this = *self;
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(async move {
+                let at =
+                    blocking(move || shas.ensure(&root, Branches::All, &Stop::default()).map(|ix| ix.iter().position(|x| *x == id))).await;
+                let s = this.search();
+                if this.is_closed() || !s.run.with(|r| r.target.as_ref().is_some_and(|t| t.step == step)) {
+                    return;
+                }
+                let Ok(Ok(Some(at))) = at else {
+                    s.run.with(|r| r.target = None);
+                    return;
+                };
+                s.run.with(|r| {
+                    if r.base_limit.is_none() {
+                        r.base_limit = Some(this.loads.with(|l| l.limit));
+                    }
+                });
+                if this.load_upto(at + FAR_MARGIN + 1) {
+                    s.run.with(|r| r.target.iter_mut().for_each(|t| t.loading = true));
+                    timer(Duration::from_millis(motion::REVEAL_DELAY as u64)).await;
+                    if s.run.with(|r| r.target.as_ref().is_some_and(|t| t.step == step)) {
+                        s.loading.set(true);
+                    }
+                } else {
+                    s.run.with(|r| r.target = None);
+                }
+            })
+        });
+    }
+
+    /// Puts the history's read size back to what it was before the
+    /// search's first far step, so later reads do not lay out every
+    /// commit read for it. Rows already loaded stay, and so do the
+    /// selected commit's: the limit never drops below them.
+    fn restore_limit(&self) {
+        let s = self.search();
+        let Some(base) = s.run.with(|r| r.base_limit.take()) else { return };
+        let keep = self.selected_row.get_untracked().map_or(0, |r| r + FAR_MARGIN + 1);
+        self.loads.with(|l| l.limit = l.limit.min(base.max(keep)));
+    }
+
+    /// After a read of the repository is applied: a step waiting for its
+    /// row lands now it is listed, or lets go when no read is coming
+    /// (specs/HistorySearch.tla, `SeekLoad`, `SeekLand`).
+    pub(super) fn match_landed(&self) {
+        let s = self.search();
+        let Some((id, step, loading)) = s.run.with(|r| r.target.as_ref().map(|t| (t.id.clone(), t.step, t.loading))) else { return };
+        if self.row_of(&id).is_some() {
+            self.land_seek(step);
+        } else if loading && !self.loads.with(|l| l.in_flight()) {
+            s.run.with(|r| r.target = None);
+            s.loading.set(false);
+        }
+    }
+
+    /// A step waiting on a read lets go (and the band stops reading
+    /// `Loading…`) when no read is in flight: the read it waited for
+    /// failed or was dropped (specs/SearchSeek.tla, `LoadingEnds`).
+    pub(super) fn let_go_if_idle(&self) {
+        let s = self.search();
+        let waiting = s.run.with(|r| r.target.as_ref().is_some_and(|t| t.loading));
+        if waiting && !self.loads.with(|l| l.in_flight()) {
+            s.run.with(|r| r.target = None);
+            s.loading.set(false);
+        }
+    }
+
+    /// The newest step's row is listed: selected and scrolled to, if its
+    /// query is still lit and the step still the newest
+    /// (specs/HistorySearch.tla, `SeekGuard`, `NoStaleSeek`).
+    fn land_seek(&self, step: u64) {
+        let s = self.search();
+        let Some(t) = s.run.with(|r| r.target.take_if(|t| t.step == step)) else { return };
+        s.loading.set(false);
+        let lit = s.lit.with_untracked(|l| l.as_ref().filter(|l| l.query.text() == t.text && l.set.contains(&t.id)).map(|l| l.ids.len()));
+        let Some(n) = lit else { return };
+        let at = s.lit.with_untracked(|l| l.as_ref().and_then(|l| l.ids.iter().position(|x| *x == t.id))).map_or(0, |p| p + 1);
+        batch(|| {
+            self.select_listed(t.id.clone(), false);
+            self.focus().seek.set(Some(SeekTo { id: t.id, n: step, instant: t.instant }));
+        });
+        announce_for_accessibility(format!("Match {at} of {n}"));
+    }
+
+    /// After a read of the repository is applied: a search open runs again
+    /// as a new generation; what it lit stays until the rerun lands
+    /// (specs/HistorySearch.tla, `Refresh`, `LitSurvivesRefresh`), and the
+    /// selection stays where it is.
     pub(super) fn rerun_search(&self) {
         let s = self.search();
         // The ids indexed of other ref tips are dropped.
         self.shas();
-        if s.open.get_untracked() {
-            self.prefetch_shas();
+        if !s.open.get_untracked() {
+            return;
         }
-        let query = s.query_now();
-        if s.open.get_untracked() && query.active() {
-            let shown = s.shown.with_untracked(|r| r.as_ref().filter(|r| r.query == query).map_or(0, |r| r.commits.len()));
-            self.run_search_reading(shown.max(crate::find::FIRST_ROWS));
+        self.prefetch_shas();
+        if s.query_now().has_text() {
+            self.run_search_settling(false);
         }
+    }
+
+    /// The count the band reads (tracked): `4 / 343`, `343 matches`,
+    /// `No matches`, `Searching…` once `slow`, `Loading…` while a far
+    /// match's history is read. Empty with nothing typed.
+    pub fn search_count(&self, slow: bool) -> String {
+        let s = self.search();
+        if s.error.with(Option::is_some) {
+            return "Search failed".to_owned();
+        }
+        if s.query.with(|q| q.trim().is_empty()) {
+            return String::new();
+        }
+        if s.loading.get() {
+            return "Loading…".to_owned();
+        }
+        if slow {
+            return "Searching…".to_owned();
+        }
+        let selected = self.selected.get();
+        s.lit.with(|l| {
+            let Some(l) = l else { return String::new() };
+            let (n, plus) = (l.ids.len(), !l.complete);
+            if n == 0 {
+                return "No matches".to_owned();
+            }
+            let more = if plus { "+" } else { "" };
+            match selected.filter(|id| l.set.contains(id)).and_then(|id| l.ids.iter().position(|x| *x == id)) {
+                Some(p) => format!("{} / {}{more}", crate::stats::grouped(p + 1), crate::stats::grouped(n)),
+                None => matches_text(n, plus),
+            }
+        })
     }
 }
 
-/// `14 commits`, `1 commit`, `2000+ commits` (`more`: the count has not
-/// come back and older matches may follow).
-pub fn commits_text(n: usize, more: bool) -> String {
+/// `343 matches`, `1 match`, `No matches`, `200+ matches` (`more`: the
+/// walks have not ended and later commits may match).
+pub fn matches_text(n: usize, more: bool) -> String {
     match (n, more) {
-        (n, true) => format!("{n}+ commits"),
-        (1, false) => "1 commit".to_owned(),
-        (n, false) => format!("{n} commits"),
+        (0, false) => "No matches".to_owned(),
+        (n, true) => format!("{}+ matches", crate::stats::grouped(n)),
+        (1, false) => "1 match".to_owned(),
+        (n, false) => format!("{} matches", crate::stats::grouped(n)),
     }
 }
 
-/// Debug builds only, for tests: holds the next search's first page after
-/// it has read it, so a test can type on while it is held
+/// Debug builds only, for tests: holds the next search's first ids after
+/// it has read them, so a test can type on while it is held
 /// (`tests/search.rs`). Release builds have no such hook.
 #[cfg(debug_assertions)]
 pub mod search_hold {
@@ -569,13 +730,14 @@ pub mod search_hold {
 
 #[cfg(test)]
 mod tests {
-    use super::commits_text;
+    use super::matches_text;
 
     #[test]
     fn counts() {
-        assert_eq!(commits_text(1, false), "1 commit");
-        assert_eq!(commits_text(14, false), "14 commits");
-        assert_eq!(commits_text(2000, true), "2000+ commits");
-        assert_eq!(commits_text(0, false), "0 commits");
+        assert_eq!(matches_text(1, false), "1 match");
+        assert_eq!(matches_text(14, false), "14 matches");
+        assert_eq!(matches_text(2000, true), "2,000+ matches");
+        assert_eq!(matches_text(0, false), "No matches");
+        assert_eq!(matches_text(26_445, false), "26,445 matches");
     }
 }

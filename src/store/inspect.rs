@@ -760,7 +760,7 @@ impl Store {
             self.focus().history.set(true);
             return;
         }
-        if self.search().shown.with_untracked(Option::is_some) {
+        if self.search().lit.with_untracked(Option::is_some) {
             self.search_for(id);
             return;
         }

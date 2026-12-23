@@ -426,8 +426,9 @@ fn wheels_over_a_strip_and_beside_it_in_one_hold_add_up() -> Result<(), String> 
     Ok(())
 }
 
-/// A8c: the list remounts (a search with no match, cleared); a wheel over a
-/// strip moves it from where the new list is, not by the old list's offset.
+/// A8c: a search with no match, cleared, leaves the list where it was (a
+/// search lights rows, it never remounts the list); a wheel over a strip
+/// moves it from where the list is, not by an older offset.
 #[test]
 fn a_wheel_over_a_strip_after_a_remount_starts_from_where_the_list_is() -> Result<(), String> {
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -445,7 +446,7 @@ fn a_wheel_over_a_strip_after_a_remount_starts_from_where_the_list_is() -> Resul
     run.app
         .type_text("role:searchbox[Search commits] >> nth=0", "zzzz-no-such-thing")
         .or_else(|_| run.app.type_text("label:Search commits", "zzzz-no-such-thing"))?;
-    run.app.wait_for_within("No commits match", WAIT)?;
+    run.app.wait_for_within("No matches", WAIT)?;
     run.app.press_key("escape")?;
     run.app.run_for(Duration::from_secs(1))?;
     run.shown()?;
@@ -594,7 +595,7 @@ fn there_are_no_strips_without_commits() -> Result<(), String> {
     assert!(run.app.screen().matches("id:col-edge-graph")?, "the header's grips stay");
     drop(run);
 
-    // No match.
+    // A search with no match narrows nothing: the strips stay with the commits.
     let base_b = base("nomatch");
     let dir = repository(&base_b);
     let mut run = start(&dir, &base_b, Some(0.67), true)?;
@@ -605,8 +606,8 @@ fn there_are_no_strips_without_commits() -> Result<(), String> {
     run.app
         .type_text("role:searchbox[Search commits] >> nth=0", "zzzz-no-such-thing")
         .or_else(|_| run.app.type_text("label:Search commits", "zzzz-no-such-thing"))?;
-    run.app.wait_for_within("No commits match", WAIT)?;
-    assert!(none(&run)?, "no match");
+    run.app.wait_for_within("No matches", WAIT)?;
+    assert!(!none(&run)?, "no match leaves the commits and their strips");
     drop(run);
 
     // The first read held.

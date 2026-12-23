@@ -153,15 +153,22 @@ fn insights_totals_ranges_and_authors() -> Result<(), String> {
     app.press("label:All branches")?;
     totals(&mut app, 6, 3)?;
 
-    // An author pressed: the history's search lists their commits.
+    // An author pressed: the history's search lights their commits, in the
+    // whole history.
     app.press("label:/^Alice, 3 commits/")?;
     app.wait_for_gone("id:insights", WAIT)?;
-    app.wait_for_within("label:Author: Alice", WAIT)?;
-    app.wait_until("Alice's commits only", WAIT, |s| s.shows("Ship it") && s.shows("Start") && !s.shows("Write docs"))?;
-    app.wait_for_within("text:3 commits", WAIT)?;
+    app.wait_for_within("label:Search commits", WAIT)?;
+    app.wait_for_within("text:/ \\/ 3$/", WAIT)?;
+    app.wait_until("Alice's commits lit", WAIT, |s| {
+        s.shows("Ship it")
+            && s.shows("Start")
+            && s.shows("Write docs")
+            && s.count("label:/, matches search/").is_ok_and(|n| n == 3)
+            && !s.matches("label:/^Write docs, .*matches search/").unwrap_or(true)
+    })?;
     app.press_key("escape")?;
     app.press_key("escape")?;
-    app.wait_for_gone("label:Author: Alice", WAIT)?;
+    app.wait_for_gone("label:Search commits", WAIT)?;
 
     // ⇧⌘I opens it again (as it was left), Escape closes it.
     app.press_key("mod+shift+i")?;

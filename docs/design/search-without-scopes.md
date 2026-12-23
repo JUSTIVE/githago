@@ -1,5 +1,10 @@
 # One search field, no scopes (0.1.17)
 
+> From 0.1.41 a search no longer replaces the history with its results, and the
+> branch and author chips are gone: see `docs/design/search-highlight.md`. What
+> this document says of the one field, the walks, the exact-id path and the
+> lit ink still holds.
+
 This takes the scope chip out of the history search band that
 `docs/design/finding-things.md` (sections 2, 5 and 9) introduced and
 `docs/design/search-messages-and-shas.md` (0.1.13) widened. The band no longer

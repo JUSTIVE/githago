@@ -33,7 +33,7 @@ pub use inspect::{Inspect, Lens, Return};
 pub use narrow::{Narrow, Shared};
 #[cfg(debug_assertions)]
 pub use search::search_hold;
-pub use search::{Search, commits_text};
+pub use search::{Search, SeekTo};
 
 pub use crate::settings::FileView;
 
@@ -411,8 +411,7 @@ pub struct Store {
     pub snapshot: Signal<Snapshot>,
     /// The history's commits with the stash list's entries woven in as
     /// rows of their own ([`git::weave_stashes`]); `None` while there is
-    /// none to show (no stashes, the setting off, a search's results
-    /// showing), when the snapshot's commits are the listed ones.
+    /// none to show (no stashes, the setting off), when the snapshot's commits are the listed ones.
     weaving: Stored<Weaving>,
     pub rows: Memo<Vec<Row>>,
     pub lanes: Memo<usize>,
@@ -527,6 +526,9 @@ pub struct Focusing {
     /// outside the history (a ref in the sidebar, a parent in the details)
     /// or the arrow keys.
     pub reveal: Signal<Option<String>>,
+    /// The search's step to a match: the history scrolls its row into view
+    /// (docs/design/search-highlight.md, section 7).
+    pub seek: Signal<Option<SeekTo>>,
     /// The sidebar row to focus, asked for as the read of a row's own
     /// operation lands ([`RowFocus`]); the sidebar acts on it.
     pub row: Signal<Option<RowFocus>>,
@@ -552,8 +554,7 @@ pub struct Focusing {
 
 /// How stashes are woven into the history: the listed commits with each
 /// stash's row in them (`None` while there is none to show), and whether
-/// stashes may be rows at all now (the setting is on and no search's
-/// results show). Behind one handle.
+/// stashes may be rows at all now (the setting is on). Behind one handle.
 #[derive(Clone, Copy)]
 struct Weaving {
     woven: Memo<Option<Vec<Commit>>>,
@@ -668,8 +669,8 @@ impl WipPass {
 /// How long a status pass over the worktrees stays good.
 const WIP_PASS_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A key's step waiting for a page: the step, the rows its list had, and
-/// which list it was pressed in (specs/HistoryKeyStep.tla, `pending`).
+/// A key's step waiting for a page: the step and the rows its list had
+/// (specs/HistoryKeyStep.tla, `pending`).
 #[derive(Clone, Debug, PartialEq)]
 struct KeyWait {
     step: KeyStep,
@@ -680,10 +681,6 @@ struct KeyWait {
     /// (specs/StashRows.tla, `ByAnchor`). `None`: no row (the work in
     /// progress, End).
     anchor: Option<String>,
-    /// `None`: the history; else the query whose results were listed. A
-    /// step whose list is no longer the one listed is let go, never
-    /// applied to another (`StepInOwnList`).
-    list: Option<find::Query>,
 }
 
 /// A step of the history's keys waiting for the next page: `by` rows past
@@ -701,20 +698,18 @@ impl Store {
         let snapshot = signal(Snapshot::default());
         let narrow = Narrow::new(snapshot);
         let search = Search::new();
-        // The rows the history lists: the search's results while it shows
-        // some (a one-lane column when they are limited: their parentage is
-        // not real), else the snapshot's.
+        // The rows the history lists: the snapshot's, whole while a search
+        // is open (it lights matches, it does not narrow the list).
         let prefs = use_context::<crate::prefs::Prefs>();
         let settings = prefs.map(|p| p.values);
         // Each stash on the list is a row of the history, off its base
-        // (docs/design/stash-graph.md): not while a search's results show,
-        // nor with the setting off.
-        let stash_rows = computed(move || search.shown.with(Option::is_none) && settings.is_none_or(|s| s.with(|s| s.history_stashes)));
+        // (docs/design/stash-graph.md): not with the setting off.
+        let stash_rows = computed(move || settings.is_none_or(|s| s.with(|s| s.history_stashes)));
         // So is each other worktree's uncommitted work
         // (docs/design/worktree-wip.md), above the commit it is on.
         let wips: Signal<Vec<git::WorktreeWip>> = signal(Vec::new());
         let wips_setting = computed(move || settings.is_none_or(|s| s.with(|s| s.history_worktrees)));
-        let wips_on = computed(move || search.shown.with(Option::is_none) && wips_setting.get());
+        let wips_on = computed(move || wips_setting.get());
         let woven = computed(move || {
             let stashed = if stash_rows.get() {
                 narrow.commits.with(|commits| narrow.stashes.with(|stashes| git::weave_stashes(commits, stashes, narrow.more.get())))
@@ -733,46 +728,29 @@ impl Store {
             git::probe::graph_ran(&probe_dir);
             // Lane 0 is HEAD's (docs/design/head-lane.md): kept for it in
             // the history even while its commit is on a page not yet
-            // loaded, so paging moves no lane; in a search's results only
-            // when they list it.
+            // loaded, so paging moves no lane.
             let head = narrow.head_id.get();
-            let layout = |commits: &[Commit], head: Option<&str>| {
+            let history = |commits: &[Commit]| {
+                let more = narrow.more.get();
+                let head = head.as_deref().filter(|h| more || commits.iter().any(|c| c.id == *h));
                 graph::layout_wips(
                     commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some(), c.worktree.is_some())),
                     head,
                 )
             };
-            let history = |commits: &[Commit]| {
-                let more = narrow.more.get();
-                layout(commits, head.as_deref().filter(|h| more || commits.iter().any(|c| c.id == *h)))
-            };
-            let limited = search.shown.with(|r| r.as_ref().map(|r| r.query.limited()));
-            match limited {
-                Some(true) => search.shown.with(|r| {
-                    r.as_ref().map_or_else(Vec::new, |r| r.commits.iter().map(|c| graph::Row::mark_only(c.parents.len())).collect())
-                }),
-                Some(false) => search.shown.with(|r| {
-                    r.as_ref()
-                        .map_or_else(Vec::new, |r| layout(&r.commits, head.as_deref().filter(|h| r.commits.iter().any(|c| c.id == *h))))
-                }),
-                None => woven.with(|w| match w {
-                    Some(w) => history(w),
-                    None => narrow.commits.with(|c| history(c)),
-                }),
-            }
+            woven.with(|w| match w {
+                Some(w) => history(w),
+                None => narrow.commits.with(|c| history(c)),
+            })
         });
         let lanes = computed(move || rows.with(|r| graph::width(r)).clamp(1, graph::MAX_LANES));
         let selected: Signal<Option<String>> = signal(None);
         let stash_selected: Signal<Option<String>> = signal(None);
         let listed = move |f: &mut dyn FnMut(&[Commit])| {
-            if search.shown.with(Option::is_some) {
-                search.shown.with(|r| f(r.as_ref().map_or(&[][..], |r| &r.commits)));
-            } else {
-                woven.with(|w| match w {
-                    Some(w) => f(w),
-                    None => narrow.commits.with(|c| f(c)),
-                });
-            }
+            woven.with(|w| match w {
+                Some(w) => f(w),
+                None => narrow.commits.with(|c| f(c)),
+            });
         };
         // The selected commit's row, or the selected stash's (only one of
         // them is ever set).
@@ -782,8 +760,8 @@ impl Store {
             listed(&mut |c| at = c.iter().position(|c| c.id == id));
             at
         });
-        // The selected commit: its row's, or, while the search does not
-        // list it, the history's (the details stay on the right).
+        // The selected commit: its row's, or, while its row is not listed,
+        // the history's (the details stay on the right).
         let selected_commit = computed(move || {
             let id = selected.get()?;
             let mut found = None;
@@ -797,9 +775,7 @@ impl Store {
         let inks = computed(move || {
             use crate::settings::GraphColors;
             let mode = color_by.get();
-            // Rows of a limited search are marks on one lane: no branch.
-            let limited = search.shown.with(|r| r.as_ref().is_some_and(|r| r.query.limited()));
-            if mode == GraphColors::Depth || (limited && mode == GraphColors::Branch) {
+            if mode == GraphColors::Depth {
                 return graph::Inks::Depth;
             }
             let mut out = graph::Inks::Depth;
@@ -872,6 +848,7 @@ impl Store {
             handles: stored((
                 Focusing {
                     reveal: signal_with(None, SignalEquals::Never),
+                    seek: signal_with(None, SignalEquals::Never),
                     row: signal_with(None, SignalEquals::Never),
                     history: signal_with(false, SignalEquals::Never),
                     instant: stored(false),
@@ -947,18 +924,13 @@ impl Store {
         self.handles.with(|h| h.6)
     }
 
-    /// `f` of the commits the history lists now (tracked): the search's
-    /// results while it shows some, else the snapshot's.
+    /// `f` of the commits the history lists now (tracked): the snapshot's,
+    /// with its stashes and worktrees woven in, whatever the search holds.
     pub fn with_listed<R>(&self, f: impl FnOnce(&[Commit]) -> R) -> R {
-        let search = self.search();
-        if search.shown.with(Option::is_some) {
-            search.shown.with(|r| f(r.as_ref().map_or(&[][..], |r| &r.commits)))
-        } else {
-            self.weaving.with(|w| *w).woven.with(|w| match w {
-                Some(w) => f(w),
-                None => self.narrow().commits.with(|c| f(c)),
-            })
-        }
+        self.weaving.with(|w| *w).woven.with(|w| match w {
+            Some(w) => f(w),
+            None => self.narrow().commits.with(|c| f(c)),
+        })
     }
 
     /// [`Store::with_listed`], untracked.
@@ -968,18 +940,12 @@ impl Store {
 
     /// Whether older rows may follow the listed ones (tracked).
     pub fn listed_more(&self) -> bool {
-        let search = self.search();
-        if search.shown.with(Option::is_some) {
-            search.shown.with(|r| r.as_ref().is_some_and(|r| r.more))
-        } else {
-            self.narrow().more.get()
-        }
+        self.narrow().more.get()
     }
 
-    /// The work in progress row shows: changes, and no search limiting
-    /// the list (a branch scope alone keeps it).
+    /// The work in progress row shows: there are changes.
     pub fn wip_shows(&self) -> bool {
-        self.change_count() > 0 && !self.search().shown.with(|r| r.as_ref().is_some_and(|r| r.query.limited()))
+        self.change_count() > 0
     }
 
     /// What to scroll into view or focus.
@@ -1180,15 +1146,9 @@ impl Store {
                                 this.watch_state(|w| w.baseline = signature);
                                 // The selection stays on its commit; one the
                                 // history no longer has is let go.
-                                let gone = this.selected.with_untracked(|id| {
-                                    id.as_ref().is_some_and(|id| {
-                                        !snapshot.commits.iter().any(|c| &c.id == id)
-                                            && !this
-                                                .search()
-                                                .shown
-                                                .with_untracked(|r| r.as_ref().is_some_and(|r| r.commits.iter().any(|c| &c.id == id)))
-                                    })
-                                });
+                                let gone = this
+                                    .selected
+                                    .with_untracked(|id| id.as_ref().is_some_and(|id| !snapshot.commits.iter().any(|c| &c.id == id)));
                                 if gone {
                                     this.selected.set(None);
                                 }
@@ -1268,6 +1228,7 @@ impl Store {
                                 // land (specs/HistorySearch.tla, `Refresh`).
                                 this.rerun_search();
                                 this.seek_landed();
+                                this.match_landed();
                             }
                             // A failed read is a baseline too: the watcher reads
                             // again once something changes, not on every check.
@@ -1278,6 +1239,9 @@ impl Store {
                             Err(e) => this.load_error.set(Some(e.to_string().into())),
                         }
                     }
+                    // A read that failed or was dropped lands nothing: a
+                    // step waiting on it lets go when no read is left.
+                    this.let_go_if_idle();
                     this.loading.set(in_flight);
                     this.refreshing.set(shown_in_flight);
                 });
@@ -1563,18 +1527,25 @@ impl Store {
     /// more. Asked again before that read lands, it does nothing: the
     /// limit is already past the rows (specs/HistoryPage.tla, `More`).
     pub fn load_more(&self) {
-        // The search's results page through the search
-        // (specs/HistorySearch.tla, `Page`).
-        if self.search().shown.with_untracked(Option::is_some) {
-            self.search_page();
-            return;
-        }
         let (more, len) = self.snapshot.with_untracked(|s| (s.more, s.commits.len()));
         if !more || self.loads.with(|l| l.limit) > len {
             return;
         }
         self.loads.with(|l| l.limit = len + git::HISTORY_PAGE);
         self.refresh_as(Origin::User);
+    }
+
+    /// Reads the history up to `rows` commits in one read, not page by page
+    /// (the search's step to a match not yet loaded). Whether a read that
+    /// reaches `rows` is under way: started now, or already asked for.
+    fn load_upto(&self, rows: usize) -> bool {
+        let (limit, in_flight) = self.loads.with(|l| (l.limit, l.in_flight()));
+        if limit >= rows {
+            return in_flight;
+        }
+        self.loads.with(|l| l.limit = rows);
+        self.refresh_as(Origin::User);
+        true
     }
 
     /// The error bar's Dismiss: clears both errors, then reads the
@@ -2124,6 +2095,9 @@ impl Store {
             m.pending = None;
             m.pending_scroll = None;
         });
+        // ... and a search's step waiting for its read (`land_seek` has
+        // taken its own before it selects).
+        self.search().drop_target();
         batch(|| {
             self.selected.set(id);
             self.stash().selected.set(None);
@@ -2136,6 +2110,7 @@ impl Store {
     /// progress): the stash pane on the right, its whole diff in the
     /// middle.
     pub fn select_stash(&self, id: Option<String>) {
+        self.search().drop_target();
         batch(|| {
             self.selected.set(None);
             self.hubbing().pull.set(None);
@@ -2157,6 +2132,7 @@ impl Store {
             m.pending = None;
             m.pending_scroll = None;
         });
+        self.search().drop_target();
         batch(|| {
             self.selected.set(None);
             self.hubbing().pull.set(None);
@@ -2175,7 +2151,7 @@ impl Store {
     }
 
     /// Scrolls the history to stash `id`'s row (the sidebar's press), when
-    /// stashes are rows (the setting on, no search's results showing). A
+    /// stashes are rows (the setting on). A
     /// stash is a row by its time wherever its base is, so it is there
     /// at once unless it is older than every loaded row: then pages are
     /// read only until the loaded rows reach back to its time.
@@ -2394,6 +2370,9 @@ impl Store {
         }
         if untracked(|| self.listed_more()) {
             self.marks.with(|m| m.pending_reveal = Some(id.to_owned()));
+            // A press asking for a commit not yet listed is the user's
+            // selection too (specs/SearchSeek.tla, `UserDeferred`).
+            self.search().drop_target();
             self.load_more();
         }
     }
@@ -2436,7 +2415,7 @@ impl Store {
     /// last loaded row. A step forward from the last loaded row while
     /// older ones may follow asks for the next page and waits for it: the
     /// step is applied as the page lands (specs/HistoryPage.tla). A
-    /// selected commit the search does not list counts as above the first.
+    /// selected commit that is not listed counts as above the first.
     pub fn step_selection(&self, by: isize) {
         let count = self.with_listed_untracked(<[Commit]>::len);
         if count == 0 {
@@ -2494,33 +2473,29 @@ impl Store {
         }
     }
 
-    /// Which list the history shows now: `None` the history itself, else
-    /// the query of the results shown (untracked).
-    fn listed_list(&self) -> Option<find::Query> {
-        self.search().shown.with_untracked(|r| r.as_ref().map(|r| r.query.clone()))
-    }
-
     /// A key's step waits for the next page: asked for once, the step
     /// kept (at most a page ahead), with the list it was pressed in, until
     /// that list's page lands.
     fn wait_for_page(&self, step: KeyStep, count: usize, anchor: Option<String>) {
-        let list = self.listed_list();
         self.marks.with(|m| {
-            let step = match (m.pending.as_ref().filter(|p| p.list == list).map(|p| p.step), step) {
+            let step = match (m.pending.as_ref().map(|p| p.step), step) {
                 (Some(KeyStep::By(a)), KeyStep::By(b)) => KeyStep::By((a + b).min(git::HISTORY_PAGE as isize)),
                 _ => step,
             };
-            m.pending = Some(KeyWait { step, at: count, anchor, list });
+            m.pending = Some(KeyWait { step, at: count, anchor });
         });
+        // The key's step is a selection the user asked for: a search's
+        // step still waiting for its read must not land after it
+        // (specs/SearchSeek.tla, `UserDeferred`, `NoYank`).
+        self.search().drop_target();
         self.load_more();
     }
 
     /// Applies a key's step waiting for a page once the listed rows grow
-    /// past where it was asked; lets it go once no more can follow, or
-    /// once another list shows (the search's results landing, the band
-    /// closing: specs/HistoryKeyStep.tla, `Settle`). While its list waits
-    /// at the same length with more to come (a rerun replaced it), the
-    /// page is asked for again.
+    /// past where it was asked; lets it go once no more can follow
+    /// (specs/HistoryKeyStep.tla, `Settle`). While its list waits at the
+    /// same length with more to come (a rerun replaced it), the page is
+    /// asked for again.
     fn follow_pages(&self) {
         let this = *self;
         effect(move || {
@@ -2559,10 +2534,8 @@ impl Store {
                         this.marks.with(|m| m.pending_scroll = None);
                     }
                 }
-                let Some(KeyWait { step, at, anchor, list }) = this.marks.with(|m| m.pending.clone()) else { return };
-                if list != this.listed_list() {
-                    this.marks.with(|m| m.pending = None);
-                } else if len > at {
+                let Some(KeyWait { step, at, anchor }) = this.marks.with(|m| m.pending.clone()) else { return };
+                if len > at {
                     this.marks.with(|m| m.pending = None);
                     // From the row it was pressed on, wherever it is now.
                     let from = anchor.and_then(|id| this.row_of(&id)).map_or(at as isize - 1, |r| r as isize);

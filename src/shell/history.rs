@@ -11,16 +11,16 @@ use nsh_core::prelude::*;
 
 use crate::actions::CommitAction;
 use crate::entrance;
-use crate::find::{self, Author, Branches};
+use crate::find;
 use crate::git::{Change, DiffSource, RefKind};
 use crate::graph::{self, Row, Seg};
 use crate::keymap::CommandId;
 use crate::prefs::Prefs;
 use crate::settings::{AuthorDisplay, HistoryColumns, history_cols};
-use crate::store::{Store, commits_text, store};
+use crate::store::{Store, store};
 use crate::ui::controls::{
-    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, filter_chip, hint, hint_bound,
-    icon_button, matched_text, ref_chip_interactive, ref_stack, row_button, search_field_hinted, skeleton, skeleton_bar,
+    self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, hint, hint_bound, icon_button,
+    matched_text, ref_chip_interactive, ref_stack, row_button, search_field_hinted, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::row_fit::{GAP, MARK_GAP};
@@ -357,6 +357,7 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
     let remote = store.narrow().remote_names.get();
     let sha = lit_sha(store);
     let author_q = lit(store).map(|q| q.to_lowercase());
+    let matches = store.search().lit.with(|l| l.as_ref().map(|l| l.set.clone()));
     store.with_listed(|commits| {
         let c = commits.get(index)?;
         if let Some(s) = &c.stash {
@@ -385,6 +386,9 @@ fn row_info(store: Store, index: usize) -> Option<RowInfo> {
         }
         if author_q.as_ref().is_some_and(|q| format!("{} <{}>", c.author, c.email).to_lowercase().contains(q.as_str())) {
             label.push_str(", author matches");
+        }
+        if matches.as_ref().is_some_and(|m| m.contains(&c.id)) {
+            label.push_str(", matches search");
         }
         if row.is_merge() {
             label.push_str(", merge");
@@ -1106,6 +1110,22 @@ fn commit_row(
         (if faded { t::FADED } else { 1.0 }, if glide { motion::FAST } else { 0.0 })
     });
     let faded = move |v: View| v.opacity(move || fade.get().0).transition_opacity().duration(move || fade.get().1).ease_out();
+    // The row's search fill (docs/design/search-highlight.md, section 3):
+    // one set lookup, whatever the match count. `Current` is the selected
+    // match. It washes only when this row's own state changes, never as the
+    // cell comes to show another row.
+    let found_was = stored(None::<(SharedString, controls::Found)>);
+    let found = computed(move || {
+        let (id, plain) = info.with(|i| i.as_ref().map(|i| (i.id.clone(), !i.stash && !i.wip)).unwrap_or_default());
+        let hit = plain && store.search().lit.with(|l| l.as_ref().is_some_and(|l| l.set.contains(id.as_str())));
+        let now = match (hit, hit && is_selected.get()) {
+            (false, _) => controls::Found::No,
+            (true, false) => controls::Found::Match,
+            (true, true) => controls::Found::Current,
+        };
+        let was = found_was.replace(Some((id.clone(), now)));
+        (now, was.is_some_and(|(w, f)| w == id && f != now))
+    });
     let label = move || {
         let label = info.with(|i| i.as_ref().map(|i| i.label.clone()).unwrap_or_default());
         let label = match checks.get() {
@@ -1163,6 +1183,7 @@ fn commit_row(
         // No inset ring on the selected row: the wash and the deepened band
         // mark it, with or without the keyboard.
         .child(controls::selection_fill(selected, || false).left(move || px(fit.get().refs + fit.get().graph)))
+        .child(controls::find_fill(move || found.get().0, move || found.get().1).left(move || px(fit.get().refs + fit.get().graph)))
         // The refs column, its chips against the graph; the graph, the
         // column's full width, its line running from the chips to the
         // node; then the summary.
@@ -1534,16 +1555,16 @@ fn stash_summary(info: Memo<Option<RowInfo>>, selected: impl Fn() -> bool + Copy
 
 /// What a search lights in a summary: the query's text.
 fn lit(store: Store) -> Option<String> {
-    store.search().shown.with(|r| r.as_ref().filter(|r| !r.query.text().is_empty()).map(|r| r.query.text().to_owned()))
+    store.search().lit.with(|r| r.as_ref().filter(|r| !r.query.text().is_empty()).map(|r| r.query.text().to_owned()))
 }
 
-/// What the shown results' sha query looks for in an id (lower case).
+/// What the lit query's sha query looks for in an id (lower case).
 fn lit_sha(store: Store) -> Option<String> {
-    store.search().shown.with(|r| r.as_ref().filter(|r| r.query.sha_query()).map(|r| r.query.text().to_ascii_lowercase()))
+    store.search().lit.with(|r| r.as_ref().filter(|r| r.query.sha_query()).map(|r| r.query.text().to_ascii_lowercase()))
 }
 
 /// The row's summary: with its first match lit while a search
-/// shows (same weight, so nothing reflows).
+/// is lit (same weight, so nothing reflows).
 fn summary_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
     let query = computed(move || lit(store));
     dynamic(move || match query.get() {
@@ -1563,7 +1584,7 @@ fn summary_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
     })
 }
 
-/// The row's short id: while a sha query shows, the part of the id that
+/// The row's short id: while a sha query is lit, the part of the id that
 /// matched in `foreground` (see [`find::id_window`]), still seven cells.
 fn short_view(store: Store, info: Memo<Option<RowInfo>>) -> impl IntoElement {
     let needle = computed(move || lit_sha(store));
@@ -1724,6 +1745,17 @@ fn commit_list(
             list.scroll_to_index(row as u32, percentage(if above { 0.0 } else { 1.0 }), px(0.0), false);
         }
     });
+    // The search's step to a match scrolls to its row, quickly and smoothly
+    // (docs/design/search-highlight.md, section 7).
+    let glide = stored(Glide::default());
+    let seen = stored(store.focus().seek.with_untracked(|g| g.as_ref().map(|g| g.n)));
+    effect(move || {
+        let Some(go) = store.focus().seek.get() else { return };
+        if seen.replace(Some(go.n)) == Some(go.n) {
+            return;
+        }
+        untracked(|| seek_to(store, list, scrolled, visible, glide, &go));
+    });
     let keys = KeyOptions { when: nsh_core::keymap::When::NotEditing, ..KeyOptions::default() };
     let prefs = crate::prefs::prefs();
     // Not while Settings covers the repository, a dialog, the palette, a
@@ -1832,15 +1864,6 @@ fn commit_list(
         }
     });
     let viewability = Viewability { item_visible_threshold: Some(Percentage(1.0)), ..Viewability::default() };
-    let label = move || {
-        let search = store.search();
-        let shown = search.shown.with(|r| r.as_ref().map(|r| r.commits.len()));
-        SharedString::from(match shown.map(|len| search.count.get().unwrap_or(len)) {
-            Some(1) => "History, 1 matching commit".to_owned(),
-            Some(n) => format!("History, {n} matching commits"),
-            None => "History".to_owned(),
-        })
-    };
     // The listed commits' ids, which change only when the listed commits do.
     #[cfg(debug_assertions)]
     super::scene::perf_scroll(list);
@@ -1851,7 +1874,7 @@ fn commit_list(
         .focusable(true)
         .element_ref(&me)
         .role(AccessibilityRole::List)
-        .label(label)
+        .label("History")
         .on_focus(move || focused.set(true))
         .on_blur(move || focused.set(false))
         // The list's height, for the strips to find its bottom before it
@@ -1869,6 +1892,9 @@ fn commit_list(
             .viewability(viewability)
             .on_viewable_items_change(move |v: &ViewableItems| {
                 visible.replace(v.viewable);
+                if let Some((a, _)) = v.viewable {
+                    store.search().top.replace(a);
+                }
                 top_id.replace(v.viewable.and_then(|(a, _)| store.with_listed_untracked(|c| c.get(a).map(|c| c.id.clone()))));
                 if in_view.get_untracked() != v.viewable {
                     in_view.set(v.viewable);
@@ -1894,6 +1920,8 @@ fn commit_list(
             // frame the two would otherwise coalesce and lose a step. A
             // scroll view listening only observes the wheel.
             .on_wheel(move |e: &WheelEvent| {
+                // The user wins over a glide to a match.
+                glide.with(Glide::stop);
                 let by = e.delta.points(px(untracked(|| t::zf(t::ROW_H)))).y.0;
                 scrolled.try_with(|s| {
                     if s.holding {
@@ -1913,6 +1941,12 @@ fn commit_list(
                     // target is another scroll (a trackpad, momentum, a
                     // key): it is the truth, and ends the hold.
                     let reported = e.offset.y.0;
+                    // A report off the glide's own way is the user's.
+                    glide.with(|g| {
+                        if g.path.is_some_and(|(lo, hi)| !(lo - 2.0..=hi + 2.0).contains(&reported)) {
+                            g.stop();
+                        }
+                    });
                     let landed = s.holding && (reported - s.offset).abs() < 0.5;
                     let (lo, hi) = (s.start.min(s.offset) - 0.5, s.start.max(s.offset) + 0.5);
                     let foreign = s.holding && !(lo..=hi).contains(&reported);
@@ -1948,6 +1982,104 @@ fn commit_list(
         )
 }
 
+/// A glide to a match in flight: which one is the newest (a newer step, or
+/// the user, makes the older's frames stop), and the offsets it moves the
+/// list over (a report from outside them is the user's scroll).
+#[derive(Default)]
+struct Glide {
+    flight: u64,
+    path: Option<(f32, f32)>,
+}
+
+impl Glide {
+    fn stop(&mut self) {
+        self.flight += 1;
+        self.path = None;
+    }
+}
+
+/// How far into the list a step's target row stands clear of its edges.
+const SEEK_CLEAR: usize = 2;
+
+/// Scrolls the history to the match `go` names. A row already in full view
+/// and [`SEEK_CLEAR`] rows from an edge is left where it is; else the row
+/// lands at the centre: at once for a held key and under reduced motion,
+/// else by an ease-out glide of `SEEK_NEAR` within half a viewport and
+/// `SEEK` beyond it, a far one jumping to a viewport short of it first so
+/// it is never longer.
+fn seek_to(
+    store: Store,
+    list: ElementRef,
+    scrolled: Stored<ListScroll>,
+    visible: Stored<Option<(usize, usize)>>,
+    glide: Stored<Glide>,
+    go: &crate::store::SeekTo,
+) {
+    let Some(row) = store.row_of(&go.id) else { return };
+    let flight = glide.with(|g| {
+        g.stop();
+        g.flight
+    });
+    let rows = store.with_listed_untracked(<[crate::git::Commit]>::len);
+    if let Some((a, b)) = visible.with(|v| *v)
+        && (a..=b).contains(&row)
+        && (a == 0 || row >= a + SEEK_CLEAR)
+        && (b + 1 >= rows || row + SEEK_CLEAR <= b)
+    {
+        return;
+    }
+    // The list moves on its own now: a strip wheel's hold must not roll it back.
+    let_go(scrolled);
+    let s = scrolled.with(|s| *s);
+    let (row_h, view_h) = (t::zf(t::ROW_H), s.viewport);
+    if go.instant || reduce_motion() || view_h <= 0.0 {
+        list.scroll_to_index(row as u32, percentage(0.5), px(0.0), false);
+        return;
+    }
+    let top = if s.content > 0.0 { (s.content - view_h).max(0.0) } else { f32::MAX };
+    let target = (row as f32 * row_h - (view_h - row_h) / 2.0).clamp(0.0, top);
+    let from = s.reported;
+    let dist = (target - from).abs();
+    if dist < 0.5 {
+        return;
+    }
+    let ms = if dist <= view_h / 2.0 { motion::SEEK_NEAR } else { motion::SEEK };
+    let start = if dist > view_h * motion::SEEK_REACH {
+        let jump = if target > from { target - view_h } else { target + view_h };
+        list.scroll_to_offset(px(jump), false);
+        jump
+    } else {
+        from
+    };
+    glide.with(|g| g.path = Some((start.min(target).min(from), start.max(target).max(from))));
+    glide_frames(list, glide, flight, (row, start, target, ms), nsh_core::time::now());
+}
+
+/// One frame of a glide: the offset at `at`, then the next frame; the
+/// last settles on the row itself.
+fn glide_frames(
+    list: ElementRef,
+    glide: Stored<Glide>,
+    flight: u64,
+    (row, start, target, ms): (usize, f32, f32, f32),
+    began: std::time::Instant,
+) {
+    request_animation_frame(move |at| {
+        if glide.with(|g| g.flight) != flight {
+            return;
+        }
+        let p = (at.saturating_duration_since(began).as_secs_f32() * 1000.0 / ms).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - p).powi(3);
+        list.scroll_to_offset(px(start + (target - start) * eased), false);
+        if p < 1.0 {
+            glide_frames(list, glide, flight, (row, start, target, ms), began);
+        } else {
+            list.scroll_to_index(row as u32, percentage(0.5), px(0.0), false);
+            glide.with(|g| g.path = None);
+        }
+    });
+}
+
 /// Under the last row while older commits may follow: a quiet line that
 /// the next page is coming (it loads as the list nears its end).
 fn older_commits(store: Store, fit: Fit) -> impl IntoElement {
@@ -1967,7 +2099,6 @@ enum Shows {
     Loading,
     Failed,
     Empty,
-    NoMatch,
     Commits,
 }
 
@@ -2563,7 +2694,6 @@ pub fn history() -> impl IntoElement {
     let shows = computed(move || match (store.loaded.get(), store.load_error.with(Option::is_some)) {
         (false, false) => Shows::Loading,
         (false, true) => Shows::Failed,
-        (true, _) if search.shown.with(|r| r.as_ref().is_some_and(|r| r.commits.is_empty())) => Shows::NoMatch,
         (true, _) if store.narrow().commits.with(|c| c.is_empty()) => Shows::Empty,
         _ => Shows::Commits,
     });
@@ -2636,7 +2766,6 @@ pub fn history() -> impl IntoElement {
                             empty_state("No commits yet", Type::Title, "Stage files and write a summary to make the first commit.", None)
                                 .into_element()
                         }
-                        Shows::NoMatch => no_match(store).into_element(),
                         Shows::Commits => commit_list(store, head, fit, entrance, list, scrolled).into_element(),
                     })
                 }))
@@ -2679,52 +2808,11 @@ pub fn history() -> impl IntoElement {
         })
 }
 
-/// The empty state of a search with no match: what limited it, and Clear
-/// filters while a chip is set.
-fn no_match(store: Store) -> impl IntoElement {
-    let search = store.search();
-    let hint = move || SharedString::from(search.query().nothing());
-    let chips = untracked(|| search.query().chip_set());
-    empty_state(
-        "No commits match",
-        Type::Title,
-        hint,
-        chips.then(|| controls::button("Clear filters", Variant::Default, Size::Md, move || store.clear_search_filters()).into_element()),
-    )
-}
-
-/// Opens a chip's native menu under `at`; `open` holds the chip's pressed
-/// fill until the menu closes.
-fn chip_menu(at: ElementRef, open: Signal<bool>, items: Vec<nsh_core::element::desktop::MenuItem>) {
-    spawn(async move {
-        let Some(place) = at.measure().await else { return };
-        open.set(true);
-        nsh_core::element::desktop::popup_menu_at(items, Point::new(place.page.x, place.page.y + place.frame.size.height)).await;
-        open.set(false);
-    });
-}
-
-/// The ten authors with most commits in the loaded history, with their
-/// counts.
-fn frequent_authors(store: Store) -> Vec<(String, usize)> {
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    store.snapshot.with_untracked(|s| {
-        for c in &s.commits {
-            *counts.entry(c.author.clone()).or_default() += 1;
-        }
-    });
-    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
-    list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    list.truncate(10);
-    list
-}
-
-/// The search band at the top of the history (docs/design/finding-things.md,
-/// section 2; docs/design/search-without-scopes.md): row 1 the field and
-/// Close; row 2 the branch and author chips and the count. 12 pt spine, no rule, the list's own
-/// fill; it glides the history down as it opens, its content fading in.
+/// The search band at the top of the history (docs/design/search-highlight.md,
+/// section 2): one row of 44 pt, the field from the 12 pt spine, the count
+/// `n / N`, Previous, Next and Close; no rule, the list's own fill. It
+/// glides the history down as it opens, its content fading in.
 fn search_band(store: Store) -> impl IntoElement {
-    use nsh_core::element::desktop::MenuItem;
     let search = store.search();
     let field = element_ref();
     super::palette::remember_focus(field);
@@ -2749,7 +2837,7 @@ fn search_band(store: Store) -> impl IntoElement {
             }
         });
     });
-    // ↓ or ↩ in the field: into the results, the first selected when none is.
+    // ↓ in the field: into the list, the first row selected when none is.
     let into_results = move || {
         if store.selected_row.get_untracked().is_none() {
             store.step_selection(1);
@@ -2763,7 +2851,12 @@ fn search_band(store: Store) -> impl IntoElement {
         if field_has_keys.get() {
             let keys = KeyOptions { for_focus: true, when: nsh_core::keymap::When::Always, ..KeyOptions::default() };
             on_key_with("down", keys, move |_| into_results());
-            on_key_with("enter", keys, move |_| into_results());
+            // ↩ and ⇧↩: the next and the previous match, the keyboard
+            // staying in the field. Held, they step on each auto-repeat,
+            // and `step_match` lands a quick step at once.
+            let held = KeyOptions { repeat: true, ..keys };
+            on_key_with("enter", held, move |_| store.step_match(1, false));
+            on_key_with("shift+enter", held, move |_| store.step_match(-1, false));
             // Escape in the field (the window's Escape is the field's to
             // leave): the query, then the band.
             on_key_with("escape", keys, move |_| {
@@ -2775,59 +2868,6 @@ fn search_band(store: Store) -> impl IntoElement {
             });
         }
     });
-    let loaded = move || !store.loaded.get();
-    let (branch_at, author_at) = (element_ref(), element_ref());
-    let (branch_open, author_open) = (signal(false), signal(false));
-    let branch_label = move || match search.branches.get() {
-        Branches::Current => SharedString::from(format!("Current branch ({})", store.head_name())),
-        b => SharedString::from(b.name()),
-    };
-    let branch_chip = filter_chip(
-        move || SharedString::from(search.branches.get().name()),
-        move || SharedString::from(format!("Branches: {}", branch_label())),
-        move || search.branches.get() != Branches::All,
-        branch_open,
-        loaded,
-        move || {
-            let now = search.branches.get_untracked();
-            let head = untracked(|| store.head_name());
-            let items = Branches::ALL
-                .iter()
-                .map(|&b| {
-                    let label = if b == Branches::Current { format!("Current branch ({head})") } else { b.name().to_owned() };
-                    MenuItem::new(label).checked(b == now).on_select(move || store.set_search_branches(b))
-                })
-                .collect();
-            chip_menu(branch_at, branch_open, items);
-        },
-    )
-    .element_ref(&branch_at);
-    let author_name = move || search.author.with(|a| a.as_ref().map_or_else(|| "Anyone".to_owned(), |a| a.name.clone()));
-    let author_chip = filter_chip(
-        move || SharedString::from(author_name()),
-        move || SharedString::from(format!("Author: {}", author_name())),
-        move || search.author.with(Option::is_some),
-        author_open,
-        loaded,
-        move || {
-            let now = search.author.get_untracked();
-            let mut items = vec![
-                MenuItem::new("Anyone").checked(now.is_none()).on_select(move || store.set_search_author(None)),
-                MenuItem::separator(),
-            ];
-            for (name, n) in frequent_authors(store) {
-                let chosen = now.as_ref() == Some(&Author::named(name.as_str()));
-                let pick = name.clone();
-                items.push(
-                    MenuItem::new(format!("{name} · {n}"))
-                        .checked(chosen)
-                        .on_select(move || store.set_search_author(Some(Author::named(pick.as_str())))),
-                );
-            }
-            chip_menu(author_at, author_open, items);
-        },
-    )
-    .element_ref(&author_at);
     // `Searching…` only once a run has gone on for 150 ms.
     let slow = signal(false);
     effect(move || {
@@ -2841,27 +2881,27 @@ fn search_band(store: Store) -> impl IntoElement {
             });
         }
     });
-    let count = move || {
-        if search.error.with(Option::is_some) {
-            return SharedString::from("Search failed");
-        }
-        if slow.get() {
-            return SharedString::from("Searching…");
-        }
-        let count = search.count.get();
-        SharedString::from(search.shown.with(|r| match (r, count) {
-            (Some(_), Some(n)) => commits_text(n, false),
-            (Some(r), None) => commits_text(r.commits.len(), r.more),
-            (None, _) => String::new(),
-        }))
+    let count = move || SharedString::from(store.search_count(slow.get()));
+    // The count's box is at least as wide as `N / N` for the digits the
+    // total has (tabular figures are all one width), so stepping from
+    // `9 /` to `10 /` never moves the field.
+    let room = move || {
+        let n = crate::stats::grouped(search.lit.with(|l| l.as_ref().map_or(0, |l| l.ids.len())));
+        let digits = n.chars().filter(char::is_ascii_digit).count() as f32;
+        let commas = (n.len() as f32) - digits;
+        px(t::zf(2.0 * (digits * COUNT_DIGIT + commas * COUNT_COMMA) + COUNT_SLASH))
     };
     let failure = move || search.error.get().map(|e| e.to_string());
     let arrive = motion().entering(motion::fade());
+    let step = move |glyph: Icon, label: &'static str, id: CommandId, dir: isize| {
+        controls::with_hint_bound(
+            icon_button(glyph, label, move || store.step_match(dir, false)).disabled(move || !search.can_step()),
+            move || SharedString::from(crate::prefs::hinted(label, id)),
+        )
+    };
     view()
         .px(zpx(12.0))
-        .pt(zpx(8.0))
-        .pb(zpx(8.0))
-        .gap(zpx(8.0))
+        .py(zpx(8.0))
         .flex_shrink_0()
         .bg(move || theme().background)
         .role(AccessibilityRole::Group)
@@ -2871,30 +2911,42 @@ fn search_band(store: Store) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap(zpx(8.0))
-                .child(search_field_hinted(
-                    || SharedString::from("Search commits"),
-                    || SharedString::from("Search commits"),
-                    || Some(SharedString::from("Finds commits by message, sha, author or path")),
-                    move || search.query.get(),
-                    move |t| store.set_search_text(t),
-                    field,
-                ))
-                .child(icon_button(Icon::Close, "Close search", move || store.close_search())),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(zpx(4.0))
-                .child(branch_chip)
-                .child(author_chip)
-                .child(view().flex_1())
-                .child(Type::Meta.apply(text(count)).tabular_nums().flex_shrink_0().number_of_lines(1)),
+                .child(
+                    search_field_hinted(
+                        || SharedString::from("Search commits"),
+                        || SharedString::from("Search commits"),
+                        || Some(SharedString::from("Highlights commits by message, sha, author or path. Return goes to the next.")),
+                        move || search.query.get(),
+                        move |t| store.set_search_text(t),
+                        field,
+                    )
+                    .flex_1()
+                    .min_w(zpx(120.0)),
+                )
+                .child(
+                    Type::Meta
+                        .apply(text(count))
+                        .tabular_nums()
+                        .number_of_lines(1)
+                        .text_right()
+                        .min_w(room)
+                        .flex_shrink_0()
+                        .ml(zpx(8.0))
+                        .style_when(move || count().is_empty(), Styled::hidden),
+                )
+                .child(step(Icon::ChevronUp, "Previous match", CommandId::FindPrevious, -1).ml(zpx(8.0)))
+                .child(step(Icon::ChevronDown, "Next match", CommandId::FindNext, 1).ml(zpx(2.0)))
+                .child(icon_button(Icon::Close, "Close search", move || store.close_search()).ml(zpx(8.0))),
         )
         .child(field_error(failure))
 }
+
+/// What the count's room reserves per figure (points at 100 %, Meta's
+/// tabular digits with a little to spare), per thousands comma, and for the
+/// ` / ` between the two numbers.
+const COUNT_DIGIT: f32 = 7.6;
+const COUNT_COMMA: f32 = 3.6;
+const COUNT_SLASH: f32 = 11.0;
 
 /// How long a search runs before the count says `Searching…`.
 const SEARCH_SLOW: Duration = Duration::from_millis(motion::REVEAL_DELAY as u64);

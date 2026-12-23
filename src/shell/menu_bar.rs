@@ -60,6 +60,7 @@ pub(super) fn state(ws: Workspace, prefs: Prefs) -> MenuState {
         rail_collapsed: prefs.get(|s| s.rail_collapsed),
         zoom: commands::Zoom(prefs.get(|s| s.zoom)),
         pull: prefs.get(|s| s.pull),
+        find: store.is_some_and(|s| s.search().open.get() && s.search().can_step()),
         changes: store.map_or(0, |s| s.change_count()),
         newest_stash: store.and_then(|s| s.newest_stash()).map(|s| s.label()),
         upstream: store.is_some_and(|s| s.snapshot.with(|s| s.local.iter().any(|r| r.is_head && r.upstream.is_some() && !r.track.gone))),
@@ -144,6 +145,11 @@ pub fn run(ws: Workspace, prefs: Prefs, command: Command) {
                 }
             }
         }
+        Command::FindNext | Command::FindPrevious => {
+            if let Some(s) = store.filter(|s| s.search().open.get_untracked()) {
+                s.step_match(if command == Command::FindNext { 1 } else { -1 }, false);
+            }
+        }
         Command::FileHistory | Command::Blame => {
             let lens = if command == Command::Blame { crate::store::Lens::Blame } else { crate::store::Lens::History };
             if let Some(s) = store
@@ -225,7 +231,9 @@ pub fn menu_bar() {
                 if desktop && n == 0 && commands::carried_by_menu(*k) {
                     continue;
                 }
-                let options = KeyOptions { when: commands::when_of(*id), ..KeyOptions::default() };
+                // ⌘G held steps on each auto-repeat (a held step lands at once).
+                let repeat = matches!(command, Command::FindNext | Command::FindPrevious);
+                let options = KeyOptions { when: commands::when_of(*id), repeat, ..KeyOptions::default() };
                 on_key_with(&crate::keymap::binding(*k), options, move |_| {
                     let menus = untracked(|| commands::menu_bar(&state(ws, prefs)));
                     if commands::enabled(&menus, command) {

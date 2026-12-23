@@ -71,11 +71,13 @@ fn an_authors_row_lists_every_commit_under_their_email() -> Result<(), String> {
 
     app.press("label:/^Ann Lee, 3 commits/")?;
     app.wait_for_gone("id:insights", WAIT)?;
-    app.wait_for_within("label:Author: Ann Lee", WAIT)?;
-    app.wait_until("every commit under the e-mail, Annabel's left out", WAIT, |s| {
-        s.shows("Ship it") && s.shows("Polish it") && s.shows("Early work") && !s.shows("Another idea")
+    app.wait_for_within("label:Search commits", WAIT)?;
+    app.wait_for_within("text:/ \\/ 3$/", WAIT)?;
+    app.wait_until("every commit under the e-mail lit, Annabel's left out", WAIT, |s| {
+        s.count("label:/, matches search/").is_ok_and(|n| n == 3)
+            && s.shows("Another idea")
+            && !s.matches("label:/^Another idea, .*matches search/").unwrap_or(true)
     })?;
-    app.wait_for_within("text:3 commits", WAIT)?;
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

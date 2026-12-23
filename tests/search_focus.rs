@@ -71,14 +71,15 @@ fn command_f_focuses_the_search_field() -> Result<(), String> {
     for k in ["d", "o", "c", "s"] {
         app.press_key(k)?;
     }
-    app.wait_for_gone("Fix cache bug", WAIT)?;
-    assert!(app.screen().matches("Write docs")?, "the query 'docs' kept its commit");
+    app.wait_for_within("text:1 / 1", WAIT)?;
+    assert!(app.screen().matches("label:/^Write docs, .*matches search/")?, "the query 'docs' lit its commit");
+    assert!(app.screen().shows("Fix cache bug"), "the history keeps every row");
 
     // Already open, the keyboard in the list: ⌘F takes it back to the field.
     app.press("Write docs")?;
     app.press_key("mod+f")?;
     app.press_key("x")?;
-    app.wait_for_within("No commits match", WAIT)?;
+    app.wait_for_within("No matches", WAIT)?;
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }

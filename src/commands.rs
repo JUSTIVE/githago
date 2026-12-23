@@ -62,6 +62,10 @@ pub enum Command {
     Palette,
     /// View ▸ Search History (⌘F): the history's search band.
     SearchHistory,
+    /// View ▸ Find Next (⌘G) and Find Previous (⇧⌘G): the next or previous
+    /// match of the open search (docs/design/search-highlight.md, section 6).
+    FindNext,
+    FindPrevious,
     /// View ▸ Collapse (or Expand) Repositories (⌃⌘S): the rail folds to
     /// its tabs' marks, or unfolds.
     ToggleRail,
@@ -157,6 +161,8 @@ pub struct MenuState {
     /// The file the window is about (a single file's diff, the file
     /// view): File History and Blame act on it.
     pub file: Option<FileSubject>,
+    /// The history search has a match to step to (Find Next and Previous).
+    pub find: bool,
     /// The keys of the commands (docs/design/shortcuts.md): the user's.
     pub keymap: Keymap,
     /// A shortcut is being recorded: no item holds a key, so the recorder
@@ -213,6 +219,8 @@ pub fn id_of(command: Command) -> Option<CommandId> {
         Command::ZoomIn => CommandId::ZoomIn,
         Command::ZoomOut => CommandId::ZoomOut,
         Command::SearchHistory => CommandId::SearchHistory,
+        Command::FindNext => CommandId::FindNext,
+        Command::FindPrevious => CommandId::FindPrevious,
         Command::FileHistory => CommandId::FileHistory,
         Command::Blame => CommandId::Blame,
         Command::Insights => CommandId::Insights,
@@ -250,6 +258,8 @@ pub fn command_of(id: CommandId) -> Option<Command> {
         CommandId::ZoomIn => Command::ZoomIn,
         CommandId::ZoomOut => Command::ZoomOut,
         CommandId::SearchHistory => Command::SearchHistory,
+        CommandId::FindNext => Command::FindNext,
+        CommandId::FindPrevious => Command::FindPrevious,
         CommandId::FileHistory => Command::FileHistory,
         CommandId::Blame => Command::Blame,
         CommandId::Insights => Command::Insights,
@@ -465,6 +475,8 @@ fn view(state: &MenuState, browsing: bool) -> Vec<Item> {
         keyed(state, "Zoom Out", Command::ZoomOut, zoom::smaller(state.zoom.0).is_some()),
         Item::Separator,
         keyed(state, "Search History", Command::SearchHistory, browsing),
+        keyed(state, "Find Next", Command::FindNext, browsing && state.find),
+        keyed(state, "Find Previous", Command::FindPrevious, browsing && state.find),
         keyed(state, history, Command::FileHistory, file),
         keyed(state, blame, Command::Blame, file),
         keyed(state, "Insights", Command::Insights, browsing),

@@ -411,6 +411,18 @@ pub fn rail_hover() -> AdaptiveColor {
 pub fn selection() -> AdaptiveColor {
     theme().selection()
 }
+/// A history row the search matches, while the band is open
+/// (docs/design/search-highlight.md §4): a pale amber, apart from every
+/// accent's `selection`, under which muted ink keeps at least 3.6:1.
+pub fn find_match() -> AdaptiveColor {
+    token("find-match")
+}
+/// The match the search points at (the selected row, when it matches):
+/// a step deeper than [`find_match`] in the same hue, like a browser's
+/// current find.
+pub fn find_current() -> AdaptiveColor {
+    token("find-current")
+}
 /// A sidebar row's hover, and the sidebar's Filter field's fill: a step
 /// above the sidebar's fill (`sidebar`) and below a selected row's
 /// (`sidebar_accent`), in the shown repository's hue once its accent
@@ -1078,6 +1090,14 @@ pub mod motion {
     /// How long a load runs before its skeleton or "Loading…" shows, so a
     /// fast read never flashes one.
     pub const REVEAL_DELAY: f32 = 150.0;
+    /// The search's scroll to a match (docs/design/search-highlight.md §7):
+    /// a short hop within a screen takes [`SEEK_NEAR`], anything further
+    /// [`SEEK`], never longer however far the match is (a far one jumps to
+    /// a screen short of it first, then glides the last screen).
+    pub const SEEK: f32 = FAST;
+    pub const SEEK_NEAR: f32 = INSTANT;
+    /// The furthest a seek glides, in viewports: beyond it the rest is a jump.
+    pub const SEEK_REACH: f32 = 1.0;
     /// The delay between the steps of a wave (Settings' sections).
     pub const STAGGER: f32 = 40.0;
     /// The history's entrance on the first read: the graph draws down the

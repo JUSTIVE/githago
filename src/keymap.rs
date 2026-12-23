@@ -107,6 +107,8 @@ commands! {
     ZoomIn => ("view.zoom-in", "Zoom In", View, Global, ["mod+=", "mod+shift+="]),
     ZoomOut => ("view.zoom-out", "Zoom Out", View, Global, ["mod+-"]),
     SearchHistory => ("view.search-history", "Search History", View, Global, ["mod+f"]),
+    FindNext => ("view.find-next", "Find Next", View, Global, ["mod+g"]),
+    FindPrevious => ("view.find-previous", "Find Previous", View, Global, ["shift+mod+g"]),
     FilterBranches => ("view.filter-branches", "Filter Branches", View, Global, ["alt+mod+f"]),
     SidebarBranches => ("view.sidebar-branches", "Show Branches", View, Global, ["alt+mod+1"]),
     SidebarWorktrees => ("view.sidebar-worktrees", "Show Worktrees", View, Global, ["alt+mod+2"]),
