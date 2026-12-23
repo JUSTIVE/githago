@@ -937,11 +937,23 @@ fn chips_view(
             let k = kind(d.kind);
             let name = d.name.clone();
             let head = d.head;
+            let menu_name = name.clone();
             let chip = ref_chip_interactive(k, &d.name, lane, head, d.remote_too, move || {
                 if !head && matches!(k, ChipKind::Local | ChipKind::Remote) {
                     checkout_chip(store, cid.clone(), k, name.clone());
                 }
             });
+            // A branch's chip opens the branch's menu (Solo, Merge…), not
+            // the commit's.
+            let chip = match k {
+                ChipKind::Local => chip.on_context_menu(move |e: &ContextMenuEvent| {
+                    super::branch_menu::open(store, &menu_name, e.page_position);
+                }),
+                ChipKind::Remote => chip.on_context_menu(move |e: &ContextMenuEvent| {
+                    super::branch_menu::open_remote(store, &menu_name, e.page_position);
+                }),
+                _ => chip,
+            };
             // A worktree's chip tells where it is and what it is on.
             let chip = if k == ChipKind::Worktree {
                 let tip = store.with_listed_untracked(|c| {
@@ -2738,6 +2750,7 @@ pub fn history() -> impl IntoElement {
         .min_w(px(0.0))
         .bg(move || theme().background)
         .child(when(move || search.open.get(), move || search_band(store)))
+        .child(when(move || search.solo.with(Option::is_some), move || solo_band(store)))
         .child(column_header(store, edges, fit))
         .child(
             view()
@@ -2939,6 +2952,33 @@ fn search_band(store: Store) -> impl IntoElement {
                 .child(icon_button(Icon::Close, "Close search", move || store.close_search()).ml(zpx(8.0))),
         )
         .child(field_error(failure))
+}
+
+/// The soloed branch's band over the history (docs/design/branch-solo.md):
+/// `Solo: <branch>` in a removable chip, its ✕ leaving it. Under the
+/// search band when that is open (its own bottom is the gap); 12 pt spine,
+/// the list's own fill.
+fn solo_band(store: Store) -> impl IntoElement {
+    let search = store.search();
+    let name = move || search.solo.with(|s| s.as_ref().map(|s| s.name.clone()).unwrap_or_default());
+    let arrive = motion().entering(motion::fade());
+    view()
+        .flex_row()
+        .items_center()
+        .px(zpx(12.0))
+        .pt(zpx(8.0))
+        .style_when(move || search.open.get(), |s| s.pt(px(0.0)))
+        .pb(zpx(8.0))
+        .flex_shrink_0()
+        .bg(move || theme().background)
+        .bind_motion(&arrive)
+        .child(controls::removable_chip(
+            Icon::Branch,
+            move || SharedString::from(format!("Solo: {}", name())),
+            move || SharedString::from(format!("Solo branch: {}", name())),
+            move || SharedString::from(format!("Leave solo {}", name())),
+            move || store.leave_solo(),
+        ))
 }
 
 /// What the count's room reserves per figure (points at 100 %, Meta's

@@ -1,7 +1,8 @@
 //! A LOCAL branch's menu (right-click or ⌃↩ on its row) and the branch
 //! dialogs it shares with the toolbar's Branch (A7,
 //! docs/design/everyday-git-1.md): checkout, new branch, rename, delete
-//! (a second, red confirm when commits would be lost), upstream.
+//! (a second, red confirm when commits would be lost), upstream; and Solo
+//! (docs/design/branch-solo.md), on REMOTE branches' menus too.
 
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -13,6 +14,7 @@ use nsh_core::{
 };
 
 use crate::actions::CommitAction;
+use crate::find::Solo;
 use crate::git::{self, BranchOp, Ref, RefName};
 use crate::store::{Check, Prompt, PromptField, Store};
 
@@ -267,6 +269,19 @@ pub fn merge_item(store: Store, other: &str) -> MenuItem {
         .on_select(move || confirm_merge(store, other.clone()))
 }
 
+/// The menu item that solos `solo` (docs/design/branch-solo.md): the
+/// history lists only its commits. Ticked while it is the soloed branch;
+/// choosing it then leaves it.
+pub fn solo_item(store: Store, solo: Solo) -> MenuItem {
+    solo_item_named(store, format!("Solo {}", solo.name), solo)
+}
+
+/// [`solo_item`] read as `label` (a submenu's entry names the branch alone).
+pub fn solo_item_named(store: Store, label: String, solo: Solo) -> MenuItem {
+    let on = store.search().solo.with_untracked(|now| now.as_ref() == Some(&solo));
+    MenuItem::new(label).checked(on).disabled(!store.loaded.get_untracked()).on_select(move || store.solo(solo.clone()))
+}
+
 /// The Upstream submenu: the remote branches of the same name first, then
 /// the rest alphabetically, then Unset.
 fn upstream_items(store: Store, branch: &Ref, busy: bool) -> Vec<MenuItem> {
@@ -310,6 +325,7 @@ fn items(store: Store, branch: &Ref) -> Vec<MenuItem> {
         let (name, target) = (name.clone(), branch.target.clone());
         move || super::commit_menu::checkout(store, target.clone(), name.clone(), CommitAction::CheckoutBranch(name.clone()))
     })];
+    menu.push(solo_item(store, Solo::local(name.clone())));
     menu.push(MenuItem::separator());
     menu.push(MenuItem::new(format!("New branch from {name}…")).disabled(busy).on_select({
         let name = name.clone();
@@ -330,9 +346,11 @@ fn items(store: Store, branch: &Ref) -> Vec<MenuItem> {
     menu
 }
 
-/// Opens REMOTE branch `name`'s menu at `at`: Merge it into HEAD's branch.
+/// Opens REMOTE branch `name`'s menu at `at`: Solo it, Merge it into
+/// HEAD's branch.
 pub fn open_remote(store: Store, name: &str, at: Point<Points>) {
-    let menu = popup_menu_at(vec![merge_item(store, name)], at);
+    let items = vec![solo_item(store, Solo::remote(name)), MenuItem::separator(), merge_item(store, name)];
+    let menu = popup_menu_at(items, at);
     spawn(async move {
         menu.await;
     });

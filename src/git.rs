@@ -381,6 +381,41 @@ pub struct Snapshot {
     /// so a repository opened mid-merge shows its banner from the first
     /// read, at no git process when nothing is under way.
     pub operation: Option<crate::operation::Operation>,
+    /// The branch the history was read for alone
+    /// (docs/design/branch-solo.md): `commits` are the commits its tip
+    /// reaches. `None`: every branch, remote branch, tag and HEAD.
+    pub solo: Option<Solo>,
+}
+
+/// A branch the history is narrowed to (docs/design/branch-solo.md): only
+/// the commits its tip reaches are listed. A local branch or a remote one,
+/// told apart by where its ref lives, since a local name may hold a slash.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Solo {
+    /// `main`, `origin/main`.
+    pub name: String,
+    pub remote: bool,
+}
+
+impl Solo {
+    pub fn local(name: impl Into<String>) -> Self {
+        Self { name: name.into(), remote: false }
+    }
+
+    pub fn remote(name: impl Into<String>) -> Self {
+        Self { name: name.into(), remote: true }
+    }
+
+    /// Its full ref (`refs/heads/main`), what `git log` walks.
+    pub fn rev(&self) -> String {
+        if self.remote { format!("refs/remotes/{}", self.name) } else { format!("refs/heads/{}", self.name) }
+    }
+
+    /// Its ref is among the snapshot's branches.
+    pub fn exists_in(&self, snapshot: &Snapshot) -> bool {
+        let refs = if self.remote { &snapshot.remote } else { &snapshot.local };
+        refs.iter().any(|r| r.name == self.name)
+    }
 }
 
 impl Snapshot {
@@ -433,6 +468,12 @@ impl Snapshot {
     /// `None` when the directories could not be resolved or another git
     /// was writing the index.
     pub fn load_signed(dir: &Path, limit: usize) -> (Result<Self, String>, Option<u64>) {
+        Self::load_signed_solo(dir, limit, None)
+    }
+
+    /// [`Snapshot::load_signed`], the history that of `solo` alone when
+    /// given (docs/design/branch-solo.md).
+    pub fn load_signed_solo(dir: &Path, limit: usize, solo: Option<&Solo>) -> (Result<Self, String>, Option<u64>) {
         #[cfg(debug_assertions)]
         probe::loaded(dir);
         let top = match git(dir, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]) {
@@ -444,11 +485,11 @@ impl Snapshot {
         let git_dir = lines.next().unwrap_or_else(|| root.join(".git"));
         let common_dir = lines.next().unwrap_or_else(|| git_dir.clone());
         let signature = signature(&git_dir, &common_dir);
-        (Self::read(root, git_dir, common_dir, limit), signature)
+        (Self::read(root, git_dir, common_dir, limit, solo), signature)
     }
 
     /// The six reads of [`Snapshot::load_signed`], at once.
-    fn read(root: PathBuf, git_dir: PathBuf, common_dir: PathBuf, limit: usize) -> Result<Self, String> {
+    fn read(root: PathBuf, git_dir: PathBuf, common_dir: PathBuf, limit: usize, solo: Option<&Solo>) -> Result<Self, String> {
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let n = limit.max(1).to_string();
         let at = root.as_path();
@@ -456,8 +497,19 @@ impl Snapshot {
             let head = s.spawn(|| git(at, &["symbolic-ref", "--quiet", "--short", "HEAD"]));
             let head_id = s.spawn(|| git(at, &["rev-parse", "--verify", "--quiet", "HEAD"]));
             let log = s.spawn(|| {
-                git(at, &["log", "--branches", "--remotes", "--tags", "HEAD", "--topo-order", "-n", &n, LOG_FORMAT])
-                    .map(|out| parse_log(&out))
+                // A soloed branch's tip alone; else the history's own set.
+                let rev = solo.map(Solo::rev);
+                let revs: Vec<&str> = match &rev {
+                    Some(rev) => vec![rev.as_str()],
+                    None => vec!["--branches", "--remotes", "--tags", "HEAD"],
+                };
+                let mut args = vec!["log"];
+                args.extend(revs);
+                args.extend(["--topo-order", "-n", &n, LOG_FORMAT]);
+                if rev.is_some() {
+                    args.push("--");
+                }
+                git(at, &args).map(|out| parse_log(&out))
             });
             let status = s.spawn(|| {
                 // The changed files' stat data, taken after the status
@@ -509,6 +561,7 @@ impl Snapshot {
             stashes,
             worktrees,
             operation,
+            solo: solo.cloned(),
         })
     }
 }

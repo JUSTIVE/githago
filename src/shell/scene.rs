@@ -6,6 +6,7 @@
 //! | `history` (or unset) | the history and the work in progress |
 //! | `history-branch`, `history-author` | the history with Graph colors set to Branch or Author for the run (docs/design/graph-colors.md) |
 //! | `history-authors-picked`, `history-authors-menu` | the two authors with most commits in the loaded history highlighted, the other rows faded; `-menu` with the AUTHOR header's list open (docs/design/author-highlight.md) |
+//! | `history-solo`, `history-solo-search` | the first local branch that is not HEAD's soloed: its commits alone, `Solo: <branch>` over the history; `-search` with `fix` searched in it (docs/design/branch-solo.md) |
 //! | `history-col-hot` | the history with the graph column's edge lit, as when the pointer rests on it in the body: its header grip in the accent |
 //! | `commit` | the newest commit selected, its details on the right |
 //! | `diff` | the first changed file's diff, or else the newest commit's |
@@ -308,6 +309,19 @@ pub fn apply(store: Store) {
         "sidebar-stashes" => store.sidebar().tab.set(crate::store::SidebarTab::Stashes),
         "sidebar-github" => store.sidebar().tab.set(crate::store::SidebarTab::GitHub),
         "commit" | "flight-scroll" => store.select_row(Some(0)),
+        // A branch soloed (docs/design/branch-solo.md): the first local
+        // branch that is not HEAD's, else HEAD's; `-search` with `fix`
+        // searched in it.
+        "history-solo" | "history-solo-search" => {
+            let name =
+                store.snapshot.with_untracked(|s| s.local.iter().find(|r| !r.is_head).or_else(|| s.local.first()).map(|r| r.name.clone()));
+            if let Some(name) = name {
+                store.solo(crate::find::Solo::local(name));
+            }
+            if scene == "history-solo-search" {
+                set_timeout(Duration::from_millis(1500), move || store.search_for("fix".to_owned()));
+            }
+        }
         // The search band with `GITHAGO_SCENE_SEARCH` (default `cache`)
         // typed, the matches lit; `-next` steps to the next match 2.5 s
         // later, `-far` to the previous one (a wrap to the last match, in

@@ -12,8 +12,8 @@ use std::time::Duration;
 use nsh_core::prelude::*;
 
 use super::Store;
-use crate::find::{self, Branches, Query};
-use crate::git::Stop;
+use crate::find::{self, Branches, Query, Solo};
+use crate::git::{HISTORY_PAGE, Stop};
 use crate::ui::controls::glide;
 use crate::ui::theme::motion;
 
@@ -89,6 +89,20 @@ struct Run {
     base_limit: Option<usize>,
 }
 
+/// What soloing a branch set aside, for leaving it
+/// (docs/design/branch-solo.md).
+#[derive(Default)]
+struct Aside {
+    /// The selected commit when the branch was soloed: a read of the
+    /// branch alone lets it go when the branch does not reach it, and
+    /// leaving solo selects it again.
+    kept: Option<String>,
+    /// The history's read size before solo, put back as it is left.
+    limit: Option<usize>,
+    /// The selected row is scrolled into view once the next read lands.
+    reveal: bool,
+}
+
 /// The search band's state.
 #[derive(Clone, Copy)]
 pub struct Search {
@@ -110,6 +124,10 @@ pub struct Search {
     pub field_focused: Stored<bool>,
     /// The history's first row in view, where a first match is looked for from.
     pub top: Stored<usize>,
+    /// The branch the history is soloed to (docs/design/branch-solo.md):
+    /// the next read lists only its commits, the band or not.
+    pub solo: Signal<Option<Solo>>,
+    aside: Stored<Aside>,
     run: Stored<Run>,
     /// The ids the history's branches walk, for a text search (dropped with
     /// the tab).
@@ -128,14 +146,16 @@ impl Search {
             focus: signal(0),
             field_focused: stored(false),
             top: stored(0),
+            solo: signal(None),
+            aside: stored(Aside::default()),
             run: stored(Run::default()),
             shas: stored(find::Shas::default()),
         }
     }
 
-    /// The query the band holds now (untracked).
-    pub fn query_now(&self) -> Query {
-        Query { text: self.query.get_untracked() }
+    /// The query the band holds now (untracked), over `branches`.
+    pub fn query_now(&self, branches: Branches) -> Query {
+        Query { text: self.query.get_untracked(), branches }
     }
 
     /// There is a match to step to (tracked).
@@ -198,14 +218,22 @@ impl Store {
         shas
     }
 
+    /// What the listed history walks: every branch, or the soloed one's
+    /// ref (docs/design/branch-solo.md). The search looks in it alone, so
+    /// its matches, count and far reads are of the rows the history can
+    /// list.
+    fn branches(&self) -> Branches {
+        self.snapshot.with_untracked(Branches::of)
+    }
+
     /// Starts reading the history's ids in the background (off the engine
     /// thread, nothing on screen), so a sha query finds them ready.
     fn prefetch_shas(&self) {
-        let (shas, root) = (self.shas(), self.root());
+        let (shas, root, branches) = (self.shas(), self.root(), self.branches());
         let owner = self.owner.with(|o| *o);
         owner.run(|| {
             spawn(async move {
-                let _ = blocking(move || shas.ensure(&root, Branches::All, &Stop::default())).await;
+                let _ = blocking(move || shas.ensure(&root, branches, &Stop::default())).await;
             })
         });
     }
@@ -276,7 +304,91 @@ impl Store {
         });
     }
 
+    /// Solos `solo` (docs/design/branch-solo.md): the history is read again
+    /// as the commits its tip reaches alone, from its first page, with or
+    /// without the band, until it is left. Another branch soloed takes its
+    /// place; the same one again leaves it. The history shown stays until
+    /// the read lands.
+    pub fn solo(&self, solo: Solo) {
+        let s = self.search();
+        if s.solo.with_untracked(|now| now.as_ref() == Some(&solo)) {
+            self.leave_solo();
+            return;
+        }
+        let first = s.solo.with_untracked(Option::is_none);
+        let selected = self.selected.get_untracked();
+        let limit = self.loads.with(|l| l.limit);
+        s.aside.with(|a| {
+            if first {
+                a.kept = selected;
+                a.limit = Some(limit);
+            } else if selected.is_some() {
+                a.kept = selected;
+            }
+            a.reveal = true;
+        });
+        s.solo.set(Some(solo));
+        self.loads.with(|l| l.limit = HISTORY_PAGE);
+        self.reread_listed();
+    }
+
+    /// Leaves the soloed branch: the whole history is read again at the
+    /// size it had, the commit selected before (or now) kept selected and
+    /// scrolled into view as it lands, the keyboard in the list.
+    pub fn leave_solo(&self) {
+        let s = self.search();
+        if s.solo.with_untracked(Option::is_none) {
+            return;
+        }
+        let selected = self.selected.get_untracked();
+        let limit = s.aside.with(|a| {
+            if selected.is_some() {
+                a.kept = selected;
+            }
+            a.reveal = true;
+            a.limit.take()
+        });
+        s.solo.set(None);
+        if let Some(limit) = limit {
+            self.loads.with(|l| l.limit = l.limit.max(limit));
+        }
+        self.reread_listed();
+        self.focus().history.set(true);
+    }
+
+    /// After a read is applied: a soloed branch that is gone is left; a
+    /// read of the solo asked for brings back the commit set aside and
+    /// scrolls the selection into view.
+    pub(super) fn solo_landed(&self) {
+        let s = self.search();
+        let (listed, gone) =
+            self.snapshot.with_untracked(|snap| (snap.solo.clone(), snap.solo.as_ref().is_some_and(|solo| !solo.exists_in(snap))));
+        if gone {
+            self.leave_solo();
+            return;
+        }
+        if listed != s.solo.get_untracked() {
+            return;
+        }
+        let Some(kept) = s.aside.with(|a| std::mem::take(&mut a.reveal).then(|| a.kept.clone())) else { return };
+        if listed.is_none() {
+            s.aside.with(|a| a.kept = None);
+        }
+        let now = self.selected.get_untracked();
+        match (now, kept) {
+            (Some(id), _) => self.focus().reveal.set(Some(id)),
+            (None, Some(id)) if listed.is_none() => self.select_and_reveal(&id),
+            (None, Some(id)) => {
+                if self.row_of(&id).is_some() {
+                    self.select_and_reveal(&id);
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
     /// Runs the band's query now as a new generation, stopping the older
+    /// one's git, and goes to its first match.    /// Runs the band's query now as a new generation, stopping the older
     /// one's git, and goes to its first match. The lit matches stay until
     /// this run's land, and only if no newer run started meanwhile
     /// (specs/HistorySearch.tla, `Run`, `Land`).
@@ -290,7 +402,7 @@ impl Store {
         let s = self.search();
         // A pending debounce is spent.
         s.run.with(|r| r.typed += 1);
-        let query = s.query_now();
+        let query = s.query_now(self.branches());
         // Another query: the history is read at its plain size again.
         if s.lit.with_untracked(|l| l.as_ref().is_some_and(|l| l.query != query)) {
             self.restore_limit();
@@ -528,13 +640,12 @@ impl Store {
     /// The step's row is past the loaded history: its place in the index
     /// tells how far to read.
     fn read_for(&self, id: String, step: u64) {
-        let (shas, root) = (self.shas(), self.root());
+        let (shas, root, branches) = (self.shas(), self.root(), self.branches());
         let this = *self;
         let owner = self.owner.with(|o| *o);
         owner.run(|| {
             spawn(async move {
-                let at =
-                    blocking(move || shas.ensure(&root, Branches::All, &Stop::default()).map(|ix| ix.iter().position(|x| *x == id))).await;
+                let at = blocking(move || shas.ensure(&root, branches, &Stop::default()).map(|ix| ix.iter().position(|x| *x == id))).await;
                 let s = this.search();
                 if this.is_closed() || !s.run.with(|r| r.target.as_ref().is_some_and(|t| t.step == step)) {
                     return;
@@ -627,7 +738,7 @@ impl Store {
             return;
         }
         self.prefetch_shas();
-        if s.query_now().has_text() {
+        if s.query_now(Branches::All).has_text() {
             self.run_search_settling(false);
         }
     }

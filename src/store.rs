@@ -704,12 +704,13 @@ impl Store {
         let settings = prefs.map(|p| p.values);
         // Each stash on the list is a row of the history, off its base
         // (docs/design/stash-graph.md): not with the setting off.
-        let stash_rows = computed(move || settings.is_none_or(|s| s.with(|s| s.history_stashes)));
+        // A soloed branch's history has none (docs/design/branch-solo.md).
+        let stash_rows = computed(move || narrow.solo.with(Option::is_none) && settings.is_none_or(|s| s.with(|s| s.history_stashes)));
         // So is each other worktree's uncommitted work
         // (docs/design/worktree-wip.md), above the commit it is on.
         let wips: Signal<Vec<git::WorktreeWip>> = signal(Vec::new());
         let wips_setting = computed(move || settings.is_none_or(|s| s.with(|s| s.history_worktrees)));
-        let wips_on = computed(move || wips_setting.get());
+        let wips_on = computed(move || narrow.solo.with(Option::is_none) && wips_setting.get());
         let woven = computed(move || {
             let stashed = if stash_rows.get() {
                 narrow.commits.with(|commits| narrow.stashes.with(|stashes| git::weave_stashes(commits, stashes, narrow.more.get())))
@@ -729,10 +730,18 @@ impl Store {
             // Lane 0 is HEAD's (docs/design/head-lane.md): kept for it in
             // the history even while its commit is on a page not yet
             // loaded, so paging moves no lane.
+            // A soloed branch's lane 0 is its own first-parent line
+            // (docs/design/branch-solo.md): its tip, the first row of a
+            // walk from it alone.
             let head = narrow.head_id.get();
+            let soloed = narrow.solo.with(Option::is_some);
             let history = |commits: &[Commit]| {
                 let more = narrow.more.get();
-                let head = head.as_deref().filter(|h| more || commits.iter().any(|c| c.id == *h));
+                let head = if soloed {
+                    commits.first().map(|c| c.id.as_str())
+                } else {
+                    head.as_deref().filter(|h| more || commits.iter().any(|c| c.id == *h))
+                };
                 graph::layout_wips(
                     commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some(), c.worktree.is_some())),
                     head,
@@ -943,9 +952,14 @@ impl Store {
         self.narrow().more.get()
     }
 
-    /// The work in progress row shows: there are changes.
+    /// The work in progress row shows: there are changes, and the history
+    /// is not soloed to a branch other than HEAD's
+    /// (docs/design/branch-solo.md).
     pub fn wip_shows(&self) -> bool {
         self.change_count() > 0
+            && self.narrow().solo.with(|solo| {
+                solo.as_ref().is_none_or(|solo| !solo.remote && self.snapshot.with(|s| s.head.as_deref() == Some(solo.name.as_str())))
+            })
     }
 
     /// What to scroll into view or focus.
@@ -1080,6 +1094,12 @@ impl Store {
         self.wake_checks();
     }
 
+    /// The history read again for what it lists now (a branch soloed or
+    /// left, docs/design/branch-solo.md): its rows glide as it lands.
+    fn reread_listed(&self) {
+        self.refresh_as(Origin::Glide);
+    }
+
     /// [`Store::refresh`], started by `origin`. The `.git` signature is
     /// taken on the load's thread right before it reads, the first load
     /// too ([`Snapshot::load_signed`] resolves the git directories first),
@@ -1103,6 +1123,8 @@ impl Store {
         let watcher = origin == Origin::Watcher;
         let dir = self.dir.with(|d| d.clone());
         let (limit, generation) = self.loads.with(|l| (l.limit, l.start(watcher)));
+        // The history of the soloed branch alone (docs/design/branch-solo.md).
+        let solo = self.search().solo.get_untracked();
         #[cfg(debug_assertions)]
         if watcher {
             git::probe::watched(&dir);
@@ -1117,7 +1139,7 @@ impl Store {
         owner.run(|| {
             spawn(async move {
                 let result = blocking(move || {
-                    let (snapshot, signature) = Snapshot::load_signed(&dir, limit);
+                    let (snapshot, signature) = Snapshot::load_signed_solo(&dir, limit, solo.as_ref());
                     #[cfg(debug_assertions)]
                     load_hold::after_read();
                     (snapshot, signature)
@@ -1229,6 +1251,7 @@ impl Store {
                                 this.rerun_search();
                                 this.seek_landed();
                                 this.match_landed();
+                                this.solo_landed();
                             }
                             // A failed read is a baseline too: the watcher reads
                             // again once something changes, not on every check.
@@ -2569,7 +2592,8 @@ impl Store {
     /// selection, then its focused hunk, then closes the diff, else the
     /// file view, else clears the search's query, then closes its band,
     /// else brings the keyboard back from the details to the history, else
-    /// closes the PR pane, else lets go of the stash, then the selection
+    /// leaves a soloed branch, else closes the PR pane, else lets go of the
+    /// stash, then the selection
     /// (docs/design/finding-things.md, section 6). `close_prompt` and
     /// `close_diff` are how those leave (they play their exits).
     pub fn step_back(&self, close_prompt: impl FnOnce(), close_diff: impl FnOnce()) {
@@ -2600,6 +2624,10 @@ impl Store {
             // Into the details with ↩: back to the same row of the history.
             focus.in_details.replace(false);
             focus.history.set(true);
+        } else if search.solo.with_untracked(Option::is_some) {
+            // A soloed branch is left before the selection is
+            // (docs/design/branch-solo.md), the selected row kept in view.
+            self.leave_solo();
         } else if self.hubbing().pull.with_untracked(Option::is_some) {
             self.select_pull(None);
         } else if self.stash().selected.with_untracked(Option::is_some) {

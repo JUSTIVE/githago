@@ -10,20 +10,89 @@ use std::time::Duration;
 
 use crate::git::{self, Commit, FileChange, Stop};
 
+pub use crate::git::Solo;
+
 /// What an id index walks: the history's own set (every branch, remote
-/// branch and tag, and HEAD), so an index position is a history position
-/// (docs/design/search-highlight.md, section 5). It keys the index's slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// branch and tag, and HEAD), or the one branch it is soloed to (its full
+/// ref, docs/design/branch-solo.md), so an index position is a history
+/// position (docs/design/search-highlight.md, section 5). It keys the
+/// index's slot.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum Branches {
     #[default]
     All,
+    Solo(String),
+}
+
+impl Branches {
+    /// What the history `snapshot` lists walks.
+    pub fn of(snapshot: &git::Snapshot) -> Self {
+        snapshot.solo.as_ref().map_or(Branches::All, |s| Branches::Solo(s.rev()))
+    }
 }
 
 /// One search: the field's text, found in messages, ids, authors and paths
-/// at once.
+/// at once, over the history's revisions (`branches`: the soloed branch's
+/// alone while one is).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Query {
     pub text: String,
+    pub branches: Branches,
+}
+
+/// The branches a commit's menu offers to solo (docs/design/branch-solo.md,
+/// section 3). The branches at the commit come first, all of them: HEAD's
+/// branch, the other local ones, then the remote ones. A commit no branch
+/// is at offers one, from `containing` (the branches whose tip reaches it,
+/// local and remote, in ref order): HEAD's branch when it holds the
+/// commit, else the first local one, else the first remote one. None: the
+/// commit is on no branch.
+pub fn solo_candidates(
+    id: &str,
+    head: Option<&str>,
+    local: &[git::Ref],
+    remote: &[git::Ref],
+    containing: Option<&(Vec<String>, Vec<String>)>,
+) -> Vec<Solo> {
+    let is_head = |name: &str| head == Some(name);
+    let mut at: Vec<Solo> = local.iter().filter(|r| r.target == id && is_head(&r.name)).map(|r| Solo::local(&r.name)).collect();
+    at.extend(local.iter().filter(|r| r.target == id && !is_head(&r.name)).map(|r| Solo::local(&r.name)));
+    at.extend(remote.iter().filter(|r| r.target == id).map(|r| Solo::remote(&r.name)));
+    if !at.is_empty() {
+        return at;
+    }
+    let Some((local, remote)) = containing else { return Vec::new() };
+    let pick = local.iter().find(|n| is_head(n)).or_else(|| local.first()).map(Solo::local).or_else(|| remote.first().map(Solo::remote));
+    pick.into_iter().collect()
+}
+
+/// The local and remote branches whose tip reaches `id`
+/// (`for-each-ref --contains`), by name, in ref order.
+///
+/// # Errors
+///
+/// git's reason.
+pub fn branches_containing(root: &Path, id: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let out = git::git_stoppable(
+        root,
+        &["for-each-ref", "--contains", id, "--format=%(refname)", "refs/heads", "refs/remotes"],
+        &Stop::default(),
+    )?;
+    Ok(parse_containing(&out))
+}
+
+fn parse_containing(out: &str) -> (Vec<String>, Vec<String>) {
+    let (mut local, mut remote) = (Vec::new(), Vec::new());
+    for line in out.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("refs/heads/") {
+            local.push(name.to_owned());
+        } else if let Some(name) = line.strip_prefix("refs/remotes/")
+            && !name.ends_with("/HEAD")
+        {
+            remote.push(name.to_owned());
+        }
+    }
+    (local, remote)
 }
 
 /// The fewest hex digits that also look for the text in ids: 4-digit hex
@@ -150,7 +219,7 @@ impl Hits {
     ///
     /// git's reason (the index's), or `Stopped.`.
     pub fn begin(root: &Path, query: &Query, stop: &Stop, shas: &Shas) -> Result<Hits, String> {
-        let (index, tips) = shas.ensure_at(root, Branches::All, stop)?;
+        let (index, tips) = shas.ensure_at(root, query.branches.clone(), stop)?;
         let shared = Arc::new(Shared { walks: Mutex::new(Walks::default()), changed: Condvar::new() });
         let hits = Hits { shared, index: index.clone(), stop: stop.clone() };
         let stream = |ids: Vec<String>, done: bool, ordered: bool| Stream { ids, done, failed: None, ordered };
@@ -364,10 +433,12 @@ impl Tips {
         h.finish()
     }
 
-    /// The ids `branches` walks (`Branches::revs`, as ids), one per line.
-    fn of_scope(&self, branches: Branches) -> String {
+    /// The ids `branches` walks (`Branches::revs`, as ids; a soloed
+    /// branch's ref), one per line.
+    fn of_scope(&self, branches: &Branches) -> String {
         let groups: &[&[String]] = match branches {
             Branches::All => &[&self.local, &self.remote, &self.tags],
+            Branches::Solo(rev) => return format!("{rev}\n"),
         };
         let head = self.head.as_slice();
         groups.iter().copied().chain([head]).flatten().fold(String::new(), |mut out, id| {
@@ -430,11 +501,11 @@ impl Shas {
             let mut s = locked(&self.0);
             let (epoch, tips) = (s.epoch, s.tips.clone());
             match s.slots.get(&branches) {
-                Some(Slot::Ready(ids)) => return Ok((ids.clone(), tips.of_scope(branches))),
+                Some(Slot::Ready(ids)) => return Ok((ids.clone(), tips.of_scope(&branches))),
                 Some(Slot::Building(b)) => (b.clone(), None, tips),
                 None => {
                     let b = Arc::new(Build::default());
-                    s.slots.insert(branches, Slot::Building(b.clone()));
+                    s.slots.insert(branches.clone(), Slot::Building(b.clone()));
                     (b, Some(epoch), tips)
                 }
             }
@@ -443,7 +514,7 @@ impl Shas {
             let mut done = locked(&build.done);
             loop {
                 if let Some(result) = done.clone() {
-                    return result.map(|ids| (ids, tips.of_scope(branches)));
+                    return result.map(|ids| (ids, tips.of_scope(&branches)));
                 }
                 if stop.is_stopped() {
                     return Err("Stopped.".to_owned());
@@ -451,13 +522,13 @@ impl Shas {
                 done = build.finished.wait_timeout(done, Duration::from_millis(20)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
             }
         };
-        let result = read_index(root, &tips.of_scope(branches));
+        let result = read_index(root, &tips.of_scope(&branches));
         {
             let mut s = locked(&self.0);
             if s.epoch == epoch {
                 match &result {
                     Ok(ids) => {
-                        s.slots.insert(branches, Slot::Ready(ids.clone()));
+                        s.slots.insert(branches.clone(), Slot::Ready(ids.clone()));
                     }
                     Err(_) => {
                         s.slots.remove(&branches);
@@ -467,7 +538,7 @@ impl Shas {
         }
         *locked(&build.done) = Some(result.clone());
         build.finished.notify_all();
-        result.map(|ids| (ids, tips.of_scope(branches)))
+        result.map(|ids| (ids, tips.of_scope(&branches)))
     }
 }
 
@@ -824,17 +895,17 @@ mod tests {
 
     #[test]
     fn message_author_and_path_queries_never_become_options() {
-        let q = Query { text: "--all".into() };
+        let q = Query { text: "--all".into(), ..Query::default() };
         let message = q.walk_args(Half::Message);
         assert!(message.contains(&"--grep=--all".to_owned()), "{message:?}");
         assert!(message.contains(&"--fixed-strings".to_owned()));
         assert!(message.contains(&"--regexp-ignore-case".to_owned()));
         assert!(!message.contains(&"--all".to_owned()));
         assert_eq!(message.last().map(String::as_str), Some("--"));
-        let q = Query { text: "Ben".into() };
+        let q = Query { text: "Ben".into(), ..Query::default() };
         assert!(q.walk_args(Half::Author).contains(&"--author=Ben".to_owned()));
         assert!(!q.walk_args(Half::Author).iter().any(|a| a.starts_with("--format")));
-        let q = Query { text: "-rf".into() };
+        let q = Query { text: "-rf".into(), ..Query::default() };
         let args = q.walk_args(Half::Path);
         assert_eq!(args.last().map(String::as_str), Some(":(literal,icase)-rf"));
         assert_eq!(args[args.len() - 2], "--");
@@ -842,7 +913,7 @@ mod tests {
 
     #[test]
     fn what_counts_as_a_sha_query() {
-        let q = |text: &str| Query { text: text.into() };
+        let q = |text: &str| Query { text: text.into(), ..Query::default() };
         assert!(!q("cafe").sha_query(), "4 hex characters are a word");
         assert!(q("cafe1").sha_query());
         assert!(q(" ADDED ").sha_query());
@@ -876,8 +947,72 @@ mod tests {
 
     /// The whole hit list of `text`: begin, then every walk to its end.
     fn hits_of(dir: &Path, text: &str, shas: &Shas) -> Vec<String> {
-        let q = Query { text: text.into() };
+        let q = Query { text: text.into(), ..Query::default() };
         Hits::begin(dir, &q, &Stop::default(), shas).unwrap().all().unwrap().iter().cloned().collect()
+    }
+
+    fn branch(name: &str, target: &str) -> git::Ref {
+        git::Ref { name: name.to_owned(), target: target.to_owned(), is_head: false, upstream: None, track: git::Track::default() }
+    }
+
+    #[test]
+    fn solo_offers_the_branches_at_the_commit_head_first() {
+        let local = [branch("a", "c1"), branch("main", "c1"), branch("b", "c2")];
+        let remote = [branch("origin/main", "c1")];
+        let got = solo_candidates("c1", Some("main"), &local, &remote, None);
+        assert_eq!(got, [Solo::local("main"), Solo::local("a"), Solo::remote("origin/main")]);
+    }
+
+    #[test]
+    fn solo_of_a_commit_no_branch_is_at_picks_one_that_reaches_it() {
+        let local = [branch("main", "c9")];
+        let both = (vec!["a".to_owned(), "main".to_owned()], vec!["origin/x".to_owned()]);
+        assert_eq!(solo_candidates("c1", Some("main"), &local, &[], Some(&both)), [Solo::local("main")]);
+        assert_eq!(solo_candidates("c1", Some("other"), &local, &[], Some(&both)), [Solo::local("a")]);
+        let remote_only = (Vec::new(), vec!["origin/x".to_owned()]);
+        assert_eq!(solo_candidates("c1", None, &local, &[], Some(&remote_only)), [Solo::remote("origin/x")]);
+        assert!(solo_candidates("c1", None, &local, &[], Some(&(Vec::new(), Vec::new()))).is_empty());
+        assert!(solo_candidates("c1", None, &local, &[], None).is_empty());
+    }
+
+    #[test]
+    fn containing_refs_part_into_local_and_remote() {
+        let out = "refs/heads/main\nrefs/heads/feat/x\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main\n";
+        assert_eq!(parse_containing(out), (vec!["main".to_owned(), "feat/x".to_owned()], vec!["origin/main".to_owned()]));
+        assert_eq!(Solo::local("origin/x").rev(), "refs/heads/origin/x");
+        assert_eq!(Solo::remote("origin/x").rev(), "refs/remotes/origin/x");
+    }
+
+    /// A soloed history lists only its branch's commits, and its index
+    /// walks the same ones in the same order: a search over it finds only
+    /// them (docs/design/branch-solo.md, section 2).
+    #[test]
+    fn a_soloed_history_and_its_index_are_the_branch_alone() {
+        let (dir, git) = scratch("solo", false);
+        git(&["init", "--quiet", "-b", "main"]);
+        git(&["config", "user.name", "Ann"]);
+        git(&["config", "user.email", "ann@e"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "decaf base"]);
+        git(&["switch", "--quiet", "-c", "topic"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "decaf topic"]);
+        git(&["switch", "--quiet", "main"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "decaf main"]);
+        let solo = Solo::local("topic");
+        let snapshot = git::Snapshot::load_signed_solo(&dir, 100, Some(&solo)).0.unwrap();
+        let listed: Vec<&str> = snapshot.commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(listed, ["decaf topic", "decaf base"]);
+        assert_eq!(snapshot.solo.as_ref(), Some(&solo));
+        let shas = Shas::default();
+        shas.retarget(&snapshot);
+        let scope = Branches::of(&snapshot);
+        let index = shas.ensure(&dir, scope.clone(), &Stop::default()).unwrap();
+        let ids: Vec<&str> = snapshot.commits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(index.iter().map(String::as_str).collect::<Vec<_>>(), ids);
+        let q = Query { text: "decaf".into(), branches: scope };
+        let hits: Vec<String> = Hits::begin(&dir, &q, &Stop::default(), &shas).unwrap().all().unwrap().iter().cloned().collect();
+        assert_eq!(hits, ids);
+        assert_eq!(hits_of(&dir, "decaf", &shas).len(), 3, "the whole history's search still finds all");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A scratch repository: `git` runs in it, with every commit at one
@@ -928,7 +1063,7 @@ mod tests {
         let all = hits_of(&dir, "decaf", &shas);
         assert_eq!(all.len(), 4, "{all:?}");
         // The first ids are the whole list's start.
-        let q = Query { text: "decaf".into() };
+        let q = Query { text: "decaf".into(), ..Query::default() };
         let hits = Hits::begin(&dir, &q, &Stop::default(), &shas).unwrap();
         let (first, _) = hits.first(2).unwrap();
         assert_eq!(first[..], all[..first.len()]);
@@ -1104,7 +1239,7 @@ mod tests {
             v[v.len() / 2]
         };
         for text in queries {
-            let q = Query { text: text.into() };
+            let q = Query { text: text.into(), ..Query::default() };
             let (mut first, mut counted) = (Vec::new(), Vec::new());
             for _ in 0..10 {
                 let t = std::time::Instant::now();

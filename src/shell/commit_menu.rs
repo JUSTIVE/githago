@@ -1,5 +1,6 @@
 //! The history's context menu: the native menu of what can be done with a
-//! commit, opened by a right click on its row.
+//! commit, opened by a right click on its row. Its Solo narrows the history
+//! to the commit's branch (docs/design/branch-solo.md).
 
 use std::rc::Rc;
 
@@ -11,6 +12,7 @@ use nsh_core::{
 };
 
 use crate::actions::{self, CommitAction, ResetMode};
+use crate::find::{self, Solo};
 use crate::git::{Commit, DiffSource, RefName};
 use crate::store::{Prompt, PromptField, Store};
 
@@ -21,17 +23,29 @@ struct Facts {
     /// The commits on HEAD after this one: what a reset, rebase or
     /// rewrite of it touches.
     after: usize,
+    /// The branches Solo offers (`find::solo_candidates`).
+    solo: Vec<Solo>,
 }
 
 /// Opens the menu for `commit` at `at` (the window's coordinates).
 pub fn open(store: Store, commit: Commit, at: Point<Points>) {
     let root = store.snapshot.with_untracked(|s| s.root.clone());
     let id = commit.id.clone();
+    // The branches at the commit are known; the ones that reach it are
+    // asked of git only when none is at it.
+    let (head, local, remote) = store.snapshot.with_untracked(|s| (s.head.clone(), s.local.clone(), s.remote.clone()));
+    let at_commit = find::solo_candidates(&id, head.as_deref(), &local, &remote, None);
     spawn(async move {
         let facts = blocking(move || Facts {
             rewritable: actions::rewritable(&root, &id),
             url: actions::commit_url(&root, &id),
             after: actions::commits_after(&root, &id).unwrap_or(0),
+            solo: if at_commit.is_empty() {
+                let containing = find::branches_containing(&root, &id).ok();
+                find::solo_candidates(&id, head.as_deref(), &local, &remote, containing.as_ref())
+            } else {
+                at_commit
+            },
         })
         .await;
         let Ok(facts) = facts else { return };
@@ -153,6 +167,17 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
         } else {
             menu.extend(items);
         }
+    }
+    menu.push(MenuItem::separator());
+    // Solo the commit's branch (docs/design/branch-solo.md): the one
+    // branch found, or a submenu of the branches at the commit.
+    match facts.solo.as_slice() {
+        [] => menu.push(MenuItem::new("Solo branch").disabled(true)),
+        [one] => menu.push(super::branch_menu::solo_item(store, one.clone())),
+        many => menu.push(MenuItem::submenu(
+            "Solo branch",
+            many.iter().map(|b| super::branch_menu::solo_item_named(store, b.name.clone(), b.clone())).collect::<Vec<_>>(),
+        )),
     }
     menu.push(MenuItem::separator());
     menu.push(MenuItem::new("Create worktree from this commit").on_select(act(CommitAction::CreateWorktree)));

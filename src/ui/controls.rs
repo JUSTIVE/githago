@@ -4391,6 +4391,63 @@ pub fn search_field_with(
         .child(view().absolute().right(zpx(2.0)).style_when(move || value().is_empty(), Styled::hidden).child(clear))
 }
 
+/// A chip that names what narrows the list and takes itself away (SM 24,
+/// docs/design/branch-solo.md): a set [`filter_chip`]'s `secondary` fill
+/// and `foreground` text, a 12 pt `glyph` in `muted_foreground` before
+/// `label`, then a 20 pt ✕ (12 pt glyph, muted) whose hover washes `input`
+/// and lights the glyph, pressed at `PRESS_ICON`; it calls `on_remove`.
+/// Screen readers hear the chip as `name` and the ✕ as `remove`.
+pub fn removable_chip(
+    glyph: Icon,
+    label: impl Fn() -> SharedString + 'static,
+    name: impl Fn() -> SharedString + 'static,
+    remove: impl Fn() -> SharedString + 'static,
+    on_remove: impl Fn() + 'static,
+) -> View {
+    let close = base_button()
+        .accessibility_label(remove)
+        .items_center()
+        .justify_center()
+        .size(zpx(20.0))
+        .flex_shrink_0()
+        .rounded(radius::sm)
+        .cursor_pointer()
+        .text_color(move || theme().muted_foreground)
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::INSTANT })
+        .hover(move |s| s.bg(move || theme().input).text_color(move || theme().foreground))
+        .active(move |s| s.bg(move || theme().input).scale(press(motion::PRESS_ICON)))
+        .focus_visible(focus_ring)
+        .on_press(on_remove)
+        .child(icon(Icon::Close, 12.0));
+    view()
+        .role(AccessibilityRole::Group)
+        .label(name)
+        .flex_row()
+        .items_center()
+        .gap(zpx(4.0))
+        .h(zpx(size::SM))
+        .pl(zpx(8.0))
+        .pr(zpx(2.0))
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .rounded(radius::md)
+        .bg(move || theme().secondary)
+        .text_color(move || theme().foreground)
+        .child(icon(glyph, 12.0).flex_shrink_0().text_color(move || theme().muted_foreground).accessibility_elements_hidden(true))
+        .child(
+            text(label)
+                .text_size(zpx_text(14.0))
+                .line_height(zpx_text(20.0))
+                .font_weight(FontWeight::NORMAL)
+                .number_of_lines(1)
+                .truncate()
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
+        .child(close)
+}
+
 /// The toolbar's MD icon button with a selected look: the `secondary`
 /// fill and `foreground` glyph while `selected` (exposed to screen
 /// readers); its rest, hover, press, focus and disabled are
