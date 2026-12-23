@@ -504,21 +504,13 @@ impl Workspace {
     pub fn pick(&self) {
         let this = *self;
         self.task(async move {
-            let Ok(Some(paths)) = pick_paths(nsh_core::file_dialog::OpenDialog::folders()).await else { return };
-            for dir in paths {
-                let dir = blocking({
-                    let dir = dir.clone();
-                    move || is_repository(&dir).then_some(dir)
-                })
-                .await
-                .ok()
-                .flatten();
-                match dir {
-                    Some(dir) => this.open(dir),
-                    None => {
-                        if let Some(repo) = this.current() {
-                            repo.store.error.set(Some("That folder is not a git repository.".into()));
-                        }
+            let Ok(Some(dir)) = file_dialog().open_folder().await else { return };
+            let dir = blocking(move || is_repository(&dir).then_some(dir)).await.ok().flatten();
+            match dir {
+                Some(dir) => this.open(dir),
+                None => {
+                    if let Some(repo) = this.current() {
+                        repo.store.error.set(Some("That folder is not a git repository.".into()));
                     }
                 }
             }

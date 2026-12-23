@@ -7,7 +7,6 @@ use std::rc::Rc;
 use nsh_base::alert_dialog;
 use nsh_core::{
     element::desktop::{MenuItem, popup_menu_at},
-    file_dialog::SaveDialog,
     prelude::*,
 };
 
@@ -345,11 +344,9 @@ fn items(store: Store, commit: &Commit, facts: &Facts) -> Vec<MenuItem> {
         let summary = commit.summary.clone();
         move || {
             let id = id.clone();
-            let mut dialog = SaveDialog::default();
-            dialog.file_name = Some(format!("{}-{}.patch", short(&id), slug(&summary)));
-            dialog.title = Some("Save patch".to_owned());
+            let dialog = file_dialog().file_name(format!("{}-{}.patch", short(&id), slug(&summary))).title("Save patch");
             spawn(async move {
-                if let Ok(Some(path)) = pick_save_path(dialog).await {
+                if let Ok(Some(path)) = dialog.save_file().await {
                     store.act(id, CommitAction::SavePatch(path));
                 }
             });

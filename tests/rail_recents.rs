@@ -82,7 +82,7 @@ fn open_repository_lists_the_recent_ones_first() -> Result<(), String> {
     githago::use_workspace_file(&file);
     let mut app = start()?;
     app.wait_for_within("First of gamma", WAIT)?;
-    app.on_pick_paths(vec![alpha.clone()])?;
+    app.on_open_dialog(vec![alpha.clone()])?;
 
     // gamma, the one recent, is its tab: the step still shows, with it
     // marked open; Choose folder… runs the picker.
@@ -119,7 +119,7 @@ fn open_repository_lists_the_recent_ones_first() -> Result<(), String> {
     app.wait_for_gone(STEP, WAIT)?;
 
     // Choose folder… runs the picker.
-    app.on_pick_paths(vec![beta.clone()])?;
+    app.on_open_dialog(vec![beta.clone()])?;
     app.press("role:button[Open repository]")?;
     app.wait_for_within("label:Choose folder…", WAIT)?;
     app.press("label:Choose folder…")?;

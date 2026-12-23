@@ -635,9 +635,7 @@ pub fn clone_dialog() -> impl IntoElement {
             return;
         }
         spawn(async move {
-            if let Ok(Some(mut paths)) = pick_paths(nsh_core::file_dialog::OpenDialog::folders()).await
-                && let Some(dir) = paths.pop()
-            {
+            if let Ok(Some(dir)) = file_dialog().open_folder().await {
                 parent.set(dir);
             }
         });

@@ -62,7 +62,7 @@ fn a_reopened_tab_waits_for_the_closed_tabs_git() -> Result<(), String> {
         ..EngineConfig::new(Root::of::<githago::App>())
     })
     .map_err(|e| e.to_string())?;
-    app.on_pick_paths(vec![work.clone()])?;
+    app.on_open_dialog(vec![work.clone()])?;
     app.wait_for_within("Initial of work", WAIT)?;
     app.press_key("mod+,")?;
     app.wait_for_within("label:Close settings", WAIT)?;
