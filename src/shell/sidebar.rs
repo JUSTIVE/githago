@@ -391,7 +391,10 @@ fn with_menu(
 /// REMOTE's and TAGS' list: each ref with its glyph. A press selects the
 /// commit a ref points at and scrolls the history to it. REMOTE rows have
 /// a menu (`menu`): Merge into HEAD's branch (A8), and double-click checks
-/// them out.
+/// them out. TAGS rows (`tags`) have the tag menu (⌃↩, right-click) and
+/// ⌘⌫ deletes (docs/design/tag-menu.md); after a delete the keyboard goes
+/// to the row now in its place.
+#[allow(clippy::too_many_arguments)]
 fn ref_rows(
     store: Store,
     listing: Listing,
@@ -399,11 +402,33 @@ fn ref_rows(
     none: &'static str,
     id: &'static str,
     menu: bool,
+    tags: bool,
     (header, open): (ElementRef, Signal<bool>),
 ) -> (impl Fn() -> AnyElement + 'static, Walk) {
     let refs: KeyRefs<String> = KeyRefs::default();
     let list_ref = element_ref();
     let walk = Walk::new(listing.keys, refs.clone(), list_ref, header, open);
+    if tags {
+        effect({
+            let walk = walk.clone();
+            move || {
+                let Some(RowFocus::TagAt(at)) = store.focus().row.get() else { return };
+                let walk = walk.clone();
+                after_answer(move || {
+                    // The row after the deleted one that the filter shows.
+                    let shown = listing.keys.with_untracked(|k| k.iter().cloned().collect::<std::collections::HashSet<_>>());
+                    let key = store.narrow().tags.with_untracked(|tags| {
+                        tags.iter()
+                            .skip(at)
+                            .find(|r| shown.contains(&r.name))
+                            .map(|r| r.name.clone())
+                            .or_else(|| listing.keys.with_untracked(|k| k.last().cloned()))
+                    });
+                    walk.focus_key(key.as_deref());
+                });
+            }
+        });
+    }
     let w = walk.clone();
     let make = move || {
         let w = w.clone();
@@ -426,7 +451,14 @@ fn ref_rows(
             let row = sidebar_row_bound(glyph, name, move || item.with(|r| r.as_ref().is_some_and(|r| r.is_head)), selected, on_press)
                 .element_ref(&row_ref);
             let row = if menu {
-                with_menu(row, move |at| super::branch_menu::open_remote(store, name().as_str(), at), || {}, Some((w.clone(), at)))
+                with_menu(row, move |at| super::branch_menu::open_remote(store, name().as_str(), at, None), || {}, Some((w.clone(), at)))
+            } else if tags {
+                with_menu(
+                    row.accessibility_label(move || Some(SharedString::from(format!("{}, tag", name())))),
+                    move |at| super::tag_menu::open(store, name().as_str(), at, None),
+                    move || super::tag_menu::delete_named(store, name().to_string()),
+                    Some((w.clone(), at)),
+                )
             } else {
                 // The wrapper only walks the keys here.
                 with_menu(row, |_| {}, || {}, Some((w.clone(), at)))
@@ -468,7 +500,7 @@ fn local_rows(store: Store, listing: Listing, header: ElementRef, open: Signal<b
                                 .or_else(|| listing.keys.with_untracked(|k| k.last().cloned()))
                         })
                     }
-                    RowFocus::Stash(_) => return,
+                    RowFocus::Stash(_) | RowFocus::TagAt(_) => return,
                 };
                 walk.focus_key(key.as_deref());
             });
@@ -507,7 +539,7 @@ fn local_rows(store: Store, listing: Listing, header: ElementRef, open: Signal<b
             let row = sidebar_row_meta_bound(Icon::Branch, name, is_head, meta, selected, on_press).element_ref(&row_ref);
             with_menu(
                 row,
-                move |at| super::branch_menu::open(store, name().as_str(), at),
+                move |at| super::branch_menu::open(store, name().as_str(), at, None),
                 move || super::branch_menu::confirm_delete(store, name().to_string()),
                 Some((w.clone(), at)),
             )
@@ -860,8 +892,8 @@ pub fn sidebar(edge: Edge) -> impl IntoElement {
     let (remote_header, tags_header) = (element_ref(), element_ref());
     let (local_make, local_walk) = local_rows(store, local, local_header, local_open);
     let (remote_make, remote_walk) =
-        ref_rows(store, remote, Icon::Cloud, "No remote branches", "remote-list", true, (remote_header, remote_open));
-    let (tags_make, tags_walk) = ref_rows(store, tags, Icon::Tag, "No tags", "tags-list", false, (tags_header, tags_open));
+        ref_rows(store, remote, Icon::Cloud, "No remote branches", "remote-list", true, false, (remote_header, remote_open));
+    let (tags_make, tags_walk) = ref_rows(store, tags, Icon::Tag, "No tags", "tags-list", false, true, (tags_header, tags_open));
     // The stashes' list is made with its panel; its focus after a drop is
     // wired here, as the tab may never have been shown.
     let stash_make = stash_list(store, focus_tab);

@@ -277,10 +277,10 @@ fn shift_tab_from_the_edge_stop_reaches_the_last_tag() -> Result<(), String> {
     for _ in 0..=(1 + 1 + 1 + 1 + 3) {
         app.press_key("tab")?;
     }
-    assert!(!app.screen().accessibility_state("role:button[v3]")?.selected, "nothing pressed yet");
+    assert!(!app.screen().accessibility_state("role:button[v3, tag]")?.selected, "nothing pressed yet");
     app.press_key("shift+tab")?;
     app.press_key("enter")?;
-    app.wait_until("the last tag pressed", WAIT, |s| s.accessibility_state("role:button[v3]").is_ok_and(|a| a.selected))?;
+    app.wait_until("the last tag pressed", WAIT, |s| s.accessibility_state("role:button[v3, tag]").is_ok_and(|a| a.selected))?;
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

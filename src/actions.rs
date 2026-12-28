@@ -40,6 +40,9 @@ pub enum CommitAction {
     Checkout,
     /// Check out a local branch that points at the commit.
     CheckoutBranch(String),
+    /// Check out the tag of this name, HEAD detached at its commit
+    /// (docs/design/tag-menu.md).
+    CheckoutTag(String),
     /// Check out remote branch `origin/x` as a new local `x` tracking it
     /// (the palette, when no local `x` exists).
     CheckoutTracking(String),
@@ -79,6 +82,7 @@ impl CommitAction {
             Self::Checkout => git(root, &["checkout", "--detach", id]).map(drop),
             // `--`: the name is a branch, never a path.
             Self::CheckoutBranch(name) => git(root, &["checkout", name, "--"]).map(drop),
+            Self::CheckoutTag(name) => git(root, &["checkout", "--detach", &format!("refs/tags/{name}"), "--"]).map(drop),
             Self::CheckoutTracking(remote) => git(root, &["checkout", "--track", remote, "--"]).map(drop),
             Self::CreateWorktree => {
                 let path = worktree_path(root, id)?;
@@ -126,7 +130,7 @@ impl CommitAction {
         let short = &id[..id.len().min(7)];
         let (what, kind) = match self {
             Self::Checkout => (format!("checkout of {short}"), Kind::Checkout),
-            Self::CheckoutBranch(name) => (format!("checkout of {name}"), Kind::Checkout),
+            Self::CheckoutBranch(name) | Self::CheckoutTag(name) => (format!("checkout of {name}"), Kind::Checkout),
             Self::CheckoutTracking(remote) => (format!("checkout of {remote}"), Kind::Checkout),
             Self::CherryPick => (format!("cherry pick of {short}"), Kind::Keep),
             Self::RebaseOnto => (format!("rebase onto {short}"), Kind::Keep),

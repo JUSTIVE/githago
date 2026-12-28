@@ -392,28 +392,46 @@ pub struct Snapshot {
 /// told apart by where its ref lives, since a local name may hold a slash.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Solo {
-    /// `main`, `origin/main`.
+    /// `main`, `origin/main`, `v1.2.0`.
     pub name: String,
     pub remote: bool,
+    /// A tag (docs/design/tag-menu.md): `name` is a tag's, never also `remote`.
+    pub tag: bool,
 }
 
 impl Solo {
     pub fn local(name: impl Into<String>) -> Self {
-        Self { name: name.into(), remote: false }
+        Self { name: name.into(), remote: false, tag: false }
     }
 
     pub fn remote(name: impl Into<String>) -> Self {
-        Self { name: name.into(), remote: true }
+        Self { name: name.into(), remote: true, tag: false }
+    }
+
+    pub fn tag(name: impl Into<String>) -> Self {
+        Self { name: name.into(), remote: false, tag: true }
     }
 
     /// Its full ref (`refs/heads/main`), what `git log` walks.
     pub fn rev(&self) -> String {
-        if self.remote { format!("refs/remotes/{}", self.name) } else { format!("refs/heads/{}", self.name) }
+        if self.tag {
+            format!("refs/tags/{}", self.name)
+        } else if self.remote {
+            format!("refs/remotes/{}", self.name)
+        } else {
+            format!("refs/heads/{}", self.name)
+        }
     }
 
-    /// Its ref is among the snapshot's branches.
+    /// Its ref is among the snapshot's branches (or tags).
     pub fn exists_in(&self, snapshot: &Snapshot) -> bool {
-        let refs = if self.remote { &snapshot.remote } else { &snapshot.local };
+        let refs = if self.tag {
+            &snapshot.tags
+        } else if self.remote {
+            &snapshot.remote
+        } else {
+            &snapshot.local
+        };
         refs.iter().any(|r| r.name == self.name)
     }
 }
@@ -567,10 +585,11 @@ impl Snapshot {
 }
 
 /// How the refs are read: name, target, HEAD mark, upstream, an empty
-/// field where a track would go, and the upstream's full name. Ahead /
+/// field where a track would go, the upstream's full name, its symref and
+/// the commit an annotated tag points at (peeled). Ahead /
 /// behind is not read here: git walks history for each tracking branch,
 /// on every load (see [`tracks`]).
-const REFS_FORMAT: &str = "--format=%(refname)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%1f%(upstream)%1f%(symref)";
+const REFS_FORMAT: &str = "--format=%(refname)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%1f%(upstream)%1f%(symref)%1f%(*objectname)";
 
 /// The default branch (docs/design/graph-colors.md, section 2.4): the one
 /// `<remote>/HEAD` points at, for the checked-out branch's upstream remote
@@ -976,6 +995,191 @@ impl BranchOp {
             }
             Self::SetUpstream { name, upstream } => git(root, &["branch", &format!("--set-upstream-to={upstream}"), "--", name]).map(drop),
             Self::UnsetUpstream { name } => git(root, &["branch", "--unset-upstream", "--", name]).map(drop),
+        }
+    }
+}
+
+/// What the tag menu needs to know about a tag that takes git to find
+/// out (docs/design/tag-menu.md, section 5.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagFacts {
+    pub name: String,
+    /// What `refs/tags/<name>` holds: the tag object of an annotated tag,
+    /// else the commit. The compare-and-delete and the restore use it.
+    pub object: String,
+    pub annotated: bool,
+    /// The commit it ends at; `None` for a tag on a tree or a blob.
+    pub commit: Option<String>,
+    /// That commit's subject, for the delete alert.
+    pub summary: String,
+    /// An annotated tag's first line; empty otherwise.
+    pub subject: String,
+    /// An annotated tag's whole message, without a signature block.
+    pub message: String,
+    /// The repository's remotes, the push remote first, then the rest
+    /// alphabetically.
+    pub remotes: Vec<String>,
+}
+
+/// The repository's remotes, alphabetically.
+pub fn remote_names(root: &Path) -> Vec<String> {
+    let mut remotes: Vec<String> =
+        git_c(root, &["remote"]).unwrap_or_default().lines().map(str::to_owned).filter(|r| !r.is_empty()).collect();
+    remotes.sort();
+    remotes
+}
+
+/// Reads `name`'s facts and the remotes, all local: no network. Two git
+/// processes: one `for-each-ref` (the tag, its commit and the commit's
+/// subject) and one `config` (the remotes and HEAD's). `head` is the
+/// checked-out branch, from the snapshot, `None` when detached.
+///
+/// # Errors
+///
+/// A sentence when the tag is gone, else git's reason.
+pub fn tag_facts(root: &Path, name: &str, head: Option<&str>) -> Result<TagFacts, String> {
+    let full = format!("refs/tags/{name}");
+    let format = "--format=%(refname)%1f%(objecttype)%1f%(objectname)%1f%(contents:subject)%1f%(contents:signature)%1f%(*objecttype)%1f%(*objectname)%1f%(*subject)%1f%(contents)%1e";
+    let out = git_c(root, &["for-each-ref", format, &full])?;
+    let record = out
+        .split('\x1e')
+        .map(|r| r.trim_start_matches('\n'))
+        .find_map(|r| {
+            let f: Vec<&str> = r.splitn(9, '\x1f').collect();
+            (f.len() == 9 && f[0] == full).then(|| f.into_iter().map(str::to_owned).collect::<Vec<String>>())
+        })
+        .ok_or_else(|| format!("{name} is gone."))?;
+    let annotated = record[1] == "tag";
+    // A lightweight tag is its commit; an annotated one points at it. A tag
+    // of a tag (rare) is peeled by rev-parse.
+    let (commit, summary) = if !annotated {
+        ((record[1] == "commit").then(|| record[2].clone()), record[3].trim().to_owned())
+    } else if record[5] == "commit" {
+        (Some(record[6].clone()), record[7].trim().to_owned())
+    } else {
+        let commit = git_c(root, &["rev-parse", "--verify", "--quiet", &format!("{full}^{{commit}}")]).ok().map(|c| c.trim().to_owned());
+        let summary = commit
+            .as_deref()
+            .and_then(|c| git_c(root, &["log", "-1", "--format=%s", c, "--"]).ok())
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
+        (commit, summary)
+    };
+    let (subject, message) = if annotated {
+        let all = record[8].as_str();
+        let signature = record[4].as_str();
+        let body = if signature.is_empty() { all } else { all.strip_suffix(signature).unwrap_or(all) };
+        (record[3].clone(), body.trim_end().to_owned())
+    } else {
+        (String::new(), String::new())
+    };
+    // `git config` exits 1 when nothing matches: no remotes.
+    let config = git_c(root, &["config", "--get-regexp", r"^(remote\..*\.url|branch\..*\.remote)$"]).unwrap_or_default();
+    let head_key = head.map(|h| format!("branch.{h}.remote"));
+    let mut remotes: Vec<String> = Vec::new();
+    let mut tracked = None;
+    for line in config.lines() {
+        let Some((key, value)) = line.split_once(' ') else { continue };
+        if let Some(r) = key.strip_prefix("remote.").and_then(|k| k.strip_suffix(".url")) {
+            if !remotes.iter().any(|x| x == r) {
+                remotes.push(r.to_owned());
+            }
+        } else if head_key.as_deref() == Some(key) {
+            tracked = Some(value.trim().to_owned());
+        }
+    }
+    remotes.sort();
+    let push = tracked.filter(|r| remotes.contains(r)).or_else(|| remotes.iter().find(|r| *r == "origin").cloned());
+    if let Some(push) = push {
+        remotes.retain(|r| *r != push);
+        remotes.insert(0, push);
+    }
+    Ok(TagFacts { name: name.to_owned(), object: record[2].clone(), annotated, commit, summary, subject, message, remotes })
+}
+
+/// The tags `remote` has, by name, each with the object it holds (one
+/// `ls-remote`: it takes the network, so never on a menu's path).
+///
+/// # Errors
+///
+/// git's reason.
+pub fn remote_tags(root: &Path, remote: &str) -> Result<std::collections::HashMap<String, String>, String> {
+    let out = git_c(root, &["ls-remote", "--tags", "--refs", "--", remote])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let (oid, name) = l.split_once('\t')?;
+            Some((name.strip_prefix("refs/tags/")?.to_owned(), oid.trim().to_owned()))
+        })
+        .collect())
+}
+
+/// What can be done to a tag from its menu (docs/design/tag-menu.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagOp {
+    /// Removes the local tag only if it still holds `oid`: a
+    /// compare-and-delete (`git update-ref -d <ref> <oid>`).
+    Delete { name: String, oid: String },
+    /// Sends `refs/tags/<name>` to `remote`.
+    Push { remote: String, name: String },
+    /// Deletes `name` on `remote` only while it holds `oid` (a lease: a
+    /// different tag of the name, or none, is refused).
+    DeleteRemote { remote: String, name: String, oid: String },
+    /// Puts a deleted tag back at `oid` (create only): Undo of a Delete.
+    Restore { name: String, oid: String },
+}
+
+impl TagOp {
+    /// # Errors
+    ///
+    /// A plain sentence, then git's message.
+    pub fn run(&self, root: &Path) -> Result<(), String> {
+        match self {
+            Self::Delete { name, oid } => {
+                let full = format!("refs/tags/{name}");
+                git_c(root, &["update-ref", "-d", &full, oid]).map(drop).map_err(|e| {
+                    if git_c(root, &["rev-parse", "--verify", "--quiet", &full]).is_ok() {
+                        format!("{name} moved since the menu opened. Nothing was deleted.\n\n{e}")
+                    } else {
+                        format!("{name} is already gone. Nothing was deleted.\n\n{e}")
+                    }
+                })
+            }
+            Self::Push { remote, name } => {
+                let full = format!("refs/tags/{name}");
+                git_c(root, &["push", "--", remote, &full]).map(drop).map_err(|e| {
+                    if e.contains("already exists") || e.contains("rejected") {
+                        format!("{remote} already has a different {name}. Nothing was pushed.\n\n{e}")
+                    } else {
+                        format!("Couldn't push {name} to {remote}.\n\n{e}")
+                    }
+                })
+            }
+            Self::DeleteRemote { remote, name, oid } => {
+                let full = format!("refs/tags/{name}");
+                let lease = format!("--force-with-lease={full}:{oid}");
+                match git_c(root, &["push", &lease, "--delete", "--", remote, &full]) {
+                    Ok(_) => Ok(()),
+                    // The lease is refused when the remote has no tag of the
+                    // name either (a local-only tag, read before the remote
+                    // was): nothing to delete there, so that is done.
+                    Err(e) if e.contains("stale info") => match git_c(root, &["ls-remote", "--tags", "--refs", "--", remote, &full]) {
+                        Ok(out) if out.trim().is_empty() => Ok(()),
+                        _ => Err(format!("{remote} has a different {name} than the one deleted here. Nothing was deleted there.\n\n{e}")),
+                    },
+                    Err(e) => Err(format!("Couldn't delete {name} on {remote}.\n\n{e}")),
+                }
+            }
+            Self::Restore { name, oid } => {
+                let full = format!("refs/tags/{name}");
+                if git_c(root, &["rev-parse", "--verify", "--quiet", &full]).is_ok() {
+                    return Err(format!("{name} exists again; nothing was restored."));
+                }
+                if git_c(root, &["cat-file", "-e", oid]).is_err() {
+                    return Err(format!("git has cleaned up {name}'s object; it can't be restored."));
+                }
+                git_c(root, &["update-ref", &full, oid, ""]).map(drop).map_err(|e| format!("Couldn't restore {name}.\n\n{e}"))
+            }
         }
     }
 }
@@ -1785,7 +1989,7 @@ pub type FetchedRefs = (Vec<Ref>, Vec<Ref>);
 /// in the format and order of [`Snapshot::load`]'s read, so they compare
 /// equal to its `remote` and `tags` when nothing moved.
 fn fetched_refs(root: &Path) -> Result<FetchedRefs, String> {
-    let out = git(root, &["for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(HEAD)", "refs/remotes", "refs/tags"])?;
+    let out = git(root, &["for-each-ref", REFS_FORMAT, "refs/remotes", "refs/tags"])?;
     let (_, remote, tags) = parse_refs(&out);
     Ok((remote, tags))
 }
@@ -2319,7 +2523,13 @@ pub fn parse_refs(out: &str) -> (Vec<Ref>, Vec<Ref>, Vec<Ref>) {
                 remote.push(r(name));
             }
         } else if let Some(name) = f[0].strip_prefix("refs/tags/") {
-            tags.push(r(name));
+            // An annotated tag's target is its commit, not the tag object
+            // (a press on its row reveals the commit).
+            let mut tag = r(name);
+            if let Some(peeled) = f.get(7).map(|p| p.trim()).filter(|p| !p.is_empty()) {
+                peeled.clone_into(&mut tag.target);
+            }
+            tags.push(tag);
         }
     }
     (local, remote, tags)
@@ -3593,6 +3803,117 @@ mod tests {
         assert_eq!(snapshot.stashes.len(), 1, "git keeps it");
         assert!(snapshot.unstaged.iter().any(|f| f.path == "a.txt" && f.change == Change::Conflicted));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `scratch` with a bare remote `origin` it has pushed `main` to.
+    fn with_origin(name: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(name);
+        let bare = dir.with_file_name(format!("{}-origin.git", dir.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&bare);
+        git(&dir, &["init", "--quiet", "--bare", "-b", "main", &bare.to_string_lossy()]).unwrap();
+        git(&dir, &["remote", "add", "origin", &bare.to_string_lossy()]).unwrap();
+        git(&dir, &["push", "--quiet", "origin", "main"]).unwrap();
+        (dir, bare)
+    }
+
+    #[test]
+    fn a_tags_facts_peel_an_annotated_tag_and_leave_a_lightweight_one_plain() {
+        let dir = scratch("tag-facts");
+        git(&dir, &["tag", "light"]).unwrap();
+        git(&dir, &["tag", "-a", "-m", "Release 1.2.0\n\nWith a body.", "v1.2.0"]).unwrap();
+        let head = git(&dir, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+        let light = tag_facts(&dir, "light", None).unwrap();
+        assert_eq!((light.annotated, light.commit.as_deref(), light.object.as_str()), (false, Some(head.as_str()), head.as_str()));
+        assert!(light.subject.is_empty() && light.message.is_empty(), "a lightweight tag has no message of its own");
+        assert_eq!(light.summary, "First");
+        let tag = tag_facts(&dir, "v1.2.0", None).unwrap();
+        assert!(tag.annotated);
+        assert_ne!(tag.object, head, "the tag object, not the commit");
+        assert_eq!(tag.commit.as_deref(), Some(head.as_str()));
+        assert_eq!(tag.subject, "Release 1.2.0");
+        assert_eq!(tag.message, "Release 1.2.0\n\nWith a body.");
+        assert!(tag_facts(&dir, "nope", None).is_err());
+        // A tag's name that is only the start of another's is not it.
+        git(&dir, &["tag", "v1.2.0.1"]).unwrap();
+        assert_eq!(tag_facts(&dir, "v1.2.0", None).unwrap().object, tag.object);
+        // The sidebar's target is the commit, also for the annotated tag.
+        let refs = Snapshot::load(&dir).unwrap().tags;
+        assert!(refs.iter().all(|r| r.target == head), "{refs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tag_deletes_only_where_it_was_read_and_restores_to_the_same_object() {
+        let dir = scratch("tag-delete");
+        git(&dir, &["tag", "-a", "-m", "Release", "v1"]).unwrap();
+        let object = tag_facts(&dir, "v1", None).unwrap().object;
+        // Moved since the menu opened: refused, nothing deleted.
+        git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "Second"]).unwrap();
+        git(&dir, &["tag", "-f", "v1"]).unwrap();
+        let err = TagOp::Delete { name: "v1".into(), oid: object.clone() }.run(&dir).unwrap_err();
+        assert!(err.starts_with("v1 moved since the menu opened. Nothing was deleted."), "{err}");
+        assert!(git(&dir, &["rev-parse", "--verify", "--quiet", "refs/tags/v1"]).is_ok());
+        // Back as it was read: deleted.
+        git(&dir, &["tag", "-d", "v1"]).unwrap();
+        TagOp::Restore { name: "v1".into(), oid: object.clone() }.run(&dir).unwrap();
+        assert_eq!(tag_facts(&dir, "v1", None).unwrap().message, "Release", "the annotated tag's message came back");
+        TagOp::Delete { name: "v1".into(), oid: object.clone() }.run(&dir).unwrap();
+        assert!(git(&dir, &["rev-parse", "--verify", "--quiet", "refs/tags/v1"]).is_err());
+        let gone = TagOp::Delete { name: "v1".into(), oid: object.clone() }.run(&dir).unwrap_err();
+        assert!(gone.starts_with("v1 is already gone."), "{gone}");
+        // Restore: the same object id, and the annotated tag's message.
+        TagOp::Restore { name: "v1".into(), oid: object.clone() }.run(&dir).unwrap();
+        assert_eq!(tag_facts(&dir, "v1", None).unwrap().object, object);
+        // A tag of the name again: refused. An object that is gone: refused.
+        assert_eq!(TagOp::Restore { name: "v1".into(), oid: object }.run(&dir), Err("v1 exists again; nothing was restored.".to_owned()));
+        let missing = TagOp::Restore { name: "v2".into(), oid: "1".repeat(40) }.run(&dir).unwrap_err();
+        assert!(missing.starts_with("git has cleaned up v2's object"), "{missing}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tag_is_pushed_and_deleted_on_a_remote() {
+        let (dir, bare) = with_origin("tag-remote");
+        git(&dir, &["tag", "-a", "-m", "Release", "v1"]).unwrap();
+        let object = tag_facts(&dir, "v1", None).unwrap().object;
+        assert_eq!(tag_facts(&dir, "v1", None).unwrap().remotes, ["origin"]);
+        assert!(remote_tags(&dir, "origin").unwrap().is_empty());
+        TagOp::Push { remote: "origin".into(), name: "v1".into() }.run(&dir).unwrap();
+        assert_eq!(remote_tags(&dir, "origin").unwrap().get("v1"), Some(&object), "the tag object, as the local ref holds it");
+        // Another v1 here: the remote refuses to replace its own.
+        git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "Second"]).unwrap();
+        git(&dir, &["tag", "-f", "-a", "-m", "Other", "v1"]).unwrap();
+        let err = TagOp::Push { remote: "origin".into(), name: "v1".into() }.run(&dir).unwrap_err();
+        assert!(err.starts_with("origin already has a different v1. Nothing was pushed."), "{err}");
+        assert_eq!(remote_tags(&dir, "origin").unwrap().get("v1"), Some(&object));
+        // Another v1 there than the one deleted: the lease refuses, it stays.
+        let other = remote_tags(&dir, "origin").unwrap().get("v1").cloned().unwrap();
+        let mine = "1".repeat(40);
+        let err = TagOp::DeleteRemote { remote: "origin".into(), name: "v1".into(), oid: mine }.run(&dir).unwrap_err();
+        assert!(err.starts_with("origin has a different v1 than the one deleted here. Nothing was deleted there."), "{err}");
+        assert_eq!(remote_tags(&dir, "origin").unwrap().get("v1"), Some(&other));
+        // Deleted there, while it holds what was read.
+        let op = TagOp::DeleteRemote { remote: "origin".into(), name: "v1".into(), oid: other };
+        op.run(&dir).unwrap();
+        assert!(remote_tags(&dir, "origin").unwrap().is_empty());
+        op.run(&dir).expect("gone there: nothing to delete, done");
+        // A remote that refuses: the sentence names the remote.
+        let err = TagOp::DeleteRemote { remote: "nowhere".into(), name: "v1".into(), oid: object }.run(&dir).unwrap_err();
+        assert!(err.starts_with("Couldn't delete v1 on nowhere."), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn the_push_remote_comes_first() {
+        let (dir, bare) = with_origin("tag-push-remote");
+        git(&dir, &["remote", "add", "aaa", &bare.to_string_lossy()]).unwrap();
+        git(&dir, &["tag", "v1"]).unwrap();
+        assert_eq!(tag_facts(&dir, "v1", None).unwrap().remotes, ["origin", "aaa"], "origin, not alphabetical, without an upstream");
+        git(&dir, &["config", "branch.main.remote", "aaa"]).unwrap();
+        assert_eq!(tag_facts(&dir, "v1", Some("main")).unwrap().remotes, ["aaa", "origin"], "HEAD's remote first");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bare);
     }
 
     #[test]

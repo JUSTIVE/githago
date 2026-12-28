@@ -266,6 +266,32 @@ pub enum RowFocus {
     /// The LOCAL row now at this place on the list (the next one), else
     /// the last, else the LOCAL header: after a Delete.
     LocalAt(usize),
+    /// The TAGS row now at this place on the list (the next one), else
+    /// the last, else the TAGS header: after a tag's Delete.
+    TagAt(usize),
+}
+
+/// What the last read of a remote's tags says about one tag
+/// (docs/design/tag-menu.md, section 5.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteTag {
+    /// Not read (yet), or the read failed: git decides.
+    Unknown,
+    Absent,
+    /// The remote has it, holding this object.
+    Has(String),
+}
+
+/// The tags each remote has, read in the background (never on a menu's
+/// path): remote name to tag name to object.
+#[derive(Default)]
+struct RemoteTags {
+    by_remote: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// A first tag menu has started the reads: every fetch reads again.
+    asked: bool,
+    reading: bool,
+    /// A fetch ended while a read ran: read once more.
+    again: bool,
 }
 
 /// How often the watcher looks (A2): `.git`'s metadata each check, every
@@ -355,6 +381,8 @@ pub struct Remoting {
     /// The repository's remotes (Settings ▸ Repositories), read when
     /// asked ([`Store::load_remotes`]), never with every read.
     pub urls: Signal<Load<Vec<RemoteUrl>>>,
+    /// The tags the remotes have ([`Store::remote_tag`]).
+    tags: Stored<RemoteTags>,
     /// When the tab opened: the background fetch counts from it until the
     /// first fetch.
     opened: nsh_core::time::Instant,
@@ -853,6 +881,7 @@ impl Store {
                 last_fetch: signal(None),
                 fetch_note: signal(None),
                 urls: signal(Load::Loading),
+                tags: stored(RemoteTags::default()),
                 opened: nsh_core::time::now(),
                 last_attempt: stored(None),
                 stop: stored(None),
@@ -967,7 +996,8 @@ impl Store {
     pub fn wip_shows(&self) -> bool {
         self.change_count() > 0
             && self.narrow().solo.with(|solo| {
-                solo.as_ref().is_none_or(|solo| !solo.remote && self.snapshot.with(|s| s.head.as_deref() == Some(solo.name.as_str())))
+                solo.as_ref()
+                    .is_none_or(|solo| !solo.remote && !solo.tag && self.snapshot.with(|s| s.head.as_deref() == Some(solo.name.as_str())))
             })
     }
 
@@ -1772,7 +1802,13 @@ impl Store {
         self.run_then(
             move |root| Ok(if back { go.undo(root) } else { go.redo(root) }),
             move |this, outcome: Result<(), Refused>| match outcome {
-                Ok(()) => this.history.update(|h| if back { h.undone(&step) } else { h.redone(&step) }),
+                Ok(()) => {
+                    if step.kind == Kind::Tag {
+                        // The tag's row leaves or comes back with the read.
+                        this.marks.with(|m| m.glide_next = true);
+                    }
+                    this.history.update(|h| if back { h.undone(&step) } else { h.redone(&step) });
+                }
                 Err(refused) => {
                     if matches!(refused, Refused::Moved(_)) {
                         this.history.update(|h| h.forget(&step));
@@ -1922,8 +1958,139 @@ impl Store {
                 r.last_fetch.set(Some(nsh_core::time::now()));
                 this.load_hub();
                 this.refresh_checks();
+                if remote != Remote::Push {
+                    this.reread_remote_tags();
+                }
             },
         );
+    }
+
+    /// Whether `remote` has tag `name`, by the last read ([`Store::warm_remote_tags`]).
+    pub fn remote_tag(&self, remote: &str, name: &str) -> RemoteTag {
+        self.remote().tags.with(|t| match t.by_remote.get(remote) {
+            None => RemoteTag::Unknown,
+            Some(tags) => tags.get(name).map_or(RemoteTag::Absent, |oid| RemoteTag::Has(oid.clone())),
+        })
+    }
+
+    /// The first tag menu of the tab: starts reading what the remotes
+    /// have, in the background. That menu opens without it.
+    pub fn warm_remote_tags(&self) {
+        let first = self.remote().tags.with(|t| !std::mem::replace(&mut t.asked, true));
+        if first {
+            self.read_remote_tags();
+        }
+    }
+
+    /// After a fetch: the remotes' tags again, once they have been asked for.
+    fn reread_remote_tags(&self) {
+        if self.remote().tags.with(|t| t.asked) {
+            self.read_remote_tags();
+        }
+    }
+
+    fn read_remote_tags(&self) {
+        let this = *self;
+        let root = self.root();
+        if root.as_os_str().is_empty() || self.is_closed() {
+            return;
+        }
+        let busy = self.remote().tags.with(|t| {
+            if t.reading {
+                t.again = true;
+            }
+            std::mem::replace(&mut t.reading, true)
+        });
+        if busy {
+            return;
+        }
+        let owner = self.owner.with(|o| *o);
+        owner.run(|| {
+            spawn(async move {
+                let read = blocking(move || {
+                    git::remote_names(&root).into_iter().map(|r| (git::remote_tags(&root, &r).ok(), r)).collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+                let again = this.remote().tags.with(|t| {
+                    t.reading = false;
+                    // A failed read leaves the remote unknown.
+                    t.by_remote = read.into_iter().filter_map(|(tags, r)| tags.map(|tags| (r, tags))).collect();
+                    std::mem::take(&mut t.again)
+                });
+                if again {
+                    this.read_remote_tags();
+                }
+            })
+        });
+    }
+
+    /// Notes that `remote` has (`oid`) or lacks (`None`) tag `name`, after
+    /// githago's own push or delete there.
+    fn note_remote_tag(&self, remote: &str, name: &str, oid: Option<&str>) {
+        self.remote().tags.with(|t| {
+            if let Some(tags) = t.by_remote.get_mut(remote) {
+                match oid {
+                    Some(oid) => tags.insert(name.to_owned(), oid.to_owned()),
+                    None => tags.remove(name),
+                };
+            }
+        });
+    }
+
+    /// Deletes local tag `name`, which held `oid` when the user chose it;
+    /// with `remote`, then on that remote too, only while it still holds
+    /// `oid`. The local delete goes first, so a tag that moved since the
+    /// menu opened leaves the remote one alone; a remote that refuses
+    /// leaves the local delete done and recorded as one undo step that
+    /// restores the tag. The row glides out and the keyboard goes to the
+    /// row in its place.
+    pub fn delete_tag(&self, name: String, oid: String, remote: Option<String>) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let at = self.snapshot.with_untracked(|s| s.tags.iter().position(|r| r.name == name).unwrap_or(0));
+        if remote.is_some() {
+            self.remote().running.set(Some(Remote::Push));
+        }
+        let (run_name, run_oid, run_remote) = (name.clone(), oid.clone(), remote.clone());
+        self.run_then(
+            move |root| {
+                git::TagOp::Delete { name: run_name.clone(), oid: run_oid.clone() }.run(root)?;
+                let step = Step::of_tag(&run_name, &run_oid);
+                let Some(remote) = run_remote else { return Ok((step, None, false)) };
+                let there = git::TagOp::DeleteRemote { remote: remote.clone(), name: run_name, oid: run_oid }.run(root);
+                Ok(match there {
+                    Ok(()) => (step, None, true),
+                    // The reason line stays, then git's detail.
+                    Err(e) => (step, Some(format!("Deleted here; couldn't delete on {remote}. {e}")), false),
+                })
+            },
+            move |this, (step, warning, there)| {
+                this.history.update(|h| h.record(step));
+                if let (Some(remote), true) = (&remote, there) {
+                    this.note_remote_tag(remote, &name, None);
+                }
+                this.marks.with(|m| {
+                    m.glide_next = true;
+                    m.focus_next = Some(RowFocus::TagAt(at));
+                });
+                if let Some(warning) = warning {
+                    this.error.set(Some(warning.into()));
+                }
+            },
+        );
+    }
+
+    /// Pushes tag `name` (holding `oid`) to `remote`; the dock says it is pushing.
+    pub fn push_tag(&self, remote: String, name: String, oid: String) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let this = *self;
+        self.remote().running.set(Some(Remote::Push));
+        let op = git::TagOp::Push { remote: remote.clone(), name: name.clone() };
+        self.run(move |root| op.run(root), move || this.note_remote_tag(&remote, &name, Some(&oid)));
     }
 
     /// When the background fetch counts from: the later of the last fetch
@@ -2058,6 +2225,7 @@ impl Store {
                         Ok(_) => {
                             r.last_fetch.set(Some(nsh_core::time::now()));
                             r.fetch_note.set(None);
+                            this.reread_remote_tags();
                         }
                         Err(_) if stopped => {}
                         Err(e) => {

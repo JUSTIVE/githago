@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::git::git;
+use crate::git::{TagOp, git};
 
 /// Where HEAD is: the commit, and the branch checked out (`None`: detached).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +41,9 @@ pub enum Kind {
     Keep,
     /// `git checkout` of the branch (or commit) HEAD was on.
     Checkout,
+    /// A deleted tag (docs/design/tag-menu.md): undone by restoring it at
+    /// the object it held. HEAD is not touched.
+    Tag,
 }
 
 /// One operation githago ran that moved HEAD.
@@ -51,6 +54,9 @@ pub struct Step {
     pub kind: Kind,
     pub before: Position,
     pub after: Position,
+    /// For [`Kind::Tag`]: the deleted tag's name and the object it held
+    /// (an annotated tag's own, so its message comes back with it).
+    pub tag: Option<(String, String)>,
 }
 
 /// Why an undo or redo did not move HEAD.
@@ -75,9 +81,35 @@ impl Step {
     /// The step of `what` if HEAD moved from `before` to `after`.
     pub fn of(what: String, kind: Kind, before: Option<Position>, after: Option<Position>) -> Option<Self> {
         match (before, after) {
-            (Some(before), Some(after)) if before != after => Some(Self { what, kind, before, after }),
+            (Some(before), Some(after)) if before != after => Some(Self { what, kind, before, after, tag: None }),
             _ => None,
         }
+    }
+
+    /// The step of deleting tag `name`, which held `oid`: it never moves HEAD.
+    pub fn of_tag(name: &str, oid: &str) -> Self {
+        let nowhere = Position { commit: String::new(), branch: None };
+        Self {
+            what: format!("delete of tag {name}"),
+            kind: Kind::Tag,
+            before: nowhere.clone(),
+            after: nowhere,
+            tag: Some((name.to_owned(), oid.to_owned())),
+        }
+    }
+
+    /// Undo or redo of a tag step: the tag restored, or deleted again
+    /// only while it still holds the object it did.
+    fn go_tag(&self, root: &Path, back: bool) -> Result<(), Refused> {
+        let Some((name, oid)) = &self.tag else { return Ok(()) };
+        if back {
+            return TagOp::Restore { name: name.clone(), oid: oid.clone() }.run(root).map_err(Refused::Moved);
+        }
+        let held = git(root, &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{name}")]).ok().map(|o| o.trim().to_owned());
+        if held.as_deref() != Some(oid.as_str()) {
+            return Err(Refused::Moved(format!("{name} has changed since the delete, so there is nothing to redo.")));
+        }
+        TagOp::Delete { name: name.clone(), oid: oid.clone() }.run(root).map_err(Refused::Moved)
     }
 
     /// Moves HEAD from `after` back to `before`.
@@ -87,6 +119,9 @@ impl Step {
     /// [`Refused::Moved`] when HEAD is not at `after`; [`Refused::Blocked`]
     /// when git refuses (changes in the way).
     pub fn undo(&self, root: &Path) -> Result<(), Refused> {
+        if self.kind == Kind::Tag {
+            return self.go_tag(root, true);
+        }
         self.go(root, &self.after, &self.before, "undo")
     }
 
@@ -96,6 +131,9 @@ impl Step {
     ///
     /// As [`Step::undo`], with `before` for `after`.
     pub fn redo(&self, root: &Path) -> Result<(), Refused> {
+        if self.kind == Kind::Tag {
+            return self.go_tag(root, false);
+        }
         self.go(root, &self.before, &self.after, "redo")
     }
 
@@ -114,6 +152,7 @@ impl Step {
             Kind::Soft => git(root, &["reset", "--quiet", "--soft", &to.commit]),
             Kind::Mixed => git(root, &["reset", "--quiet", "--mixed", &to.commit]),
             Kind::Keep => git(root, &["reset", "--quiet", "--keep", &to.commit]),
+            Kind::Tag => return self.go_tag(root, verb == "undo"),
         };
         result.map(drop).map_err(|e| {
             Refused::Blocked(format!(
@@ -179,6 +218,16 @@ impl History {
     /// `step` is stale (HEAD moved elsewhere): it and everything older or
     /// newer than it on its side is forgotten, since none can apply.
     pub fn forget(&mut self, step: &Step) {
+        // A tag's step says nothing about HEAD: the others still apply.
+        if step.kind == Kind::Tag {
+            if self.undo.last() == Some(step) {
+                self.undo.pop();
+            }
+            if self.redo.last() == Some(step) {
+                self.redo.pop();
+            }
+            return;
+        }
         if self.undo.last() == Some(step) {
             self.undo.clear();
         }
@@ -298,6 +347,28 @@ mod tests {
         assert_eq!(Position::read(&dir).unwrap().branch, None);
         step.undo(&dir).unwrap();
         assert_eq!(Position::read(&dir).unwrap().branch.as_deref(), Some("main"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_a_tag_delete_and_redo_it_without_moving_head() {
+        let dir = repo("tag");
+        git(&dir, &["tag", "-a", "-m", "Release", "v1"]).unwrap();
+        let oid = git(&dir, &["rev-parse", "refs/tags/v1"]).unwrap().trim().to_owned();
+        let head = Position::read(&dir);
+        TagOp::Delete { name: "v1".into(), oid: oid.clone() }.run(&dir).unwrap();
+        let step = Step::of_tag("v1", &oid);
+        assert_eq!((step.undo_label().as_str(), step.redo_label().as_str()), ("Undo delete of tag v1", "Redo delete of tag v1"));
+        step.undo(&dir).unwrap();
+        assert_eq!(git(&dir, &["rev-parse", "refs/tags/v1"]).unwrap().trim(), oid, "the same tag object");
+        assert_eq!(Position::read(&dir), head);
+        // Undone again: a tag of the name exists, so it is refused.
+        assert!(matches!(step.undo(&dir), Err(Refused::Moved(_))));
+        step.redo(&dir).unwrap();
+        assert!(git(&dir, &["rev-parse", "--verify", "--quiet", "refs/tags/v1"]).is_err());
+        // Redo only deletes the tag it saved.
+        git(&dir, &["tag", "v1"]).unwrap();
+        assert!(matches!(step.redo(&dir), Err(Refused::Moved(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2209,7 +2209,7 @@ mod chip {
 /// row keeps its chips' lane tint. Only the name gives way when space is short,
 /// down to [`size::CHIP_NAME_MIN`] (a shorter name stays whole).
 pub fn ref_chip(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool) -> View {
-    chip_body(kind, name, lane, head, remote_too, || t::zf(chip::NAME_MAX))
+    chip_body(kind, name, lane, head, remote_too, || t::zf(chip::NAME_MAX), || false)
         .min_w(px(0.0))
         .max_w(percentage(1.0))
         .flex_shrink(1.0)
@@ -2232,9 +2232,45 @@ pub fn ref_chip_interactive(
     })
 }
 
+/// [`ref_chip_interactive`] with its ref's menu (docs/design/tag-menu.md):
+/// a right-click calls `on_menu` (not the row's menu), and the chip's
+/// fill deepens to HEAD's strength until `ChipMenu::done` is called.
+pub fn ref_chip_menu(
+    kind: RefKind,
+    name: &str,
+    lane: usize,
+    head: bool,
+    remote_too: bool,
+    on_double_click: impl Fn() + 'static,
+    on_menu: impl Fn(ChipMenu) + 'static,
+) -> View {
+    let held: Signal<Option<usize>> = signal(None);
+    let chip = chip_body(kind, name, lane, head, remote_too, || t::zf(chip::NAME_MAX), move || held.get().is_some())
+        .min_w(px(0.0))
+        .max_w(percentage(1.0))
+        .flex_shrink(1.0)
+        .tooltip(hint(name.to_owned()))
+        .cursor_pointer()
+        .on_press(move |e: &PressEvent| {
+            if e.clicks == 2 {
+                on_double_click();
+            }
+        });
+    with_chip_menu(chip, Some(ChipMenus { menu_for: Rc::new(|_| true), on_menu: Rc::new(on_menu) }), kind, name.to_owned(), held, 0)
+}
+
 /// A [`ref_chip`]'s look, its name shown up to `name_max()` wide and not
-/// at all at 0 (the glyph alone).
-fn chip_body(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: bool, name_max: impl Fn() -> f32 + Copy + 'static) -> View {
+/// at all at 0 (the glyph alone). While `held()` (its menu is open,
+/// docs/design/tag-menu.md) its fill deepens to HEAD's strength.
+fn chip_body(
+    kind: RefKind,
+    name: &str,
+    lane: usize,
+    head: bool,
+    remote_too: bool,
+    name_max: impl Fn() -> f32 + Copy + 'static,
+    held: impl Fn() -> bool + Copy + 'static,
+) -> View {
     use chip::{GAP, GLYPH, PAD};
     let glyph = match kind {
         _ if head => Icon::Check,
@@ -2253,7 +2289,7 @@ fn chip_body(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: boo
         .px(zpx(PAD))
         .overflow_hidden()
         .rounded(radius::sm)
-        .bg(move || if stash { theme().secondary } else { t::lane_tint(lane, head) })
+        .bg(move || if stash { theme().secondary } else { t::lane_tint(lane, head || held()) })
         .child(icon(glyph, GLYPH).flex_shrink_0().text_color(move || if stash { theme().muted_foreground } else { t::lane(lane) }))
         .child(
             text(name.to_owned())
@@ -2270,7 +2306,7 @@ fn chip_body(kind: RefKind, name: &str, lane: usize, head: bool, remote_too: boo
         .when(remote_too, |v| v.child(icon(Icon::Cloud, GLYPH).flex_shrink_0().text_color(move || theme().muted_foreground)))
 }
 
-/// One ref of a [`ref_stack`]: what [`ref_chip`] takes.
+/// One ref of a [`ref_stack_with_menu`]: what [`ref_chip`] takes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefLabel {
     pub kind: RefKind,
@@ -2279,7 +2315,7 @@ pub struct RefLabel {
     pub remote_too: bool,
 }
 
-/// Between the cards of a fanned [`ref_stack`]'s column.
+/// Between the cards of a fanned [`ref_stack_with_menu`]'s column.
 #[cfg(test)]
 const FAN_GAP: f32 = 2.0;
 /// Round the cards of a fanned column, inside its plate.
@@ -2331,15 +2367,20 @@ fn fan_slots(cards: usize, above: usize, below: usize) -> Vec<i32> {
     }
 }
 
-/// Maximum number of chips shown in an expanded [`ref_stack`] popover.
+/// Maximum number of chips shown in an expanded [`ref_stack_with_menu`] popover.
 const STACK_POPOVER_MAX: usize = 12;
 
 /// A commit's refs when it has two or more: a compact stack of cards against
 /// the column's trailing edge (with ellipsis when narrow), and a clean
 /// single popover card below/above on hover (or keyboard focus) listing every
-/// ref with full names and double-click checkout support.
+/// ref with full names and double-click checkout support. The cards open
+/// their own ref's menu (docs/design/tag-menu.md):
+/// a right-click on the top card or on a popover chip of a kind
+/// `menu_for` accepts calls `on_menu` instead of reaching the row (the
+/// commit's menu). The chip deepens while its menu is open, and the
+/// popover stays shown until `ChipMenu::done` is called.
 #[allow(clippy::too_many_arguments)]
-pub fn ref_stack(
+pub fn ref_stack_with_menu(
     labels: &[RefLabel],
     lane: usize,
     open: impl Fn() -> bool + 'static,
@@ -2347,6 +2388,97 @@ pub fn ref_stack(
     room: impl Fn() -> f32 + 'static,
     area: ElementRef,
     on_checkout: impl Fn(RefKind, String) + Clone + 'static,
+    menu_for: impl Fn(RefKind) -> bool + 'static,
+    on_menu: impl Fn(ChipMenu) + 'static,
+) -> View {
+    ref_stack_menus(
+        labels,
+        lane,
+        open,
+        rest,
+        room,
+        area,
+        on_checkout,
+        Some(ChipMenus { menu_for: Rc::new(menu_for), on_menu: Rc::new(on_menu) }),
+    )
+}
+
+// The tag whose chips the `history-tag-held` scene holds.
+#[cfg(debug_assertions)]
+thread_local! {
+    static SCENE_HELD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Holds every chip of tag `name` as if its menu were open (the
+/// `history-tag-held` scene), besides those held already.
+#[cfg(debug_assertions)]
+pub fn hold_tag_chip_for_scene(name: &str) {
+    SCENE_HELD.with(|h| h.borrow_mut().push(name.to_owned()));
+}
+
+/// A ref chip's menu being asked for: which ref, where to open it (the
+/// window's coordinates), and `done`, to call once the menu has closed
+/// (the chip stays deepened, a stack's popover shown, until then).
+#[derive(Clone)]
+pub struct ChipMenu {
+    pub kind: RefKind,
+    pub name: String,
+    pub at: Point<Points>,
+    pub done: Rc<dyn Fn()>,
+}
+
+/// Which chips of a [`ref_stack_with_menu`] have a menu, and what opens it.
+#[derive(Clone)]
+struct ChipMenus {
+    menu_for: Rc<dyn Fn(RefKind) -> bool>,
+    on_menu: Rc<dyn Fn(ChipMenu)>,
+}
+
+/// `chip` (slot `slot` of a stack) with its ref's menu on a right-click,
+/// when `menus` gives its kind one; `held` names the slot whose menu is
+/// open.
+fn with_chip_menu(chip: View, menus: Option<ChipMenus>, kind: RefKind, name: String, held: Signal<Option<usize>>, slot: usize) -> View {
+    match menus {
+        // The fill deepens in INSTANT as the menu opens and eases back as
+        // it closes (instant under reduced motion: a colour change only).
+        Some(m) if (m.menu_for)(kind) => {
+            // The `history-tag-held` scene (src/shell/scene.rs) holds a tag's
+            // chip as if its menu were open, with no native menu.
+            #[cfg(debug_assertions)]
+            if kind == RefKind::Tag && SCENE_HELD.with(|h| h.borrow().contains(&name)) {
+                untracked(|| held.set(Some(slot)));
+            }
+            chip.transition_colors().duration(if reduce_motion() { 0.0 } else { motion::INSTANT }).ease_out().on_context_menu(
+                move |e: &ContextMenuEvent| {
+                    held.set(Some(slot));
+                    (m.on_menu)(ChipMenu {
+                        kind,
+                        name: name.clone(),
+                        at: e.page_position,
+                        done: Rc::new(move || {
+                            // The chip may be gone (its row scrolled away) by now.
+                            if untracked(|| held.try_get()) == Some(Some(slot)) {
+                                held.try_set(None);
+                            }
+                        }),
+                    });
+                },
+            )
+        }
+        _ => chip,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ref_stack_menus(
+    labels: &[RefLabel],
+    lane: usize,
+    open: impl Fn() -> bool + 'static,
+    rest: impl Fn() -> bool + 'static,
+    room: impl Fn() -> f32 + 'static,
+    area: ElementRef,
+    on_checkout: impl Fn(RefKind, String) + Clone + 'static,
+    on_menu: Option<ChipMenus>,
 ) -> View {
     let n = labels.len();
     let behind = n.saturating_sub(1).min(size::STACK_LAYERS - 1);
@@ -2358,7 +2490,11 @@ pub fn ref_stack(
     let popover_hovered = signal(false);
     let rest = computed(rest);
     let room = computed(move || room().max(0.0));
-    let want_open = computed(move || (stack_hovered.get() || popover_hovered.get() || open()) && rest.get());
+    // The slot whose menu is open (0 the top card, else a popover row's
+    // index + 1): it keeps the popover up until the menu closes.
+    let held: Signal<Option<usize>> = signal(None);
+    let want_open =
+        computed(move || (stack_hovered.get() || popover_hovered.get() || open() || held.get().is_some_and(|i| i > 0)) && rest.get());
 
     // Keep the popover open briefly while the pointer moves from the stack to
     // the popover, and only open when the row is wholly inside the list viewport.
@@ -2415,16 +2551,21 @@ pub fn ref_stack(
     let top_name = top.name.clone();
     let top_head = top.head;
     let top_checkout = on_checkout.clone();
-    let mut top_card = chip_body(top.kind, &top.name, lane, top.head, top.remote_too, || t::zf(chip::NAME_MAX))
-        .min_w(px(0.0))
-        .max_w(percentage(1.0))
-        .flex_shrink(1.0)
-        .cursor_pointer()
-        .on_press(move |e: &PressEvent| {
-            if e.clicks == 2 && !top_head && matches!(top_kind, RefKind::Local | RefKind::Remote) {
-                top_checkout(top_kind, top_name.clone());
-            }
-        });
+    let mut top_card =
+        chip_body(top.kind, &top.name, lane, top.head, top.remote_too, || t::zf(chip::NAME_MAX), move || held.get() == Some(0))
+            .min_w(px(0.0))
+            .max_w(percentage(1.0))
+            .flex_shrink(1.0)
+            .cursor_pointer()
+            .on_press({
+                let top_name = top_name.clone();
+                move |e: &PressEvent| {
+                    if e.clicks == 2 && !top_head && matches!(top_kind, RefKind::Local | RefKind::Remote) {
+                        top_checkout(top_kind, top_name.clone());
+                    }
+                }
+            });
+    top_card = with_chip_menu(top_card, on_menu.clone(), top_kind, top_name, held, 0);
     if more > 0 {
         top_card = top_card.child(
             text(format!("+{more}"))
@@ -2452,6 +2593,7 @@ pub fn ref_stack(
     let id = format!("refs-{}", labels[0].name);
     let labels_rc: std::rc::Rc<[RefLabel]> = labels.into();
     let popover_checkout = on_checkout;
+    let popover_menu = on_menu.clone();
 
     let popover = move || {
         let arrive = if reduce_motion() {
@@ -2466,24 +2608,36 @@ pub fn ref_stack(
         let shown_count = labels_rc.len().min(STACK_POPOVER_MAX);
         let extra = labels_rc.len().saturating_sub(shown_count);
         let mut rows = Vec::with_capacity(shown_count + usize::from(extra > 0));
-        for l in labels_rc.iter().take(shown_count) {
+        for (i, l) in labels_rc.iter().take(shown_count).enumerate() {
             let kind = l.kind;
             let name = l.name.clone();
             let head = l.head;
             let remote_too = l.remote_too;
             let cb = popover_checkout.clone();
-            let chip = chip_body(kind, &l.name, lane, head, remote_too, move || {
-                let bare = 2.0 * chip::PAD + chip::GLYPH + chip::GAP + if remote_too { chip::GAP + chip::GLYPH } else { 0.0 };
-                (room.get() - t::zf(14.0) - t::zf(bare)).max(t::zf(32.0))
-            })
+            let chip = chip_body(
+                kind,
+                &l.name,
+                lane,
+                head,
+                remote_too,
+                move || {
+                    let bare = 2.0 * chip::PAD + chip::GLYPH + chip::GAP + if remote_too { chip::GAP + chip::GLYPH } else { 0.0 };
+                    (room.get() - t::zf(14.0) - t::zf(bare)).max(t::zf(32.0))
+                },
+                move || held.get() == Some(i + 1),
+            )
             .max_w(percentage(1.0))
             .tooltip(hint(l.name.clone()))
             .cursor_pointer()
-            .on_press(move |e: &PressEvent| {
-                if e.clicks == 2 && !head && matches!(kind, RefKind::Local | RefKind::Remote) {
-                    cb(kind, name.clone());
+            .on_press({
+                let name = name.clone();
+                move |e: &PressEvent| {
+                    if e.clicks == 2 && !head && matches!(kind, RefKind::Local | RefKind::Remote) {
+                        cb(kind, name.clone());
+                    }
                 }
             });
+            let chip = with_chip_menu(chip, popover_menu.clone(), kind, name, held, i + 1);
             rows.push(chip);
         }
         if extra > 0 {

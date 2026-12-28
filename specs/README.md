@@ -366,6 +366,15 @@ everystate -config DiffFull.cfg DiffFull.tla                              # the 
 everystate -config DiffFullNoRefresh.cfg DiffFull.tla                     # the code, no refresh: passes ShapeSettles and Settles
 everystate -config DiffFullSourceOnly.cfg DiffFull.tla                    # mutation (still_asked by source only): must exit 12 (ShapeSettles)
 everystate -config DiffFullSettles.cfg DiffFull.tla                       # the code, refreshes: must exit 12 (Settles; open finding, from before 0.1.43)
+everystate -config TagDelete.cfg TagDelete.tla                           # suggested fix (local compare-and-delete first, remote delete with a lease): passes
+everystate -config TagDeleteAsWritten.cfg TagDelete.tla                   # 0.1.46 delete_tag (remote first, then local): must exit 12 (HonestError; open finding)
+everystate -config TagDeleteAsWrittenOther.cfg TagDelete.tla              # 0.1.46 delete_tag, a remote with another tag of the name: must exit 12 (RemoteOnlyItsOwn; open finding)
+everystate -config TagDeleteNoLease.cfg TagDelete.tla                     # mutation of the fix (no lease): must exit 12 (RemoteOnlyItsOwn)
+everystate -config RemoteTagsCache.cfg RemoteTagsCache.tla                # suggested fix (note_remote_tag bumps a number, an older read lands nothing): passes
+everystate -config RemoteTagsCacheAsWritten.cfg RemoteTagsCache.tla       # 0.1.46 read_remote_tags replaces by_remote whole: must exit 12 (CacheTrueAfterOwn; open finding)
+everystate -config TagUndo.cfg TagUndo.tla                                # 0.1.46 tag undo step (compare-and-swap update-ref, forget drops only the tag step): passes
+everystate -config TagUndoNoCas.cfg TagUndo.tla                           # mutation (update-ref without the old value): must exit 12 (NoClobber)
+everystate -config TagUndoForgetAll.cfg TagUndo.tla                       # mutation (a refused tag step clears its side): must exit 12 (HeadStepKept)
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -498,8 +507,22 @@ its generations are unchanged (`StoreRefresh`).
 | `StashDropFocus` | `Store::stash_op_focusing` (`at` from `snapshot.stashes`), `refresh_focusing`'s `RowFocus::Stash(at)` (`src/store.rs`); `stash_list`'s effect (`at_or_last(&keys, at)` on the filtered `stashes`, else `focus_tab`) (`src/shell/sidebar.rs`); `local_rows`' `LocalAt` rule for comparison | after a Drop or Pop the keyboard lands on the stash the user saw right after the dropped one if still shown, else the last shown, else the Stashes tab (`NextShown`) | 2026-12-21, sidebar tabs 0.1.39, N = 4, MaxDrops = 2, every filter (SUBSET of ids): `StashDropFocusAsWritten.cfg` (the code) exits 12 in 3 states (74 distinct): stashes 1 2 3 4, the filter shows 2 3 4, drop 2 (`at` = 1), keys after = 3 4, keys[1] = 4, not 3; `StashDropFocusSkip.cfg` passes (176); `StashDropFocusSkipPush.cfg` exits 12 (a push elsewhere shifts `at`); `StashDropFocus.cfg` (by id, MaxPush = 1) passes (928). With every stash shown and no push, the code is 0.1.38's and right. Leaves out: the filter changing while the drop runs, Pop's conflict path (the stash stays). 2026-12-21 round 2: `stash_list` now walks `narrow().stashes` from `at` and takes the first id the filter shows, else the last shown: `Mode = "skip"`. `StashDropFocusSkip.cfg` (now the code) passes (176); `StashDropFocusSkipPush.cfg` still exits 12 (open, minor); `StashDropFocusAsWritten.cfg` (round 1) exits 12. `a_drop_under_a_filter_focuses_the_next_stash_shown` fails with the round-1 `keys.get(at)` rule (scratch copy) |
 | `FileText` | `Store::follow_text` / `read_text`, `Inspect::reset_text` (from `open_file`, `switch_file`), `retry_file`'s clear, `text_stale`, `set_file_display`'s `keep_line`, `read_file_log`'s first selection (`src/store/inspect.rs`); `file_view::file_body`'s `dynamic` over `Inspect.text` and `Inspect.text_of` (PartialEq `signal`s; `text_key` is a `Stored`, untracked), its `at()` taken in the code-view arm only, `code_view`'s top-line probe, the file view's `shown` effect (`src/shell/file_view.rs`) | the File body never draws another file's text (`OwnFile`); with File shown on a selected row and no current read in flight, `Inspect.text` is the open file at that row, the work tree as it is now for the work in progress, or a failure (`Settles`), and the body draws it, not the skeleton (`Shows`); while File stays shown the code view is not built again on the same text by something the user did not do to it: a FILE HISTORY page or re-read, a refresh, a landing (`KeepsPlace`, the user's scroll; checked on every step, the user's own included); a line noted for the next code view (a step, a display switch, a save) is still noted when that view is built (`KeepsLine`) | 2026-12-24, brought in line with 0.1.44 (`be69186`) and 0.1.45 (the skeleton arm tracks `Inspect.text_asked`; first written for the 0.1.43 rigor review on `394658f`). Files f, g, commits r1, r2 and the work tree, `MaxWv = 1`, `MaxSteps = 5`. `FileText.cfg` (the code, `KeyWakes = TRUE`) passes `OwnFile`, `Settles`, `Shows`, `KeepsPlace`, `KeepsLine` (303,062 distinct states; at `MaxSteps` 6: 2,258,650, and 7: 16,262,168); `FileTextShows.cfg` (0.1.44) exits 12 on `Shows` (see the resolved finding); `FileTextAsWritten.cfg` (0.1.43) exits 12 on `OwnFile`; `FileTextAsWrittenKeyGuard.cfg` (`k.is_some()` guard) exits 12 on `OwnFile`; `FileTextAsWrittenPlace.cfg` (0.1.43) and `FileTextNever.cfg` (Never signal under the code's guard) exit 12 on `KeepsPlace`; `FileTextTakeAny.cfg` exits 12 on `KeepsLine`; `FileTextNoGen.cfg` exits 12 on `Settles`. Effects run in the same turn as the change that moves them; on a display or lens switch the body is built after `follow_text` (`shown` is set by a user effect), on another file before it (the same result: Loading either way); reads land in any order or fail. `top()` is taken to read a line exactly when a code view is drawn or the History lens shows Diff or Full. Leaves out: `text_forced` (Show anyway), Markdown Rendered / Source, Binary / Missing / Empty / large notices (all drawn as a code view here), the line's value (only whether one is noted: the pixel offset and where a Diff/Full view puts the line are checked by `tests/file_display.rs`), a FILE HISTORY read that fails with no row (see the finding: the model's first list read always selects a row), renames (the path read is the open file's) |
 | `DiffFull` | `Store::follow_diff`'s computed `args` with `reads_whole_file` and its effect, `diff_options::still_asked` (`src/store.rs`, `src/store/inspect.rs`); the file view's History body and the diff panel after Back | once no diff read is in flight the patch shown has the context now asked: the whole file under Full, hunks in Diff and in the diff panel after Back (`ShapeSettles`); and is the source now as the disk is now (`Settles`) | 2026-12-24, rigor review of the file display 0.1.43, sources a, b, `MaxSteps = 6`: `DiffFull.cfg` (the code, `MaxWv = 1`) passes `ShapeSettles` (13,073 distinct states); `DiffFullNoRefresh.cfg` passes both (1,871); `DiffFullSourceOnly.cfg` (mutation) exits 12; `DiffFullSettles.cfg` (the code) exits 12 on `Settles`: two refresh reads of the same source and args land out of order, the older applied last (`still_asked` cannot tell them apart; from before 0.1.43, see the finding). Leaves out: Full's first-change scroll (`want`), the large-diff hold, images |
+| `TagDelete` | `tag_menu::confirm_delete` (facts and `remote_tag` read at the menu), `Store::delete_tag` in run_then: `TagOp::Delete` (`git update-ref -d <ref> <oid>`), then `TagOp::DeleteRemote` (`git push --force-with-lease=refs/tags/<name>:<oid> --delete`) (`src/store.rs`, `src/git.rs`, `src/shell/tag_menu.rs`); outside `git tag -f` here or on the remote | "Nothing was deleted" is true when shown (HonestError); "Delete here and on <remote>" deletes there only the tag being deleted here (RemoteOnlyItsOwn) | 2026-12-28, 0.1.46 tag menu (uncommitted on `d3b193b`), MaxOutside = 2, remote starting at the same tag, another, or none: `TagDelete.cfg` (suggested fix) passes (129 distinct states); `TagDeleteAsWritten.cfg` exits 12 on HonestError, `TagDeleteAsWrittenOther.cfg` exits 12 on RemoteOnlyItsOwn, `TagDeleteNoLease.cfg` exits 12. Re-review round 2 (same day): `LocalFirst = TRUE, Lease = TRUE` is now the code; `TagDelete.cfg` passes, `TagDeleteAsWritten.cfg` / `TagDeleteAsWrittenOther.cfg` (round 1 code) and `TagDeleteNoLease.cfg` (mutation) still exit 12. The model lets a lease against an absent remote tag succeed or be refused; git refuses it ("stale info", checked in a scratch repo), which the refusal branch covers. Left out: the alert's wait (folded into the outside moves), several remotes (only the push remote is offered), the undo step's later travel (TagUndo), the error bar's wording beyond its claim |
+| `RemoteTagsCache` | `Store::warm_remote_tags` / `reread_remote_tags` / `read_remote_tags` (`ls-remote` on a blocking thread, outside the gate, `by_remote` replaced on landing, `again`), `note_remote_tag` after `delete_tag` / `push_tag` (`src/store.rs`); read by `tag_menu::push_items` and `confirm_delete` | with githago's own push or delete done, the menu's Push item and the delete alert do not say the remote has the tag when it does not, nor that it lacks one githago just pushed | 2026-12-28, 0.1.46, one remote and one tag, MaxOps = 2, MaxReads = 3: `RemoteTagsCache.cfg` (suggested fix) passes (654 distinct states); `RemoteTagsCacheAsWritten.cfg` (the code) exits 12. Left out: outside changes to the remote (followed at the next fetch by design), several remotes read in one task (they make the window longer), a failed `ls-remote` (leaves the remote unknown) |
+| `TagUndo` | `Store::undo` / `redo` / `travel` (`src/store.rs`); `Step::of_tag`, `go_tag`, `TagOp::Restore` (`update-ref <ref> <oid> ""`) and `TagOp::Delete` (`update-ref -d <ref> <oid>`), `History::forget`'s tag branch (`src/undo.rs`, `src/git.rs`) | Undo / Redo of a tag delete never replaces or deletes another tag of the name (NoClobber); a tag step that can't apply drops only itself, the HEAD step under it stays (HeadStepKept) | 2026-12-28, 0.1.46, one HEAD step under one tag step, MaxOutside = 2, MaxPress = 4: `TagUndo.cfg` (the code) passes (357 distinct states); `TagUndoNoCas.cfg` exits 12 on NoClobber, `TagUndoForgetAll.cfg` exits 12 on HeadStepKept. Left out: HEAD steps split into check and move (UndoGo), the object pruned by git (a refusal like any other), KEEP's cap |
 
 ## Open findings
+
+- **0.1.46: a remote-tags read that started before githago's push or delete
+  lands after it** (minor; `RemoteTagsCacheAsWritten.cfg`, exit 12 on
+  CacheTrueAfterOwn). The read is outside the busy gate and replaces
+  `by_remote` whole. The first tag menu warms it; the user deletes "here
+  and on origin" (offered while Unknown) before it lands; it lands with
+  origin's v1. After Undo, the menu shows "Push v1 to origin" ticked and
+  disabled, and the alert says origin has it, until the next fetch's read.
+  The same happens after a fetch, whose read runs beside the op that waited
+  for it. Fix: `note_remote_tag` bumps a number, and a read that started
+  before it lands nothing and reads again (`RemoteTagsCache.cfg` passes).
 
 - **0.1.43: File stays on its skeleton with no row selected** (minor; a
   code path, not modelled). `follow_text` returns without a read when
@@ -1196,6 +1219,47 @@ comments still name `ref_tips`, now `Tips::key`.
   check.
 
 ## Resolved findings
+
+- **0.1.46 round 2: "Delete here and on <remote>" against a remote without
+  the tag shows an error with only git's text** (minor; a code path; fixed in 0.1.47).
+  `confirm_delete` offers the remote delete when the cache is Unknown; the
+  lease on an absent tag is refused with "stale info" (the
+  "remote ref does not exist" arm of `TagOp::DeleteRemote` cannot be reached
+  with a lease). `Store::delete_tag` keeps only what follows the first blank
+  line of the error, so the bar reads "Deleted here; couldn't delete on
+  origin." then "! [rejected] (delete) -> v1 (stale info)", without
+  `DeleteRemote`'s own sentence, for a tag origin never had. Fix: keep
+  DeleteRemote's sentence in the warning, and treat "the remote has no tag of
+  the name" (an `ls-remote` before the push, or the cache saying absent) as
+  done there. Fixed in 0.1.47: on "stale info" `DeleteRemote` reads
+  `ls-remote --tags --refs -- <remote> refs/tags/<name>`; empty means there
+  is nothing to delete there, so it is done (and the cache notes the tag
+  absent); otherwise its sentence ("<remote> has a different <name> than the
+  one deleted here. Nothing was deleted there.") follows "Deleted here;
+  couldn't delete on <remote>." in the bar, with git's detail after. The
+  unreachable "remote ref does not exist" arm is gone.
+
+- **0.1.46: "Delete here and on <remote>" deletes the remote's tag, then says
+  "Nothing was deleted"** (major; fixed in re-review round 2, 2026-12-28: local compare-and-delete first, then the leased remote delete; `TagDelete.cfg` passes; `TagDeleteAsWritten.cfg`, exit 12 on
+  HonestError). `Store::delete_tag` runs `TagOp::DeleteRemote` first and the
+  local compare-and-delete second. When the local tag moved after the menu
+  read it (`git tag -f v1` in a terminal), the remote's v1 is gone, the
+  local delete is refused with "v1 moved since the menu opened. Nothing was
+  deleted.", no undo step is recorded and `note_remote_tag` does not run.
+  Reproduced with git (scratch repo): `push --delete` exit 0, `update-ref
+  -d` exit 1, remote empty. Fix: the local compare-and-delete first, then
+  the remote delete; on a remote refusal keep the local step and say
+  "Deleted here; couldn't delete on <remote>" (`TagDelete.cfg` passes).
+
+- **0.1.46: the remote delete removes another tag of the name** (major; fixed in re-review round 2, 2026-12-28: `--force-with-lease=refs/tags/<name>:<oid>` and `Has(other)` offers no remote delete;
+  `TagDeleteAsWrittenOther.cfg`, exit 12 on RemoteOnlyItsOwn). The alert says
+  "<remote> has it too" for any `RemoteTag::Has(_)` (and offers the delete
+  when Unknown), and `git push --delete` removes whatever the remote holds,
+  for example a published release tag of the same name whose local copy
+  was retagged. The Push item already tells "<remote> has a different v1".
+  Fix: `git push --force-with-lease=refs/tags/<name>:<oid> --delete`
+  (checked with git: refused with "stale info" when the remote holds
+  another object), and the alert's wording for `Has(other)`.
 
 - **0.1.44: File can stay on its skeleton with the text read and nothing in
   flight** (minor; fixed in 0.1.45; `FileTextShows.cfg` keeps 0.1.44 and exits 12 on `Shows`). The body is

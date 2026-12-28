@@ -20,7 +20,7 @@ use crate::settings::{AuthorDisplay, HistoryColumns, history_cols};
 use crate::store::{Store, store};
 use crate::ui::controls::{
     self, RefKind as ChipKind, RefLabel, Size, Tone, Variant, avatar_bound, empty_state, field_error, hint, hint_bound, icon_button,
-    matched_text, ref_chip_interactive, ref_stack, row_button, search_field_hinted, skeleton, skeleton_bar,
+    matched_text, ref_chip_interactive, ref_chip_menu, ref_stack_with_menu, row_button, search_field_hinted, skeleton, skeleton_bar,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::row_fit::{GAP, MARK_GAP};
@@ -909,6 +909,27 @@ fn checkout_chip(store: Store, commit_id: String, kind: ChipKind, name: String) 
     }
 }
 
+/// Whether a chip of this kind has a menu of its own.
+fn has_menu(kind: ChipKind) -> bool {
+    matches!(kind, ChipKind::Local | ChipKind::Remote | ChipKind::Tag)
+}
+
+/// Opens the menu of the ref a chip stands for; the chip stays held until
+/// it closes.
+fn open_chip_menu(store: Store, m: controls::ChipMenu) {
+    let done = Some(m.done);
+    match m.kind {
+        ChipKind::Local => super::branch_menu::open(store, &m.name, m.at, done),
+        ChipKind::Remote => super::branch_menu::open_remote(store, &m.name, m.at, done),
+        ChipKind::Tag => super::tag_menu::open(store, &m.name, m.at, done),
+        ChipKind::Stash | ChipKind::Worktree => {
+            if let Some(done) = done {
+                done();
+            }
+        }
+    }
+}
+
 /// The refs of a row: one chip alone (with full-name tooltip and ellipsis);
 /// two or more as a compact stack with a clean popover listing all refs.
 /// Double-clicking a branch chip checks it out.
@@ -937,22 +958,21 @@ fn chips_view(
             let k = kind(d.kind);
             let name = d.name.clone();
             let head = d.head;
-            let menu_name = name.clone();
-            let chip = ref_chip_interactive(k, &d.name, lane, head, d.remote_too, move || {
-                if !head && matches!(k, ChipKind::Local | ChipKind::Remote) {
-                    checkout_chip(store, cid.clone(), k, name.clone());
+            let on_double_click = {
+                let name = name.clone();
+                move || {
+                    if !head && matches!(k, ChipKind::Local | ChipKind::Remote) {
+                        checkout_chip(store, cid.clone(), k, name.clone());
+                    }
                 }
-            });
-            // A branch's chip opens the branch's menu (Solo, Merge…), not
-            // the commit's.
-            let chip = match k {
-                ChipKind::Local => chip.on_context_menu(move |e: &ContextMenuEvent| {
-                    super::branch_menu::open(store, &menu_name, e.page_position);
-                }),
-                ChipKind::Remote => chip.on_context_menu(move |e: &ContextMenuEvent| {
-                    super::branch_menu::open_remote(store, &menu_name, e.page_position);
-                }),
-                _ => chip,
+            };
+            // A branch's or tag's chip opens its own ref's menu (Solo,
+            // Merge, Delete…), not the commit's, and stays deepened while
+            // it is open (docs/design/tag-menu.md).
+            let chip = if has_menu(k) {
+                ref_chip_menu(k, &d.name, lane, head, d.remote_too, on_double_click, move |m| open_chip_menu(store, m))
+            } else {
+                ref_chip_interactive(k, &d.name, lane, head, d.remote_too, on_double_click)
             };
             // A worktree's chip tells where it is and what it is on.
             let chip = if k == ChipKind::Worktree {
@@ -984,9 +1004,19 @@ fn chips_view(
                 .iter()
                 .map(|d| RefLabel { kind: kind(d.kind), name: d.name.clone(), head: d.head, remote_too: d.remote_too })
                 .collect::<Vec<_>>();
-            ref_stack(&labels, lane, open, rest, room, area, move |k, name| {
-                checkout_chip(store, cid.clone(), k, name);
-            })
+            ref_stack_with_menu(
+                &labels,
+                lane,
+                open,
+                rest,
+                room,
+                area,
+                move |k, name| {
+                    checkout_chip(store, cid.clone(), k, name);
+                },
+                has_menu,
+                move |m| open_chip_menu(store, m),
+            )
         }
     }
 }
@@ -2750,7 +2780,8 @@ pub fn history() -> impl IntoElement {
         .min_w(px(0.0))
         .bg(move || theme().background)
         .child(when(move || search.open.get(), move || search_band(store)))
-        .child(when(move || search.solo.with(Option::is_some), move || solo_band(store)))
+        .child(when(move || search.solo.with(|s| s.as_ref().is_some_and(|s| !s.tag)), move || solo_band(store, false)))
+        .child(when(move || search.solo.with(|s| s.as_ref().is_some_and(|s| s.tag)), move || solo_band(store, true)))
         .child(column_header(store, edges, fit))
         .child(
             view()
@@ -2958,7 +2989,7 @@ fn search_band(store: Store) -> impl IntoElement {
 /// `Solo: <branch>` in a removable chip, its ✕ leaving it. Under the
 /// search band when that is open (its own bottom is the gap); 12 pt spine,
 /// the list's own fill.
-fn solo_band(store: Store) -> impl IntoElement {
+fn solo_band(store: Store, tag: bool) -> impl IntoElement {
     let search = store.search();
     let name = move || search.solo.with(|s| s.as_ref().map(|s| s.name.clone()).unwrap_or_default());
     let arrive = motion().entering(motion::fade());
@@ -2973,9 +3004,9 @@ fn solo_band(store: Store) -> impl IntoElement {
         .bg(move || theme().background)
         .bind_motion(&arrive)
         .child(controls::removable_chip(
-            Icon::Branch,
+            if tag { Icon::Tag } else { Icon::Branch },
             move || SharedString::from(format!("Solo: {}", name())),
-            move || SharedString::from(format!("Solo branch: {}", name())),
+            move || SharedString::from(format!("Solo {}: {}", if tag { "tag" } else { "branch" }, name())),
             move || SharedString::from(format!("Leave solo {}", name())),
             move || store.leave_solo(),
         ))

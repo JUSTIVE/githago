@@ -25,6 +25,7 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod stash;
+mod tag_menu;
 mod toolbar;
 
 use std::rc::Rc;

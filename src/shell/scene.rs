@@ -7,6 +7,7 @@
 //! | `history-branch`, `history-author` | the history with Graph colors set to Branch or Author for the run (docs/design/graph-colors.md) |
 //! | `history-authors-picked`, `history-authors-menu` | the two authors with most commits in the loaded history highlighted, the other rows faded; `-menu` with the AUTHOR header's list open (docs/design/author-highlight.md) |
 //! | `history-solo`, `history-solo-search` | the first local branch that is not HEAD's soloed: its commits alone, `Solo: <branch>` over the history; `-search` with `fix` searched in it (docs/design/branch-solo.md) |
+//! | `history-tag-held` | the newest tagged commit's row in view, its tag chip held as if its tag menu were open (docs/design/tag-menu.md); the row is not selected |
 //! | `history-col-hot` | the history with the graph column's edge lit, as when the pointer rests on it in the body: its header grip in the accent |
 //! | `commit` | the newest commit selected, its details on the right |
 //! | `diff` | the first changed file's diff, or else the newest commit's |
@@ -286,9 +287,34 @@ fn reveal_worktree_wip(store: Store, tries: u32) {
     }
 }
 
+/// The commit the `history-tag-held` scene shows, its tags held
+/// ([`crate::ui::controls::hold_tag_chip_for_scene`]).
+fn held_tag_commit(store: Store) -> Option<String> {
+    let dir = store.dir.with(|d| d.clone());
+    let out = crate::git::git(&dir, &["log", "--branches", "--tags", "HEAD", "--format=%H%x09%D"]).ok()?;
+    let rows: Vec<(String, Vec<String>, usize)> = out
+        .lines()
+        .filter_map(|l| {
+            let (id, refs) = l.split_once('\t')?;
+            let refs: Vec<&str> = refs.split(", ").filter(|r| !r.is_empty()).collect();
+            let tags = refs.iter().filter_map(|r| r.strip_prefix("tag: ").map(str::to_owned)).collect::<Vec<_>>();
+            (!tags.is_empty()).then(|| (id.to_owned(), tags, refs.len()))
+        })
+        .collect();
+    let (id, tags, _) = rows.iter().find(|r| r.1.len() == 1 && r.2 == 1).or_else(|| rows.first())?;
+    for tag in tags {
+        crate::ui::controls::hold_tag_chip_for_scene(tag);
+    }
+    Some(id.clone())
+}
+
 pub fn apply(store: Store) {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
     let prefs = use_context::<crate::prefs::Prefs>();
+    // `history-tag-held`: the chips are held before their rows are made (a
+    // chip holds when it is made): the newest commit with a tag alone on it,
+    // else the newest tagged commit, every tag chip of it.
+    let held_tag_commit = (scene == "history-tag-held").then(|| held_tag_commit(store)).flatten();
     // Once the repository has been read.
     set_timeout(Duration::from_millis(1500), move || match scene.as_str() {
         s if s.starts_with("accent-") || s == "sidebar-narrow" || s == "sidebar-wide" => {
@@ -486,6 +512,11 @@ pub fn apply(store: Store) {
         "loading" => {
             store.loading.set(true);
             store.refreshing.set(true);
+        }
+        "history-tag-held" => {
+            if let Some(id) = held_tag_commit {
+                store.focus().reveal.set(Some(id));
+            }
         }
         "history-fanned" => {
             let remote = store.snapshot.with_untracked(|s| s.remote.clone());

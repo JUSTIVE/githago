@@ -65,8 +65,14 @@ pub fn ask_new_branch(store: Store) {
 
 /// New branch from `from` (a row's menu): created, not checked out.
 fn ask_branch_from(store: Store, from: String) {
+    ask_branch_from_at(store, from.clone(), from);
+}
+
+/// [`ask_branch_from`] where `from` is a full ref (a tag's), told to the
+/// user as `label`.
+pub(super) fn ask_branch_from_at(store: Store, label: String, from: String) {
     store.ask(Prompt {
-        title: format!("New branch from {from}"),
+        title: format!("New branch from {label}"),
         confirm: "Create branch",
         fields: vec![PromptField::line("Branch name", "")],
         on_confirm: Rc::new(move |v: Vec<String>| {
@@ -347,22 +353,33 @@ fn items(store: Store, branch: &Ref) -> Vec<MenuItem> {
 }
 
 /// Opens REMOTE branch `name`'s menu at `at`: Solo it, Merge it into
-/// HEAD's branch.
-pub fn open_remote(store: Store, name: &str, at: Point<Points>) {
+/// HEAD's branch. `done` runs once the menu has closed.
+pub fn open_remote(store: Store, name: &str, at: Point<Points>, done: Option<Rc<dyn Fn()>>) {
     let items = vec![solo_item(store, Solo::remote(name)), MenuItem::separator(), merge_item(store, name)];
     let menu = popup_menu_at(items, at);
     spawn(async move {
         menu.await;
+        if let Some(done) = done {
+            done();
+        }
     });
 }
 
-/// Opens branch `name`'s menu at `at` (the window's coordinates).
-pub fn open(store: Store, name: &str, at: Point<Points>) {
-    if let Some(branch) = local(store, name) {
-        // Nothing waits for the menu to close.
-        let menu = popup_menu_at(items(store, &branch), at);
-        spawn(async move {
-            menu.await;
-        });
-    }
+/// Opens branch `name`'s menu at `at` (the window's coordinates). `done`
+/// runs once the menu has closed (or did not open).
+pub fn open(store: Store, name: &str, at: Point<Points>, done: Option<Rc<dyn Fn()>>) {
+    let Some(branch) = local(store, name) else {
+        if let Some(done) = done {
+            done();
+        }
+        return;
+    };
+    // Nothing waits for the menu to close.
+    let menu = popup_menu_at(items(store, &branch), at);
+    spawn(async move {
+        menu.await;
+        if let Some(done) = done {
+            done();
+        }
+    });
 }
