@@ -505,6 +505,7 @@ pub fn rail() -> impl IntoElement {
         .flex_shrink_0()
         .overflow_hidden()
         .bg(t::rail)
+        .test_id("rail")
         // A switch eases the rail into the new repository's hue.
         .transition_colors()
         .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })

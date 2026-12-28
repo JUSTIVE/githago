@@ -150,14 +150,23 @@ fn marks_wear_their_own_colour_and_the_app_follows_the_shown_tab() -> Result<(),
     assert_eq!(run.mark("alpha"), Some(VIOLET.1), "alpha's name gives violet");
     assert_eq!(run.mark("beta"), Some(SKY.1), "beta's name gives sky");
     assert_eq!(run.wash(), Some(VIOLET.0));
-    assert_eq!(run.background("title-underlay"), Some(VIOLET.0), "the title bar's band is in the wash before the pane fades in");
+    // The title bar is the window's frame with the rail: the rail's fill,
+    // under the pane (before it fades in) and on the toolbar itself.
+    let rail = run.background("rail");
+    let alpha_rail = rail;
+    assert!(rail.is_some() && rail != run.wash(), "the rail is deeper than the wash: {rail:?}");
+    assert_eq!(run.background("title-underlay"), rail, "the title bar's band is the rail's fill before the pane fades in");
+    assert_eq!(run.background("toolbar"), rail, "and so is the toolbar");
     assert_eq!(run.accent()?, Some(VIOLET.1));
 
     run.app.press("role:tab[beta]")?;
     run.app.wait_for_within("First of beta", WAIT)?;
     run.settle()?;
     assert_eq!(run.wash(), Some(SKY.0), "the sidebar is beta's");
-    assert_eq!(run.background("title-underlay"), Some(SKY.0), "so is the title bar's band");
+    let rail = run.background("rail");
+    assert!(rail.is_some() && rail != run.wash() && rail != alpha_rail, "the rail is beta's, deeper than the wash: {rail:?}");
+    assert_eq!(run.background("title-underlay"), rail, "so is the title bar's band, in the rail's fill");
+    assert_eq!(run.background("toolbar"), rail, "and the toolbar");
     assert_eq!(run.accent()?, Some(SKY.1), "so is the accent");
     assert_eq!(run.mark("alpha"), Some(VIOLET.1), "the marks do not change with the tab shown");
     assert_eq!(run.mark("beta"), Some(SKY.1));

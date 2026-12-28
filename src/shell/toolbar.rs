@@ -68,25 +68,29 @@ pub fn toolbar() -> impl IntoElement {
         .pl(move || px(super::rail::toolbar_lead(fold, t::zf(LEAD))))
         .pr(zpx(12.0))
         .window_drag(true)
-        // The sidebar's wash, in the shown repository's hue
-        // (docs/design/repo-accent-and-sidebar-width.md §4).
-        .bg(move || theme().sidebar)
-        .border_b_1()
-        .border_color(move || theme().border)
+        .test_id("toolbar")
+        // The window's frame: the rail's fill, so the rail and the title
+        // bar read as one L around the content panel, whose rounded corner
+        // parts them from it (docs/design/rail.md §4). No hairline: the
+        // panel's edge is the line.
+        .bg(t::rail)
+        .transition_colors()
+        .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
+        .ease_in_out()
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
                 .gap(zpx(2.0))
                 .test_id("toolbar-title")
-                // The repository's name, bold in its accent, and its
-                // branch in the same hue: the title reads as the sidebar's
-                // repository (the rail's mark is in that colour too).
+                // The repository's name, bold, and its branch quieter: the
+                // rail's tab's tones, which hold their contrast on the
+                // frame's fill (the hue is the frame's own).
                 .child(
                     Type::Title
                         .apply(text(move || store.snapshot.with(|s| s.name.clone())))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(move || theme().primary)
+                        .text_color(move || theme().foreground)
                         .truncate(),
                 )
                 .child(
@@ -94,7 +98,7 @@ pub fn toolbar() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap(zpx(4.0))
-                        .text_color(move || theme().primary)
+                        .text_color(t::rail_muted)
                         .child(icon(Icon::Branch, 12.0))
                         .child(Type::Meta.apply(text(move || store.head_name())).truncate().min_w(px(0.0)))
                         .child(when(
@@ -104,7 +108,7 @@ pub fn toolbar() -> impl IntoElement {
                                 let line = move || {
                                     Type::Meta
                                         .apply(text(move || remote().unwrap_or_default()))
-                                        .text_color(move || if quiet() { theme().muted_foreground } else { theme().primary })
+                                        .text_color(move || if quiet() { t::rail_muted() } else { theme().foreground })
                                 };
                                 // The failure's reason as a hint, only while it shows:
                                 // an empty hint would open a blank pill.

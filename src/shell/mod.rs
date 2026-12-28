@@ -38,7 +38,7 @@ use crate::store::{Store, store};
 use crate::ui::controls::{Divider, Size, Variant, banner, button, glide, hint_bound, icon_button, pane_divider};
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
-use crate::ui::theme::{motion, size, typography::Type};
+use crate::ui::theme::{self as t, motion, size, typography::Type};
 use crate::workspace::workspace;
 
 /// Elements the focus can be put on after an action, by key (a hunk's
@@ -348,6 +348,12 @@ pub fn window() -> impl IntoElement {
                 .bottom(px(0.0))
                 .top(move || px(geometry.top.get().unwrap_or_default()))
                 .w(move || px(geometry.width.get()))
+                // Under the panel's rounded corner when nothing stands
+                // between the title bar and the sidebar.
+                .rounded_tl(move || {
+                    let under_title = geometry.top.get().unwrap_or_default() <= crate::ui::theme::zf(crate::ui::theme::TOOLBAR_H) + 0.5;
+                    if under_title { crate::ui::theme::radius::lg() } else { px(0.0) }
+                })
                 .bg(move || theme().sidebar)
                 .transition_colors()
                 .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
@@ -357,26 +363,33 @@ pub fn window() -> impl IntoElement {
                 .test_id("sidebar-underlay")
         },
     );
-    // The toolbar's band under the title bar, in the same wash: the
-    // toolbar fades in with its pane (at launch, and on every switch), and
-    // without this the title bar showed the window's background until the
-    // fade was done, so its colour seemed to arrive late.
+    // The toolbar's band under the title bar, in the frame's fill (the
+    // rail's): the toolbar fades in with its pane (at launch, and on every
+    // switch), and without this the title bar showed the window's
+    // background until the fade was done, so its colour seemed to arrive
+    // late. A square of it reaches below the band at the leading edge, so
+    // the frame shows past the content panel's rounded corner while the
+    // pane fades in too (docs/design/rail.md §4).
+    let frame = move || {
+        view()
+            .absolute()
+            .bg(t::rail)
+            .transition_colors()
+            .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
+            .ease_in_out()
+            .pointer_events(PointerEvents::None)
+            .accessibility_elements_hidden(true)
+    };
     let title_underlay = when(
         move || shown.get().is_some(),
         move || {
             view()
                 .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .top(px(0.0))
-                .h(move || px(crate::ui::theme::zf(crate::ui::theme::TOOLBAR_H)))
-                .bg(move || theme().sidebar)
-                .transition_colors()
-                .duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR })
-                .ease_in_out()
+                .inset(px(0.0))
                 .pointer_events(PointerEvents::None)
                 .accessibility_elements_hidden(true)
-                .test_id("title-underlay")
+                .child(frame().left(px(0.0)).right(px(0.0)).top(px(0.0)).h(move || px(t::zf(t::TOOLBAR_H))).test_id("title-underlay"))
+                .child(frame().left(px(0.0)).top(move || px(t::zf(t::TOOLBAR_H))).size(t::radius::lg))
         },
     );
     let in_settings = move || prefs.shown.get();
@@ -824,71 +837,98 @@ fn repository() -> impl IntoElement {
         move || if file_open() { crate::ui::theme::zf(crate::ui::theme::FILE_HISTORY_W) } else { 0.0 },
     );
     provide_context(placement);
+    // Where the wash underneath starts (`window`): the row's top in the
+    // panel, plus the panel's under the title bar.
+    let panel_y = stored(0.0_f32);
+    let row_y = stored(0.0_f32);
+    let write_top = move || {
+        let top = Some(panel_y.get() + row_y.get());
+        if geometry.top.get_untracked() != top {
+            geometry.top.set(top);
+        }
+    };
     view()
         .relative()
         .flex_1()
         .child(toolbar::toolbar())
-        .child(when(move || in_progress.get(), move || in_progress_banner(store, banner_refocus)))
-        .child(when(move || has_error.get(), move || error_bar(refresh)))
         .child(
+            // The content panel inside the window's frame (the rail and
+            // the title bar): the content's own background, its top
+            // leading corner rounded, the frame's fill showing past it.
+            // It clips, so no pane's fill squares the corner off
+            // (docs/design/rail.md §4).
             view()
                 .relative()
                 .flex_1()
                 .min_h(px(0.0))
-                .flex_row()
-                // What the history and the right pane share is this row
-                // less the sidebar.
+                .bg(move || theme().background)
+                .rounded_tl(crate::ui::theme::radius::lg)
+                .overflow_hidden()
+                .test_id("content-panel")
                 .on_layout(move |b: &Bounds<Points>| {
-                    let width = Some(b.size.width.0);
-                    if row.get_untracked() != width {
-                        row.set(width);
-                    }
-                    // Where the wash underneath starts (`window`).
-                    let top = Some(b.origin.y.0);
-                    if geometry.top.get_untracked() != top {
-                        geometry.top.set(top);
+                    if (panel_y.replace(b.origin.y.0) - b.origin.y.0).abs() > f32::EPSILON {
+                        write_top();
                     }
                 })
-                .child(sidebar::sidebar(edge))
+                .child(when(move || in_progress.get(), move || in_progress_banner(store, banner_refocus)))
+                .child(when(move || has_error.get(), move || error_bar(refresh)))
                 .child(
-                    // The history stays mounted under a diff, the file
-                    // view or Insights, keeping its scroll.
                     view()
+                        .relative()
                         .flex_1()
-                        .min_w(px(0.0))
-                        .bind_motion(&diff_moves.history)
-                        .style_when(move || store.diff.with(Option::is_some) || file_open() || insights_open(), Styled::hidden)
-                        .child(history::history()),
-                )
-                // FILE HISTORY, between the sidebar and the diff.
-                .child(when(file_open, file_view::file_history_column))
-                .child(when(move || store.diff.with(Option::is_some) && !file_open(), move || diff::diff_pane(diff_moves)))
-                .child(when(file_open, move || file_view::file_pane(diff_moves)))
-                .child(when(insights_open, insights::insights_pane))
-                .child(side_pane(room, pane_w, file_open, move || {
-                    // The file view's commit, a pull request, the stash
-                    // pane, a commit's details, or the changes.
-                    let pane = if file_open() {
-                        3
-                    } else if store.hubbing().pull.with(Option::is_some) {
-                        4
-                    } else if store.stash().selected.with(Option::is_some) {
-                        0
-                    } else if store.selected.with(Option::is_some) {
-                        1
-                    } else {
-                        2
-                    };
-                    untracked(|| match pane {
-                        0 => stash::stash_pane().into_element(),
-                        1 => details::details().into_element(),
-                        3 => details::commit_pane().into_element(),
-                        4 => pull::pull_pane().into_element(),
-                        _ => changes::changes().into_element(),
-                    })
-                }))
-                // Last, so above the history: the sidebar's resize edge.
-                .child(edge.handle()),
+                        .min_h(px(0.0))
+                        .flex_row()
+                        // What the history and the right pane share is this row
+                        // less the sidebar.
+                        .on_layout(move |b: &Bounds<Points>| {
+                            let width = Some(b.size.width.0);
+                            if row.get_untracked() != width {
+                                row.set(width);
+                            }
+                            row_y.replace(b.origin.y.0);
+                            write_top();
+                        })
+                        .child(sidebar::sidebar(edge))
+                        .child(
+                            // The history stays mounted under a diff, the file
+                            // view or Insights, keeping its scroll.
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .bind_motion(&diff_moves.history)
+                                .style_when(move || store.diff.with(Option::is_some) || file_open() || insights_open(), Styled::hidden)
+                                .child(history::history()),
+                        )
+                        // FILE HISTORY, between the sidebar and the diff.
+                        .child(when(file_open, file_view::file_history_column))
+                        .child(when(move || store.diff.with(Option::is_some) && !file_open(), move || diff::diff_pane(diff_moves)))
+                        .child(when(file_open, move || file_view::file_pane(diff_moves)))
+                        .child(when(insights_open, insights::insights_pane))
+                        .child(side_pane(room, pane_w, file_open, move || {
+                            // The file view's commit, a pull request, the stash
+                            // pane, a commit's details, or the changes.
+                            let pane = if file_open() {
+                                3
+                            } else if store.hubbing().pull.with(Option::is_some) {
+                                4
+                            } else if store.stash().selected.with(Option::is_some) {
+                                0
+                            } else if store.selected.with(Option::is_some) {
+                                1
+                            } else {
+                                2
+                            };
+                            untracked(|| match pane {
+                                0 => stash::stash_pane().into_element(),
+                                1 => details::details().into_element(),
+                                3 => details::commit_pane().into_element(),
+                                4 => pull::pull_pane().into_element(),
+                                _ => changes::changes().into_element(),
+                            })
+                        }))
+                        // Last, so above the history: the sidebar's resize edge.
+                        .child(edge.handle()),
+                ),
         )
         // The actions float over the panes, after them for Tab, under the
         // dialog and the palette; not over Settings.

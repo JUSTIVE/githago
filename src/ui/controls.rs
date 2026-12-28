@@ -192,9 +192,32 @@ fn press(scale: f32) -> f32 {
 /// a circle that washes `input` (`secondary` is the pill's own fill) and
 /// dims to 0.4 while disabled.
 fn icon_frame(label: SharedString, sz: IconSize) -> nsh_base::ButtonElement {
+    icon_frame_on(label, sz, false)
+}
+
+/// [`icon_frame`], on the window's frame (`on_rail`: the rail and the
+/// title bar, in the `rail` fill) its glyph at rest in `rail-muted` and its
+/// hover and press in `rail-hover`, as the rail's own rows.
+fn icon_frame_on(label: SharedString, sz: IconSize, on_rail: bool) -> nsh_base::ButtonElement {
     let dock = sz == IconSize::Dock;
-    let wash = move || if dock { t::dock_hover() } else { theme().secondary };
-    let rest_fg = move || if dock { t::dock_muted() } else { theme().muted_foreground };
+    let wash = move || {
+        if dock {
+            t::dock_hover()
+        } else if on_rail {
+            t::rail_hover()
+        } else {
+            theme().secondary
+        }
+    };
+    let rest_fg = move || {
+        if dock {
+            t::dock_muted()
+        } else if on_rail {
+            t::rail_muted()
+        } else {
+            theme().muted_foreground
+        }
+    };
     let hover_fg = move || if dock { t::dock_fg() } else { theme().foreground };
     base_button()
         .accessibility_label(label)
@@ -4448,21 +4471,23 @@ pub fn removable_chip(
         .child(close)
 }
 
-/// The toolbar's MD icon button with a selected look: the `secondary`
-/// fill and `foreground` glyph while `selected` (exposed to screen
-/// readers); its rest, hover, press, focus and disabled are
-/// [`icon_button`]'s.
+/// The title bar's MD icon button with a selected look. The title bar is
+/// the window's frame, in the rail's fill (docs/design/rail.md §4), so it
+/// takes the rail's tones: the glyph in `rail-muted` at rest, `rail-hover`
+/// under the pointer and pressed, and the `rail-selection` fill with a
+/// `foreground` glyph while `selected` (exposed to screen readers), as the
+/// rail's rows. Focus and disabled are [`icon_button`]'s.
 pub fn tool_toggle(
     glyph: Icon,
     label: &'static str,
     selected: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    icon_frame(label.into(), IconSize::Md)
+    icon_frame_on(label.into(), IconSize::Md, true)
         .cursor_pointer()
         .on_press(on_press)
         .selected(selected)
-        .style_with(move |s| if selected() { s.bg(move || theme().secondary).text_color(move || theme().foreground) } else { s })
+        .style_with(move |s| if selected() { s.bg(t::rail_selection).text_color(move || theme().foreground) } else { s })
         .child(icon(glyph, IconSize::Md.glyph()))
 }
 

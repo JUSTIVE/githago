@@ -519,6 +519,10 @@ takes the sidebar's fill (`sidebar`, the accent's `-wash`), so the
 window's top edge reads with the sidebar in the shown repository's hue;
 its bottom border stays `border`.
 
+Later it takes the rail's fill (`rail`) instead, with no bottom
+border, so the rail and the title bar make one frame around a content
+panel with a rounded top leading corner (docs/design/rail.md §4).
+
 ## 5. States
 
 | State | Accent | Sidebar width |

@@ -128,6 +128,42 @@ leading edge (a transform, so nothing reflows and the fill keeps its
 place). It grows and shrinks over `BASE` as the fill slides, at once
 under reduced motion. Folded, only the mark shows, so only the mark grows.
 
+## 4. The window's frame and the content panel
+
+Folded, the rail and the title bar used to read as two unrelated strips:
+the rail in `rail`, the title bar in the lighter `sidebar` wash with a
+`border` hairline under it. Now the two are one frame, an L in the shown
+repository's hue around the content.
+
+- **Frame.** The toolbar (the title bar: the repository's name, its
+  branch, Insights and Search) takes `rail`, as the strip does, folded and
+  unfolded, light and dark. It eases with the strip on a switch
+  (`transition_colors`, `RECOLOUR`, ease-in-out, 0 under reduced motion).
+  The band under it in `window()` (`title-underlay`, 0.1.32: the colour is
+  there from the first frame, before the pane fades in) is `rail` too. The
+  hairline under the toolbar is gone: the panel's edge is the line. The
+  traffic lights sit over the frame's top-leading corner, as before.
+- **Text on the frame** takes the rail's tab's tones, which hold their
+  contrast on `rail` (§3): the name `foreground` (Title, bold), the branch
+  glyph and name `rail-muted`, the fetch note `rail-muted` while quiet and
+  `foreground` while a fetch or push runs. Insights and Search
+  (`tool_toggle`) rest in `rail-muted`, hover and press in `rail-hover`,
+  and are `rail-selection` with a `foreground` glyph while selected, as the
+  rail's rows.
+- **Content panel.** Below the title bar and right of the rail, everything
+  (the in-progress banner, the error bar, the sidebar, the history and the
+  right pane) is one panel (`content-panel`) in `background`, its top
+  leading corner rounded `radius::lg` (`radius-lg`, 10 at 100 %, with the
+  zoom), the other corners square and flush with the window's edges. It
+  clips its children, so the sidebar's wash and the history's fill follow
+  the corner. The floating dock and the dialog layer stay outside it.
+- **While a pane fades in** (launch, a switch), the frame shows past the
+  corner too: `title-underlay` reaches a `radius::lg` square below the band
+  at the leading edge, and the sidebar's wash underlay rounds its top
+  leading corner the same while it starts right under the title bar.
+- **Unchanged.** The empty window (no repository) and Settings have no
+  toolbar and keep their look.
+
 ## Motion inventory
 
 | change | tool | timing | reduced motion |
