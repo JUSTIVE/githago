@@ -1295,8 +1295,8 @@ pub fn file_history_column() -> impl IntoElement {
         .bind_motion(&arrive)
         .bg(move || theme().background)
         // The one new line: a hairline between the column and the diff.
-        .border_r_1()
-        .border_color(move || theme().border)
+        .border_r(t::seam_w)
+        .border_color(t::seam)
         .role(AccessibilityRole::Group)
         .label("File history")
         .child(

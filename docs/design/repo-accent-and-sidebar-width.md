@@ -282,7 +282,7 @@ handle is the model for the pointer, and `pane_divider` for the keyboard.
 
 | State | Look | Behaviour |
 |---|---|---|
-| Rest | Nothing beyond today's 1 pt `border` hairline. The pill is clear. | — |
+| Rest | Nothing beyond today's 1 pt hairline (`seam` since 0.1.50, docs/design/rail.md §4 "Seams"). The pill is clear. | — |
 | Hover | Cursor `ColResize`, never the pointing hand: no `.cursor_pointer()` after it (0.1.19 §3.4). The pill turns `primary` over `INSTANT`. | `hovered = true` on enter, `false` on leave |
 | Pressed / dragging | Cursor stays col-resize. The pill stays `primary`. The sidebar's width follows the pointer live; the history and side pane reflow in the same layout pass. | `claim_touches(TouchClaim::on_start())`, `keep_touches(true)`. Grant → grab (from = width shown). Move → `live = hold(from + delta.x / z)`. Release or terminate → drop: save `live` if it moved ≥ 0.5 pt, then clear `live`. Rows under the strip get no press. |
 | Double-click | The width glides back to 236. | `on_press` with `clicks == 2` → `glide(BASE)`, clear `live`, save `DEFAULT` |

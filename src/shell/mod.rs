@@ -573,6 +573,9 @@ fn error_bar(refresh: ElementRef) -> impl IntoElement {
         .py(zpx(8.0))
         .min_h(zpx(36.0))
         .bg(move || theme().destructive.opacity(0.1))
+        // A seam where its tint meets the panes under it.
+        .border_b(t::seam_w)
+        .border_color(t::seam)
         .role(AccessibilityRole::Alert)
         .label(move || SharedString::from(format!("Error: {}", message())))
         .child(icon(Icon::Alert, size::GLYPH_SM).text_color(move || theme().destructive).bind_motion(&arrive))
@@ -929,12 +932,44 @@ fn repository() -> impl IntoElement {
                         }))
                         // Last, so above the history: the sidebar's resize edge.
                         .child(edge.handle()),
-                ),
+                )
+                // Over everything in the panel: its seam on the frame.
+                .child(panel_seam()),
         )
         // The actions float over the panes, after them for Tab, under the
         // dialog and the palette; not over Settings.
         .child(when(move || !prefs.shown.get(), move || dock::dock(refresh, placement)))
         .child(prompt::prompt_layer(store, prompt_moves, move || !prefs.shown.get()))
+}
+
+/// The content panel's seam (docs/design/rail.md §4, "Seams"): a hairline
+/// along its leading and top edges, round its rounded corner, where the
+/// panel meets the frame. Drawn inside the panel (it clips) in the frame's
+/// own fill with the seam over it, so the line is the frame's rim, a quiet
+/// step deeper than the frame in its hue (lighter, in dark), whatever the
+/// panel shows at its edge. It eases with the frame on a switch, and lets
+/// the pointer through.
+fn panel_seam() -> View {
+    let layer = || {
+        view()
+            .absolute()
+            .inset(px(0.0))
+            .rounded_tl(t::radius::lg)
+            .border_l(t::seam_w)
+            .border_t(t::seam_w)
+            .pointer_events(PointerEvents::None)
+            .accessibility_elements_hidden(true)
+    };
+    view()
+        .absolute()
+        .inset(px(0.0))
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .test_id("panel-seam")
+        .child(
+            layer().border_color(t::rail).transition_colors().duration(if reduce_motion() { 0.0 } else { motion::RECOLOUR }).ease_in_out(),
+        )
+        .child(layer().border_color(t::seam))
 }
 
 /// The right pane (`pane` chooses which), as wide as Settings keeps it,

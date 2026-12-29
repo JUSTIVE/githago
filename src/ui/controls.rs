@@ -738,6 +738,9 @@ pub fn banner(
         .min_h(zpx(size::BANNER))
         .flex_shrink_0()
         .bg(move || theme().accent)
+        // A seam where its tint meets the panes under it.
+        .border_b(t::seam_w)
+        .border_color(t::seam)
         .role(AccessibilityRole::Alert)
         .label(move || {
             let d = detail();
@@ -5010,8 +5013,8 @@ pub struct Divider {
     pub nudge: std::rc::Rc<dyn Fn(f32)>,
 }
 
-/// The resize handle on a pane's leading edge, laid over the pane's 1 pt
-/// border (the pane is `relative`): a 6 pt strip with the column-resize
+/// The resize handle on a pane's leading edge, laid over the pane's seam
+/// (`t::seam`, the pane is `relative`): a 6 pt strip with the column-resize
 /// cursor whose 2 pt line (`divider-line`) takes the accent while hovered,
 /// dragged or focused (washing in over `INSTANT`; the line is its focus
 /// indicator, as a ring round a 6 pt strip would not read), dragged by

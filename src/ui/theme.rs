@@ -413,6 +413,21 @@ pub fn rail_muted() -> AdaptiveColor {
 pub fn rail_hover() -> AdaptiveColor {
     token("rail-hover")
 }
+/// The hairline where two fills meet edge to edge (a seam): the content
+/// panel's edge on the frame, the sidebar's, the right pane's, a banner's
+/// (docs/design/rail.md §4, "Seams"). `foreground` at a few percent, so it
+/// sits a quiet step from whichever fill it is drawn on, in that fill's
+/// hue: drawn on the deeper side it reads as that side's rim, never as a
+/// grid. [`SEAM_W`] wide.
+pub fn seam() -> AdaptiveColor {
+    token("seam")
+}
+/// A seam's width at 100 %: one point, on the half point at the zoom.
+pub const SEAM_W: f32 = 1.0;
+/// [`SEAM_W`] at the window's zoom, never under half a point (tracked).
+pub fn seam_w() -> Points {
+    px(zf(SEAM_W).max(0.5))
+}
 pub fn selection() -> AdaptiveColor {
     theme().selection()
 }

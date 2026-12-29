@@ -163,8 +163,8 @@ pub fn pull_pane() -> impl IntoElement {
         .flex_1()
         .bind_motion(&arrive)
         .bg(move || theme().background)
-        .border_l_1()
-        .border_color(move || theme().border)
+        .border_l(t::seam_w)
+        .border_color(t::seam)
         .test_id("pull-pane")
         .child(
             pane_header(false)

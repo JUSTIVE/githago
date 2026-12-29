@@ -751,8 +751,8 @@ pub fn details() -> impl IntoElement {
         .flex_1()
         .bind_motion(&arrive)
         .bg(move || theme().background)
-        .border_l_1()
-        .border_color(move || theme().border)
+        .border_l(t::seam_w)
+        .border_color(t::seam)
         .child(
             pane_header(false)
                 .child(icon_button(Icon::Close, "Back to work in progress", move || store.select(None)))
@@ -792,8 +792,8 @@ pub fn commit_pane() -> impl IntoElement {
         .flex_1()
         .bind_motion(&arrive)
         .bg(move || theme().background)
-        .border_l_1()
-        .border_color(move || theme().border)
+        .border_l(t::seam_w)
+        .border_color(t::seam)
         .role(AccessibilityRole::Group)
         .label(move || SharedString::from(if wip.get() { "Work in progress".to_owned() } else { format!("Commit {}", short()) }))
         .child(

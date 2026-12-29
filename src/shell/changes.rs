@@ -717,8 +717,8 @@ pub fn changes() -> impl IntoElement {
         .flex_shrink_0()
         .bind_motion(&arrive)
         .bg(move || theme().background)
-        .border_l_1()
-        .border_color(move || theme().border)
+        .border_l(t::seam_w)
+        .border_color(t::seam)
         .child(
             pane_header(false)
                 .gap(zpx(6.0))

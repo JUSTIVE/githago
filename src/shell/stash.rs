@@ -315,8 +315,8 @@ pub fn stash_pane() -> impl IntoElement {
         .flex_1()
         .bind_motion(&arrive)
         .bg(move || theme().background)
-        .border_l_1()
-        .border_color(move || theme().border)
+        .border_l(crate::ui::theme::seam_w)
+        .border_color(crate::ui::theme::seam)
         .child(
             pane_header(false)
                 .child(icon_button(Icon::Close, "Back to work in progress", move || store.select_stash(None)))

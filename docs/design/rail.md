@@ -164,6 +164,43 @@ repository's hue around the content.
 - **Unchanged.** The empty window (no repository) and Settings have no
   toolbar and keep their look.
 
+### Seams (0.1.50)
+
+Where two fills meet edge to edge, a very faint hairline reads the edge:
+the `seam` token, one for every such place.
+
+- **Token.** `seam` is `foreground` at a few percent: `#1d1d2012`
+  (7 %) light, `#ececef14` (8 %) dark. Translucent, it sits a quiet step
+  from whichever fill it is drawn on (deeper in light, lighter in dark) and
+  takes that fill's hue, so it follows the repository's accent with no
+  palette of its own. Drawn on the deeper side, it reads as that side's
+  rim. `t::seam()`, `t::seam_w()`: `SEAM_W` 1 pt at 100 %, with the zoom,
+  on the half point (`zoom::scaled`), never under half a point.
+- **The panel on the frame** (`panel-seam`). Along the content panel's
+  leading and top edges, round its `radius::lg` corner: a layer inside the
+  panel (it clips) with the same top leading radius and a leading and top
+  border, so the curve is stroked with the sides. The border is the frame's
+  fill (`rail`, easing with it over `RECOLOUR`) with `seam` over it, so the
+  line is the frame's rim whatever the panel shows at its edge (the
+  sidebar's wash, a banner, the history). It lets the pointer through and
+  is hidden from screen readers.
+- **Sidebar | history**: the sidebar's trailing border is `seam` (it was a
+  1 pt `border`), over the sidebar's wash. The resize edge's pill and focus
+  line still sit on it.
+- **History | right pane**: the leading border of the changes, a commit's
+  details, the file view's commit pane, a pull request and the stash pane is
+  `seam`. `pane_divider` lies over it as before; its 2 pt `primary` line
+  still shows on hover, drag and focus, and covers the seam.
+- **FILE HISTORY | the diff**: the column's trailing border is `seam`.
+- **The in-progress banner and the error bar**: a bottom `seam` where their
+  tint meets the panes under them.
+- **Not seams.** Rules between parts of one fill keep `border`: the history's
+  column header, a pane header's rule, the commit box's top, the sidebar's
+  section headers (their own look, in the sidebar's rows). The search and
+  solo bands share the history's fill, so there is no edge to mark. The
+  dock pill keeps its own `dock-border` hairline; it floats, apart from the
+  panes.
+
 ## Motion inventory
 
 | change | tool | timing | reduced motion |

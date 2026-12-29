@@ -1011,8 +1011,8 @@ pub fn sidebar(edge: Edge) -> impl IntoElement {
         .w(move || px(geometry.width.get()))
         .flex_shrink_0()
         .bg(move || theme().sidebar)
-        .border_r_1()
-        .border_color(move || theme().border)
+        .border_r(t::seam_w)
+        .border_color(t::seam)
         .child(header(store, strip))
         .child(
             view()
