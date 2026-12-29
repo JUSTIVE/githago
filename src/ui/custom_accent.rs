@@ -1,8 +1,9 @@
 //! A custom accent's palette, derived from the one colour the user picked
 //! (docs/design/repo-accent-and-sidebar-width.md §4.5): the same seven
 //! colours a curated hue has in `theme.json` (`base`, `-foreground`,
-//! `-selection`, `-tint`, `-wash`, `-wash-hover`, `-wash-strong`), in light
-//! and dark, made to hold the same contrast floors the curated ones are
+//! `-selection`, `-tint`, `-wash`, `-wash-hover`, `-wash-strong`), and the
+//! sidebar's selected row (`-wash-selected`, `-ink`; docs/design/
+//! sidebar-tree-and-accent-selection.md §4), in light and dark, made to hold the same contrast floors the curated ones are
 //! tested for. Plain colour arithmetic in OKLCH; no nsh.
 //!
 //! The hue of the pick is kept, and its chroma up to a cap. The base's
@@ -36,6 +37,12 @@ pub struct Palette {
     pub wash: Rgb,
     pub wash_hover: Rgb,
     pub wash_strong: Rgb,
+    /// A sidebar row selected: a fill clearly in the hue, a step past
+    /// `wash_strong`.
+    pub wash_selected: Rgb,
+    /// Text and glyphs in the hue: on `wash_selected` (a selected row) and
+    /// on `wash` (the current branch's name), at least 4.5 : 1 on both.
+    pub ink: Rgb,
 }
 
 impl Palette {
@@ -50,6 +57,8 @@ impl Palette {
             "-wash" => self.wash,
             "-wash-hover" => self.wash_hover,
             "-wash-strong" => self.wash_strong,
+            "-wash-selected" => self.wash_selected,
+            "-ink" => self.ink,
             _ => return None,
         })
     }
@@ -80,6 +89,19 @@ const DARK_STEPS: [Step; 5] = [
     Step { l: 0.252, share: 0.24, cap: 0.034 },
     Step { l: 0.280, share: 0.30, cap: 0.042 },
 ];
+
+/// The sidebar's selected row (`-wash-selected`): a step past
+/// `-wash-strong`, with more of the hue (measured off the curated ten as
+/// the steps above are; `theme.json`'s values are these steps of each
+/// curated base).
+const LIGHT_SELECTED: Step = Step { l: 0.912, share: 0.34, cap: 0.060 };
+const DARK_SELECTED: Step = Step { l: 0.345, share: 0.50, cap: 0.075 };
+
+/// The ink's place to start (`-ink`): its lightness, and its chroma as a
+/// share of the base's up to a cap. From there it goes darker (light) or
+/// lighter (dark) until it reads on the selected fill and the wash.
+const LIGHT_INK: Step = Step { l: 0.455, share: 1.0, cap: 0.170 };
+const DARK_INK: Step = Step { l: 0.865, share: 0.60, cap: 0.100 };
 
 /// The base's chroma cap (the curated bases run to 0.214 light, 0.158 dark).
 const LIGHT_CHROMA: f64 = 0.21;
@@ -132,7 +154,36 @@ pub fn derive_with(pick: Rgb, dark: bool, also: &dyn Fn(Rgb) -> bool) -> Palette
         })
     });
     let (base, foreground) = found.unwrap_or(if dark { ([0xb4, 0xb4, 0xbd], [0x16, 0x16, 0x18]) } else { ([0x55, 0x55, 0x5e], [0xff; 3]) });
-    Palette { base, foreground, selection, tint, wash, wash_hover, wash_strong }
+    let (wash_selected, ink) = selected_steps_of(c, h, dark, wash);
+    Palette { base, foreground, selection, tint, wash, wash_hover, wash_strong, wash_selected, ink }
+}
+
+/// A hue's selected-row steps (`-wash-selected`, `-ink`) from its base and
+/// its wash: the curated ten's in `theme.json` are these of their bases
+/// (a unit test of `theme.rs` holds the file to it).
+#[cfg(test)]
+pub fn selected_steps(base: Rgb, wash: Rgb, dark: bool) -> (Rgb, Rgb) {
+    let [_, c, h] = oklch(base);
+    selected_steps_of(c.min(if dark { DARK_CHROMA } else { LIGHT_CHROMA }), h, dark, wash)
+}
+
+fn selected_steps_of(c: f64, h: f64, dark: bool, wash: Rgb) -> (Rgb, Rgb) {
+    let s = if dark { &DARK_SELECTED } else { &LIGHT_SELECTED };
+    let fill = from_oklch(s.l, (c * s.share).min(s.cap), h);
+    (fill, ink_of(c, h, dark, [fill, wash]))
+}
+
+/// The ink of a hue (`c`, `h`: the base's capped chroma and its hue): from
+/// its starting place, darker (light) or lighter (dark) a step at a time
+/// until it reads at 4.5 : 1 (and the margin) on every one of `on`.
+fn ink_of(c: f64, h: f64, dark: bool, on: [Rgb; 2]) -> Rgb {
+    let s = if dark { &DARK_INK } else { &LIGHT_INK };
+    let chroma = (c * s.share).min(s.cap);
+    let step = if dark { 0.0025 } else { -0.0025 };
+    (0..240)
+        .map(|i| from_oklch((s.l + step * f64::from(i)).clamp(0.0, 1.0), chroma, h))
+        .find(|ink| on.iter().all(|&o| contrast(*ink, o) >= 4.5 + MARGIN))
+        .unwrap_or(if dark { [0xff; 3] } else { [0; 3] })
 }
 
 fn linear(c: f64) -> f64 {
@@ -209,6 +260,26 @@ pub fn from_oklch(l: f64, c: f64, h: f64) -> Rgb {
 mod tests {
     use super::*;
 
+    /// Prints the curated hues' selected-row steps, for `theme.json`:
+    /// `cargo test print_selected_steps -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a generator, not a check"]
+    fn print_selected_steps() {
+        let theme: serde_json::Value = serde_json::from_str(include_str!("../../theme.json")).unwrap();
+        let rgb = |h: &str| {
+            let n = u32::from_str_radix(h.trim_start_matches('#'), 16).unwrap();
+            [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+        };
+        let hex = |c: Rgb| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+        for appearance in ["light", "dark"] {
+            for k in ["blue", "sky", "teal", "moss", "sand", "pink", "plum", "violet", "slate", "graphite"] {
+                let at = |s: &str| rgb(theme["cssVars"][appearance][&format!("accent-{k}{s}")].as_str().unwrap());
+                let (fill, ink) = selected_steps(at(""), at("-wash"), appearance == "dark");
+                println!("{appearance} \"accent-{k}-wash-selected\": \"{}\", \"accent-{k}-ink\": \"{}\"", hex(fill), hex(ink));
+            }
+        }
+    }
+
     #[test]
     fn oklch_round_trips_in_gamut() {
         for c in [[0x3b, 0x6c, 0xf6], [0x0b, 0x7f, 0x76], [0x80, 0x80, 0x80], [0xff, 0xff, 0x00], [0x10, 0x10, 0x10]] {
@@ -227,7 +298,7 @@ mod tests {
         assert!((h0 - h1).abs() < 0.05, "hue {h0} → {h1}");
         for dark in [false, true] {
             let p = derive([0x80, 0x80, 0x80], dark);
-            for c in [p.base, p.wash, p.wash_strong, p.selection] {
+            for c in [p.base, p.wash, p.wash_strong, p.selection, p.wash_selected, p.ink] {
                 assert!(oklch(c)[1] < 0.01, "{c:?} is grey");
             }
         }

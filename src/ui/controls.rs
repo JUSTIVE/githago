@@ -1149,7 +1149,7 @@ pub fn sticky_section(
 }
 
 /// A signal that turns true the first time `open` is, and stays.
-fn ever_open(open: Signal<bool>) -> Signal<bool> {
+pub fn ever_open(open: Signal<bool>) -> Signal<bool> {
     let made = signal(open.get_untracked());
     effect(move || {
         if open.get() && !made.get_untracked() {
@@ -1258,43 +1258,29 @@ pub fn with_double_click(on_press: impl Fn() + 'static, on_double_click: impl Fn
     }
 }
 
-/// A row of the sidebar's lists: a glyph on the 12 pt spine and a name.
-/// `current` (the checked-out branch) is medium with a dot after it, no
-/// fill; `selected` is the `sidebar_accent` fill.
-pub fn sidebar_row(
-    glyph: Icon,
-    label: impl IntoReactive<SharedString>,
-    current: bool,
-    selected: impl Fn() -> bool + 'static,
-    on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    row_of_sidebar(glyph, label, move || current, None, selected, on_press)
+/// Where a ref's row stands in a sidebar tree: how deep (0 at the top
+/// level), and the byte of its name where what the row shows starts.
+pub struct TreeLeaf {
+    pub depth: Box<dyn Fn() -> usize>,
+    pub from: Box<dyn Fn() -> usize>,
 }
 
-/// [`sidebar_row`] for a `list` cell, which shows other refs as it
-/// is reused: its name and its current dot follow the closures.
-pub fn sidebar_row_bound(
-    glyph: Icon,
-    label: impl Fn() -> SharedString + 'static,
-    current: impl Fn() -> bool + Copy + 'static,
-    selected: impl Fn() -> bool + 'static,
-    on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    row_of_sidebar(glyph, label, current, None, selected, on_press)
-}
-
-/// [`sidebar_row_meta`] for a `list` cell: its name and its
-/// current dot follow the closures too.
-pub fn sidebar_row_meta_bound(
+/// A ref's row of a sidebar tree, for a `list` cell: indented under its
+/// folder, showing the part of `label` (the whole ref name, which screen
+/// readers hear) from `leaf.from`, its folder part muted first. `meta`
+/// is the lane, when it has one.
+pub fn sidebar_leaf_bound(
     glyph: Icon,
     label: impl Fn() -> SharedString + Clone + 'static,
     current: impl Fn() -> bool + Copy + 'static,
-    meta: impl Fn() -> RowMeta + 'static,
+    meta: Option<Box<dyn Fn() -> RowMeta>>,
     selected: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
+    leaf: TreeLeaf,
+) -> View {
     let name = label.clone();
-    row_of_sidebar(glyph, label, current, Some((Rc::new(name), Box::new(meta))), selected, on_press)
+    let meta = meta.map(|m| (Rc::new(name) as Rc<dyn Fn() -> SharedString>, m));
+    row_of_sidebar(glyph, label, current, meta, selected, on_press, Some(leaf))
 }
 
 /// What a sidebar row says at its end, before the current-branch dot: a
@@ -1307,11 +1293,14 @@ pub struct RowMeta {
     pub spoken: SharedString,
 }
 
-/// [`sidebar_row`] with a trailing Meta lane that follows `meta`
-/// (docs/design/everyday-git-1.md). The lane is end-aligned in tabular
-/// figures and never shrinks; the name truncates first. Rest, hover,
-/// pressed, focused and selected are as `sidebar_row`'s; the lane keeps
-/// `muted_foreground` on every fill.
+/// A row of the sidebar's lists: a glyph on the 12 pt spine, a name and a
+/// trailing Meta lane that follows `meta` (docs/design/everyday-git-1.md).
+/// The lane is end-aligned in tabular figures and never shrinks; the name
+/// truncates first. `current` (the checked-out branch) is medium in the
+/// hue's ink with a dot after it, no fill; `selected` is the
+/// `sidebar_selected` fill in the repository's hue, and the name, glyph,
+/// lane and dot take its ink (docs/design/sidebar-tree-and-accent-
+/// selection.md, 3.2).
 pub fn sidebar_row_meta(
     glyph: Icon,
     label: impl Into<SharedString>,
@@ -1319,13 +1308,19 @@ pub fn sidebar_row_meta(
     meta: impl Fn() -> RowMeta + 'static,
     selected: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
+) -> View {
     let label = label.into();
     let name = label.clone();
-    row_of_sidebar(glyph, label, move || current, Some((Rc::new(move || name.clone()), Box::new(meta))), selected, on_press)
+    row_of_sidebar(glyph, label, move || current, Some((Rc::new(move || name.clone()), Box::new(meta))), selected, on_press, None)
 }
 
-#[allow(clippy::type_complexity)]
+/// The fill of a sidebar row's hover and press: the selected fill while
+/// it is selected (no second fill), else `rest`.
+fn row_fill(selected: impl Fn() -> bool + Copy + 'static, rest: fn() -> AdaptiveColor) -> impl Fn() -> AdaptiveColor {
+    move || if selected() { t::sidebar_selected() } else { rest() }
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn row_of_sidebar(
     glyph: Icon,
     label: impl IntoReactive<SharedString>,
@@ -1333,14 +1328,31 @@ fn row_of_sidebar(
     meta: Option<(Rc<dyn Fn() -> SharedString>, Box<dyn Fn() -> RowMeta>)>,
     selected: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
+    leaf: Option<TreeLeaf>,
+) -> View {
     let selected = computed(selected);
     let selected = move || selected.get();
     let meta = meta.map(|(name, meta)| (name, computed(meta)));
-    let row = base_button()
+    let pressed = move || theme().sidebar_accent;
+    let ink = t::sidebar_selected_foreground;
+    // The name shown, split into the folder part (muted) and the name,
+    // when the row is in a tree.
+    let tree = leaf.map(|l| {
+        let depth = computed(move || (l.depth)().min(crate::ui::theme::SIDEBAR_TREE_MAX_DEPTH));
+        let from = computed(move || (l.from)());
+        (depth, from)
+    });
+    let label = {
+        let f = match label.into_reactive() {
+            Reactive::Static(v) => Rc::new(move || v.clone()) as Rc<dyn Fn() -> SharedString>,
+            Reactive::Bound(f) => f,
+        };
+        computed(move || f())
+    };
+    let row = view()
         .cursor_pointer()
         .on_press(on_press)
-        .selected(selected)
+        .role(AccessibilityRole::Button)
         .flex_row()
         .items_center()
         .gap(zpx(8.0))
@@ -1350,21 +1362,71 @@ fn row_of_sidebar(
         .rounded(radius::md)
         .transition_colors()
         .duration(motion::INSTANT)
-        .hover(|s| s.bg(t::sidebar_hover))
-        .active(|s| s.bg(move || theme().sidebar_accent))
-        .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
+        .hover(move |s| s.bg(row_fill(selected, t::sidebar_hover)))
+        .active(move |s| s.bg(move || if selected() { t::sidebar_selected() } else { pressed() }))
+        .style_with(move |s| if selected() { s.bg(t::sidebar_selected) } else { s })
         .focus_visible(focus_ring)
         // The checked-out branch's or worktree's glyph takes the accent.
-        .child(icon(glyph, size::GLYPH_SM).text_color(move || if current() { theme().primary } else { theme().muted_foreground }))
-        .child(Type::Body.apply(text(label)).flex_1().min_w(px(0.0)).truncate().style_when(current, |s| s.font_weight(FontWeight::MEDIUM)));
+        .child(icon(glyph, size::GLYPH_SM).text_color(move || {
+            if selected() {
+                ink()
+            } else if current() {
+                theme().primary
+            } else {
+                theme().muted_foreground
+            }
+        }));
+    let row = match tree {
+        Some((depth, from)) => row
+            .pl(move || px(t::zf(6.0 + TREE_STEP * depth.get() as f32)))
+            // A button, as the sidebar's rows have been (the app's tests and
+            // the platform's presses find them so), at its depth.
+            .accessibility_level(move || depth.get() as u32 + 1)
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        Type::Body
+                            .apply(text(move || label.with(|l| SharedString::from(crate::ref_tree::split_shown(l, from.get()).0.to_owned()))))
+                            // The prefix gives way first: a long name keeps
+                            // its own ellipsis and the lane stays whole.
+                            .flex_shrink(100.0)
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_color(move || if selected() { ink() } else { theme().muted_foreground }),
+                    )
+                    .child(
+                        Type::Body
+                            .apply(text(move || label.with(|l| SharedString::from(crate::ref_tree::split_shown(l, from.get()).1.to_owned()))))
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .truncate()
+                            .style_when(move || selected() || current(), |s| s.text_color(t::sidebar_selected_foreground))
+                            .style_when(current, |s| s.font_weight(FontWeight::MEDIUM)),
+                    ),
+            ),
+        None => row.child(
+            Type::Body
+                .apply(text(move || label.get()))
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .style_when(move || selected() || current(), |s| s.text_color(t::sidebar_selected_foreground))
+                .style_when(current, |s| s.font_weight(FontWeight::MEDIUM)),
+        ),
+    };
+    let in_tree = tree.is_some();
     let row = match meta {
         // Screen readers hear the name, then the lane's spoken part.
         Some((name, meta)) => row
-            .accessibility_label(move || {
-                Some(meta.with(|m| {
+            .label(move || {
+                meta.with(|m| {
                     let name = name();
                     if m.spoken.is_empty() { name } else { SharedString::from(format!("{name}, {}", m.spoken)) }
-                }))
+                })
             })
             .child(
                 Type::Meta
@@ -1373,19 +1435,120 @@ fn row_of_sidebar(
                     .flex_shrink_0()
                     .number_of_lines(1)
                     .accessibility_elements_hidden(true)
+                    .style_when(selected, |s| s.text_color(t::sidebar_selected_foreground))
                     .style_when(move || meta.with(|m| m.shown.is_empty()), Styled::hidden),
             ),
+        // A tree row without a lane is still named by its whole ref.
+        None if in_tree => row.label(move || label.get()),
         None => row,
     };
-    row.child(
+    row.accessibility_state(move || AccessibilityState {
+        selected: selected(),
+        current: current().then_some(nsh_core::AccessibilityCurrent::True),
+        ..AccessibilityState::default()
+    })
+    .child(
         // The current branch's dot, in a fixed trailing slot.
         view()
             .size(zpx(6.0))
             .rounded_full()
-            .bg(move || theme().primary)
+            .bg(move || if selected() { ink() } else { theme().primary })
+            .test_id("sidebar-dot")
             .accessibility_elements_hidden(true)
             .style_when(move || !current(), Styled::hidden),
     )
+}
+
+/// What a folder row of a sidebar tree shows now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SidebarFolder {
+    pub name: SharedString,
+    pub depth: usize,
+    /// The refs under it, at any depth.
+    pub count: usize,
+    pub open: bool,
+    /// What it holds, in one and in many ("branch", "branches").
+    pub noun: (&'static str, &'static str),
+}
+
+/// A folder of a sidebar tree, for a `list` cell (it follows `folder`):
+/// a chevron that turns, its name (truncating first) and the count of
+/// refs under it, no glyph and no lane. A press toggles it (`on_toggle`;
+/// the rows below glide); the second press of a double-click is ignored,
+/// so a habitual double-click leaves it open. It is never selected, and
+/// has no menu. Screen readers hear "feature, 110 branches, collapsed".
+pub fn sidebar_folder_row_bound(folder: impl Fn() -> SidebarFolder + 'static, on_toggle: impl Fn() + 'static) -> View {
+    let folder = computed(folder);
+    let open = move || folder.with(|f| f.open);
+    let label = move || {
+        folder.with(|f| {
+            let noun = if f.count == 1 { f.noun.0 } else { f.noun.1 };
+            SharedString::from(format!("{}, {} {noun}, {}", f.name, f.count, if f.open { "expanded" } else { "collapsed" }))
+        })
+    };
+    let press = with_double_click(
+        move || {
+            glide(motion::BASE);
+            on_toggle();
+        },
+        || {},
+    );
+    view()
+        .cursor_pointer()
+        .on_press(press)
+        .role(AccessibilityRole::TreeItem)
+        .label(label)
+        .accessibility_level(move || folder.with(|f| f.depth) as u32 + 1)
+        .accessibility_state(move || AccessibilityState { expanded: Some(open()), ..AccessibilityState::default() })
+        .group()
+        .flex_row()
+        .items_center()
+        .gap(zpx(8.0))
+        .h(zpx(size::LIST_ROW))
+        .mx(zpx(6.0))
+        .pr(zpx(6.0))
+        .pl(move || px(t::zf(6.0 + TREE_STEP * folder.with(|f| f.depth).min(crate::ui::theme::SIDEBAR_TREE_MAX_DEPTH) as f32)))
+        .rounded(radius::md)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(t::sidebar_hover))
+        .active(|s| s.bg(move || theme().sidebar_accent))
+        .focus_visible(focus_ring)
+        .child(
+            view()
+                .size(zpx(size::GLYPH_SM))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .text_color(move || theme().muted_foreground)
+                .group_hover(|s| s.text_color(move || theme().foreground))
+                .accessibility_elements_hidden(true)
+                .child(chevron_turning(open, motion::INSTANT)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_baseline()
+                .gap(zpx(6.0))
+                .accessibility_elements_hidden(true)
+                .child(
+                    Type::Body
+                        .apply(text(move || folder.with(|f| f.name.clone())))
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    Type::Meta
+                        .apply(text(move || folder.with(|f| f.count.to_string())))
+                        .tabular_nums()
+                        .flex_shrink_0()
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
 }
 
 /// How far a tree's row at `depth` is indented: the 12 pt spine and a
@@ -1609,7 +1772,7 @@ pub fn folder_row_bound(
 /// A two-line row of the sidebar's GitHub groups: a glyph on the spine, a
 /// title (Body) and a line under it (Meta), both truncating. `role` is
 /// what a press does (a Link opens a page, a Button shows a pane);
-/// `selected` is the `sidebar_accent` fill, as a [`sidebar_row`]'s.
+/// `selected` is the `sidebar_selected` fill and the ink, as a [`sidebar_row`]'s.
 pub fn item_row(
     glyph: Icon,
     title: impl Into<SharedString>,
@@ -1620,13 +1783,16 @@ pub fn item_row(
 ) -> nsh_base::ButtonElement {
     let title = title.into();
     let label = title.clone();
+    let selected = computed(selected);
     item_row_with(
-        icon(glyph, size::GLYPH_SM).text_color(move || theme().muted_foreground).into_element(),
+        icon(glyph, size::GLYPH_SM)
+            .text_color(move || if selected.get() { t::sidebar_selected_foreground() } else { theme().muted_foreground })
+            .into_element(),
         title,
         meta,
         move || label.clone(),
         role,
-        selected,
+        move || selected.get(),
         on_press,
     )
 }
@@ -1693,8 +1859,8 @@ pub fn pull_row(
         .size(zpx(CHECKS_DOT + 2.0 * CHECKS_RING))
         .rounded_full()
         .border(zpx(CHECKS_RING))
-        .border_color(move || if selected.get() { theme().sidebar_accent } else { theme().sidebar })
-        .group_hover(|s| s.border_color(move || if selected.get() { theme().sidebar_accent } else { t::sidebar_hover() }))
+        .border_color(move || if selected.get() { t::sidebar_selected() } else { theme().sidebar })
+        .group_hover(|s| s.border_color(move || if selected.get() { t::sidebar_selected() } else { t::sidebar_hover() }))
         .bg(move || checks.get().map_or(theme().muted_foreground, Status::tone))
         .transition_colors()
         .duration(motion::INSTANT)
@@ -1738,9 +1904,9 @@ fn item_row_with(
         .on_press(on_press)
         .transition_colors()
         .duration(motion::INSTANT)
-        .hover(|s| s.bg(t::sidebar_hover))
-        .active(|s| s.bg(move || theme().sidebar_accent))
-        .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
+        .hover(move |s| s.bg(row_fill(selected, t::sidebar_hover)))
+        .active(move |s| s.bg(move || if selected() { t::sidebar_selected() } else { theme().sidebar_accent }))
+        .style_with(move |s| if selected() { s.bg(t::sidebar_selected) } else { s })
         .focus_visible(focus_ring)
         .child(glyph)
         .child(
@@ -1748,8 +1914,8 @@ fn item_row_with(
                 .flex_1()
                 .min_w(px(0.0))
                 .gap(zpx(2.0))
-                .child(Type::Body.apply(text(title)).truncate())
-                .child(Type::Meta.apply(text(meta.into())).truncate()),
+                .child(Type::Body.apply(text(title)).truncate().style_when(selected, |s| s.text_color(t::sidebar_selected_foreground)))
+                .child(Type::Meta.apply(text(meta.into())).truncate().style_when(selected, |s| s.text_color(t::sidebar_selected_foreground))),
         )
 }
 

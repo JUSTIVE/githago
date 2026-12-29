@@ -14,6 +14,7 @@ use crate::github::{self, Hub};
 use crate::graph::{self, Row};
 use crate::hunks::{Apply, Pick, Take};
 use crate::image_diff::ImagePair;
+use crate::ref_tree::RefTree;
 use crate::operation::{self, Follow, MergePlan, Operation, PushPlan, RemoteUrl};
 use crate::undo::{History, Kind, Position, Refused, Step};
 
@@ -228,6 +229,14 @@ pub struct SidebarState {
     pub worktree_filter: Signal<String>,
     pub stash_filter: Signal<String>,
     pub hub_filter: Signal<String>,
+    /// The folder rows of the ref trees the user opened or closed (docs/
+    /// design/sidebar-tree-and-accent-selection.md, 2.3), by list and
+    /// path (`feature/`, `origin/feature/`). A folder not in it takes its
+    /// default. Kept for the session, per repository; not saved.
+    pub folders: Signal<std::collections::HashMap<(RefTree, String), bool>>,
+    /// The folders closed while a query is in; cleared as the query
+    /// changes. (A query opens every folder; a press closes one for it.)
+    pub query_closed: Signal<std::collections::HashSet<(RefTree, String)>>,
 }
 
 impl SidebarTab {
@@ -263,12 +272,12 @@ pub enum RowFocus {
     Stash(usize),
     /// The LOCAL row of this name: after a Rename, its new name.
     Local(String),
-    /// The LOCAL row now at this place on the list (the next one), else
-    /// the last, else the LOCAL header: after a Delete.
-    LocalAt(usize),
-    /// The TAGS row now at this place on the list (the next one), else
-    /// the last, else the TAGS header: after a tag's Delete.
-    TagAt(usize),
+    /// After a Delete: the first row after `name`'s in `keys` (the rows
+    /// LOCAL showed when it was chosen) that is still shown, else the last,
+    /// else the LOCAL header.
+    LocalAfter { keys: Vec<String>, name: String },
+    /// The same for TAGS after a tag's Delete.
+    TagAfter { keys: Vec<String>, name: String },
 }
 
 /// What the last read of a remote's tags says about one tag
@@ -589,6 +598,11 @@ pub struct Focusing {
     /// A diff opened by Space in the history: its Back takes the keyboard,
     /// and closing it gives the keyboard back to the history.
     pub from_history: Stored<bool>,
+    /// The keys of the rows LOCAL and TAGS show now, as the sidebar last
+    /// listed them (`Store::note_shown_keys`): a Delete keeps them, so the
+    /// keyboard goes to the row that was next on screen.
+    pub shown_local: Stored<Vec<String>>,
+    pub shown_tags: Stored<Vec<String>>,
 }
 
 /// How stashes are woven into the history: the listed commits with each
@@ -905,6 +919,8 @@ impl Store {
                     in_details: stored(false),
                     lists: signal(0),
                     from_history: stored(false),
+                    shown_local: stored(Vec::new()),
+                    shown_tags: stored(Vec::new()),
                 },
                 Progress {
                     lines: signal(None),
@@ -929,6 +945,8 @@ impl Store {
                     worktree_filter: signal(String::new()),
                     stash_filter: signal(String::new()),
                     hub_filter: signal(String::new()),
+                    folders: signal(std::collections::HashMap::new()),
+                    query_closed: signal(std::collections::HashSet::new()),
                 },
             )),
             history: signal(History::default()),
@@ -937,6 +955,7 @@ impl Store {
             marks: stored(Marks::default()),
         };
         this.follow_selection();
+        this.follow_query();
         this.follow_diff();
         this.follow_stash();
         this.follow_pages();
@@ -1005,6 +1024,12 @@ impl Store {
             })
     }
 
+    /// The sidebar tells the store which rows LOCAL (or TAGS) shows now.
+    pub fn note_shown_keys(&self, tags: bool, keys: Vec<String>) {
+        let f = self.focus();
+        if tags { f.shown_tags.replace(keys) } else { f.shown_local.replace(keys) };
+    }
+
     /// What to scroll into view or focus.
     pub fn focus(&self) -> Focusing {
         self.handles.with(|h| h.0)
@@ -1031,6 +1056,49 @@ impl Store {
 
     fn root(&self) -> PathBuf {
         self.snapshot.with_untracked(|s| s.root.clone())
+    }
+
+    /// A change of a sidebar query clears the folders closed for the
+    /// query before it.
+    fn follow_query(&self) {
+        let sidebar = self.sidebar();
+        let filter = self.filter;
+        effect(move || {
+            filter.with(|_| ());
+            sidebar.worktree_filter.with(|_| ());
+            if sidebar.query_closed.with_untracked(|c| !c.is_empty()) {
+                sidebar.query_closed.set(std::collections::HashSet::new());
+            }
+        });
+    }
+
+    /// Whether `tree`'s list is under a query now (untracked).
+    fn queried(&self, tree: RefTree) -> bool {
+        match tree {
+            RefTree::Worktrees => self.sidebar().worktree_filter.with_untracked(|q| !q.is_empty()),
+            _ => self.filter.with_untracked(|q| !q.is_empty()),
+        }
+    }
+
+    /// Opens or closes the folder `path` of `tree`'s list: the user's
+    /// choice, kept. While a query is in, every folder is open, and a
+    /// close lasts for the query only.
+    pub fn set_folder(&self, tree: RefTree, path: &str, open: bool) {
+        let sidebar = self.sidebar();
+        let key = (tree, path.to_owned());
+        if self.queried(tree) {
+            sidebar.query_closed.update(|c| {
+                if open {
+                    c.remove(&key);
+                } else {
+                    c.insert(key);
+                }
+            });
+        } else {
+            sidebar.folders.update(|f| {
+                f.insert(key, open);
+            });
+        }
     }
 
     /// Loads the selected commit's details whenever the selection (or the
@@ -2079,7 +2147,7 @@ impl Store {
         if self.busy.get_untracked() {
             return;
         }
-        let at = self.snapshot.with_untracked(|s| s.tags.iter().position(|r| r.name == name).unwrap_or(0));
+        let keys = self.focus().shown_tags.with(|k| k.clone());
         if remote.is_some() {
             self.remote().running.set(Some(Remote::Push));
         }
@@ -2103,7 +2171,7 @@ impl Store {
                 }
                 this.marks.with(|m| {
                     m.glide_next = true;
-                    m.focus_next = Some(RowFocus::TagAt(at));
+                    m.focus_next = Some(RowFocus::TagAfter { keys, name: name.clone() });
                 });
                 if let Some(warning) = warning {
                     this.error.set(Some(warning.into()));
@@ -2553,7 +2621,7 @@ impl Store {
         let focus = match &op {
             BranchOp::Rename { to, .. } => Some(RowFocus::Local(git::RefName::Branch.check(to).unwrap_or_else(|_| to.trim().to_owned()))),
             BranchOp::Delete { name, .. } => {
-                Some(RowFocus::LocalAt(self.snapshot.with_untracked(|s| s.local.iter().position(|r| &r.name == name).unwrap_or(0))))
+                Some(RowFocus::LocalAfter { keys: self.focus().shown_local.with(|k| k.clone()), name: name.clone() })
             }
             _ => None,
         };

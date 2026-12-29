@@ -249,10 +249,18 @@ pub const ACCENT_ROLES: [(&str, &str); 5] =
 
 /// The sidebar's roles the shown repository's accent drives as well
 /// (docs/design/repo-accent-and-sidebar-width.md §4): its fill (`-wash`),
-/// a row's hover and the Filter field's fill (`-wash-hover`), and a row
-/// pressed or selected (`-wash-strong`). Graphite's ramp is today's
+/// a row's hover and the Filter field's fill (`-wash-hover`), a row
+/// pressed and the chosen tab (`-wash-strong`), and a row selected, its
+/// fill and its ink (`-wash-selected`, `-ink`; docs/design/
+/// sidebar-tree-and-accent-selection.md §4). Graphite's ramp is today's
 /// neutral sidebar.
-pub const SIDEBAR_ROLES: [(&str, &str); 3] = [("sidebar", "-wash"), ("sidebar-hover", "-wash-hover"), ("sidebar-accent", "-wash-strong")];
+pub const SIDEBAR_ROLES: [(&str, &str); 5] = [
+    ("sidebar", "-wash"),
+    ("sidebar-hover", "-wash-hover"),
+    ("sidebar-accent", "-wash-strong"),
+    ("sidebar-selected", "-wash-selected"),
+    ("sidebar-selected-foreground", "-ink"),
+];
 
 /// The theme file with `accent`'s palette in its accent and sidebar roles,
 /// in light and dark.
@@ -449,6 +457,18 @@ pub fn find_current() -> AdaptiveColor {
 /// drives [`SIDEBAR_ROLES`]; today's `secondary` grey until then.
 pub fn sidebar_hover() -> AdaptiveColor {
     token("sidebar-hover")
+}
+/// A sidebar row selected (docs/design/sidebar-tree-and-accent-selection.md
+/// §4): a fill clearly in the shown repository's hue, a step past
+/// `sidebar_accent` (a row pressed).
+pub fn sidebar_selected() -> AdaptiveColor {
+    token("sidebar-selected")
+}
+/// The hue's ink: a selected row's name, glyph, lane and dot (on
+/// [`sidebar_selected`]), and the current branch's name (on `sidebar`),
+/// at least 4.5 : 1 on both.
+pub fn sidebar_selected_foreground() -> AdaptiveColor {
+    token("sidebar-selected-foreground")
 }
 /// Inverted floating dock surface: dark charcoal in light mode, crisp white in dark mode.
 pub fn dock_bg() -> AdaptiveColor {
@@ -746,6 +766,9 @@ pub const SIDEBAR_TAB_GAP: f32 = 2.0;
 /// The sidebar width (at 100 %) below which the heading's count hides, so
 /// the heading has the room.
 pub const SIDEBAR_COUNT_MIN_W: f32 = 220.0;
+/// The deepest level of a sidebar tree that indents further (docs/design/
+/// sidebar-tree-and-accent-selection.md, 2.1); deeper rows sit at its indent.
+pub const SIDEBAR_TREE_MAX_DEPTH: usize = 5;
 /// The floating dock of the repository's actions (docs/design/dock.md).
 /// The pill: `PAD` round its `BUTTON`-tall buttons inside a 1 pt hairline
 /// (so `H` is 42), `GAP` between the items of a group and `GROUP_GAP`
@@ -1245,6 +1268,22 @@ mod tests {
     }
 
     #[test]
+    fn the_curated_selected_steps_are_the_derivations_of_their_bases() {
+        let theme: serde_json::Value = serde_json::from_str(THEME).unwrap();
+        for appearance in ["light", "dark"] {
+            for accent in Accent::ALL {
+                let at = |s: &str| {
+                    let k = format!("accent-{}{s}", accent.key());
+                    theme["cssVars"][appearance][&k].as_str().unwrap_or_else(|| panic!("no {k} in {appearance}")).to_owned()
+                };
+                let c = |s: &str| super::rgb(&at(s)).unwrap();
+                let (fill, ink) = super::custom_accent::selected_steps(c(""), c("-wash"), appearance == "dark");
+                assert_eq!((super::hex(fill), super::hex(ink)), (at("-wash-selected"), at("-ink")), "{accent:?} {appearance}");
+            }
+        }
+    }
+
+    #[test]
     fn the_rail_takes_the_accent_deeper_than_the_sidebar_and_still_reads() {
         for accent in Accent::ALL {
             let json: serde_json::Value = serde_json::from_str(&themed(accent).unwrap()).unwrap();
@@ -1317,9 +1356,13 @@ mod tests {
         let (wash, strong) = if light { (3.95, 3.5) } else { (5.0, 4.3) };
         assert!(contrast(muted, &k("-wash")) >= wash, "{id}: muted on the sidebar");
         assert!(contrast(muted, &k("-wash-strong")) >= strong, "{id}: muted on a selected row");
-        // The ramp runs one way: wash, hover, strong.
+        // A selected row's ink, on its fill and on the wash (the current
+        // branch's name), as body text.
+        assert!(contrast(&k("-ink"), &k("-wash-selected")) >= 4.5, "{id}: ink on a selected row");
+        assert!(contrast(&k("-ink"), &k("-wash")) >= 4.5, "{id}: ink on the sidebar");
+        // The ramp runs one way: wash, hover, strong (pressed), selected.
         let y = |s: &str| oklab(&k(s))[0];
-        let ramp = [y("-wash"), y("-wash-hover"), y("-wash-strong")];
+        let ramp = [y("-wash"), y("-wash-hover"), y("-wash-strong"), y("-wash-selected")];
         assert!(ramp.windows(2).all(|w| if light { w[0] > w[1] } else { w[0] < w[1] }), "{id}: ramp order {ramp:?}");
     }
 

@@ -123,14 +123,14 @@ pub(super) fn file_list<R: IntoElement>(
 /// it runs again or goes: the history's arrow keys are not bound meanwhile,
 /// so a rebind of them (a keymap change) can never put them ahead of the
 /// list's own ↑ / ↓ (`keys::bind_while`).
-fn hold_keyboard() {
+pub(super) fn hold_keyboard() {
     let lists = store().focus().lists;
     lists.update(|n| *n += 1);
     cleanup(move || lists.update(|n| *n = n.saturating_sub(1)));
 }
 
 /// The index of the row whose key `cursor` holds.
-fn at_key(keys: Memo<Vec<String>>, cursor: Stored<Option<String>>) -> Option<usize> {
+pub(super) fn at_key(keys: Memo<Vec<String>>, cursor: Stored<Option<String>>) -> Option<usize> {
     let key = cursor.with(|c| c.clone())?;
     keys.with_untracked(|k| k.iter().position(|k| *k == key))
 }
@@ -160,7 +160,7 @@ fn focus_row(keys: Memo<Vec<String>>, refs: crate::shell::KeyRefs<String>, list_
 /// row and stop at the list's last or first, in the Path look and in the
 /// tree alike (docs/design/file-lists.md). `at` is the row with the
 /// keyboard, by index.
-fn step_keys(keys: Memo<Vec<String>>, at: impl Fn() -> Option<usize> + Copy + 'static, focus: impl Fn(usize) + Clone + 'static) {
+pub(super) fn step_keys(keys: Memo<Vec<String>>, at: impl Fn() -> Option<usize> + Copy + 'static, focus: impl Fn(usize) + Clone + 'static) {
     let keys_of = KeyOptions { for_focus: true, repeat: true, ..KeyOptions::default() };
     for (key, by) in [("down", 1_isize), ("up", -1)] {
         let focus = focus.clone();

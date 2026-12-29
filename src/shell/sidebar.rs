@@ -14,10 +14,11 @@ use crate::keymap::CommandId;
 use crate::shell::KeyRefs;
 use crate::shell::github;
 use crate::store::{Load, RowFocus, Shared, SidebarTab, Store, store};
+use crate::ref_tree::{RefRow, RefTree};
 use crate::ui::controls::{
-    HeaderTabs, RowMeta, SidebarTabSpec, TabInto, empty_row, glide, keep_place_on_zoom, sidebar_field, sidebar_row, sidebar_row_bound,
-    sidebar_row_meta, sidebar_row_meta_bound, sidebar_tabs, skeleton, skeleton_bar, sticky_section_list, with_double_click,
-    with_hint_bound,
+    HeaderTabs, RowMeta, SidebarFolder, SidebarTabSpec, TabInto, TreeLeaf, empty_row, ever_open, glide, keep_place_on_zoom, sidebar_field,
+    sidebar_folder_row_bound, sidebar_leaf_bound, sidebar_row_meta, sidebar_tabs, skeleton, skeleton_bar, sticky_section_list,
+    with_double_click, with_hint_bound,
 };
 use crate::ui::icons::{Icon, icon};
 use crate::ui::theme::zpx;
@@ -107,25 +108,75 @@ pub(super) fn checkout_remote(store: Store, target: String, name: String) {
     }
 }
 
+/// The rows a list shows now: its tree's rows, their keys (a ref's name, a
+/// folder's path) and, for each, the ref it is (its place in the list's
+/// refs; `NO_REF` for a folder).
+#[derive(Clone, Default, PartialEq)]
+struct Shown {
+    rows: Vec<RefRow>,
+    keys: Vec<String>,
+    at: Vec<usize>,
+    /// The first row is the pinned (checked-out) branch.
+    pinned: bool,
+}
+
+const NO_REF: usize = usize::MAX;
+
+/// The rows of `names` as `tree`'s list shows them: the folders the user
+/// opened or closed, else (a query opens them all) their defaults. `head`
+/// is the checked-out branch's name and `upstream` its upstream's: the
+/// default open folders are on their paths.
+fn tree_rows(store: Store, tree: RefTree, names: &[&str], pinned: Option<usize>, head: Option<&str>, upstream: Option<&str>) -> Vec<RefRow> {
+    let sidebar = store.sidebar();
+    let queried = match tree {
+        RefTree::Worktrees => sidebar.worktree_filter.with(|q| !q.is_empty()),
+        _ => store.filter.with(|q| !q.is_empty()),
+    };
+    sidebar.folders.with(|folders| {
+        sidebar.query_closed.with(|closed| {
+            crate::ref_tree::ref_rows(names, pinned, |path, depth| {
+                let key = (tree, path.to_owned());
+                if queried {
+                    return !closed.contains(&key);
+                }
+                if let Some(&open) = folders.get(&key) {
+                    return open;
+                }
+                match tree {
+                    RefTree::Local | RefTree::Worktrees => crate::ref_tree::on_path(path, head),
+                    RefTree::Remote => depth == 0 || crate::ref_tree::on_path(path, upstream),
+                    RefTree::Tags => false,
+                }
+            })
+        })
+    })
+}
+
 /// One kind of ref and the filter on it (docs/design/perf-pass.md, P2): the
-/// names folded to lower case once per change of the refs, and the indices
-/// of the refs that pass the filter, worked out once per keystroke. The
-/// list and the section's height both read it.
+/// names folded to lower case once per change of the refs, the indices of
+/// the refs that pass the filter, worked out once per keystroke, and the
+/// tree of those (docs/design/sidebar-tree-and-accent-selection.md): one
+/// memo per change of the refs, the query, the open folders or HEAD, made
+/// only once the section has been open. The list and the section's height
+/// both read it.
 #[derive(Clone, Copy)]
 struct Listing {
     refs: Memo<Shared<Vec<Ref>>>,
-    at: Memo<Vec<usize>>,
-    /// The shown refs' names, in order: the list's keys.
+    shown: Memo<Shown>,
+    /// The shown rows' keys, in order: the list's keys.
     keys: Memo<Vec<String>>,
 }
 
 impl Listing {
     /// The refs of `refs` that contain the filter (case-insensitive, on the
-    /// whole name); `head_first` puts the checked-out branch first, the rest
-    /// in git's order.
-    fn new(store: Store, refs: Memo<Shared<Vec<Ref>>>, head_first: bool) -> Self {
+    /// whole name), as a tree; `head_first` pins the checked-out branch
+    /// first, outside the tree. `made`: the section's list has been made.
+    fn new(store: Store, tree: RefTree, refs: Memo<Shared<Vec<Ref>>>, head_first: bool, made: Signal<bool>) -> Self {
         let lower = computed(move || refs.with(|r| Shared::new(r.iter().map(|r| r.name.to_lowercase()).collect::<Vec<_>>())));
         let at = computed(move || {
+            if !made.get() {
+                return Vec::new();
+            }
             let filter = store.filter.get().to_lowercase();
             let mut at: Vec<usize> = lower
                 .with(|names| names.iter().enumerate().filter(|(_, n)| filter.is_empty() || n.contains(&filter)).map(|(i, _)| i).collect());
@@ -134,17 +185,33 @@ impl Listing {
             }
             at
         });
-        let keys = computed(move || at.with(|at| refs.with(|r| at.iter().map(|&i| r[i].name.clone()).collect::<Vec<_>>())));
-        Self { refs, at, keys }
+        let shown = computed(move || {
+            refs.with(|r| {
+                at.with(|at| {
+                    let names: Vec<&str> = at.iter().map(|&i| r[i].name.as_str()).collect();
+                    let pinned = (head_first && at.first().is_some_and(|&i| r[i].is_head)).then_some(0);
+                    let upstream = (tree == RefTree::Remote)
+                        .then(|| store.narrow().local.with(|l| l.iter().find(|r| r.is_head).and_then(|r| r.upstream.clone())))
+                        .flatten();
+                    let head = pinned.map(|p| names[p]);
+                    let rows = tree_rows(store, tree, &names, pinned, head, upstream.as_deref());
+                    let keys = rows.iter().map(|r| r.key(&names)).collect();
+                    let idx = rows.iter().map(|r| if let RefRow::Ref { at: a, .. } = r { at[*a] } else { NO_REF }).collect();
+                    Shown { rows, keys, at: idx, pinned: pinned.is_some() }
+                })
+            })
+        });
+        let keys = computed(move || shown.with(|s| s.keys.clone()));
+        Self { refs, shown, keys }
     }
 
     fn len(self) -> usize {
-        self.at.with(|v| v.len())
+        self.shown.with(|s| s.rows.len())
     }
 
     /// The section's body height before the rows are in their places: two
-    /// skeleton rows until the first read, then a row per ref (one for the
-    /// empty row).
+    /// skeleton rows until the first read, then a row per shown row (one
+    /// for the empty row).
     fn body_h(self, store: Store) -> f32 {
         if !store.loaded.get() {
             return 2.0 * size::LIST_ROW;
@@ -152,31 +219,90 @@ impl Listing {
         (self.len().max(1) as f32) * size::LIST_ROW
     }
 
-    /// The ref the cell at `at` shows now.
+    /// The row the cell at `at` shows now.
+    fn row(self, at: Position) -> Memo<Option<RefRow>> {
+        computed(move || self.shown.with(|s| s.rows.get(at.index()).cloned()))
+    }
+
+    /// The ref the cell at `at` shows now (none for a folder).
     fn item(self, at: Position) -> Memo<Option<Ref>> {
         computed(move || {
-            let i = self.at.with(|a| a.get(at.index()).copied())?;
+            let i = self.shown.with(|s| s.at.get(at.index()).copied().filter(|&i| i != NO_REF))?;
             self.refs.with(|r| r.get(i).cloned())
         })
+    }
+
+    /// Whether the first row is the pinned branch.
+    fn pinned(self) -> Memo<bool> {
+        computed(move || self.shown.with(|s| s.pinned))
+    }
+}
+
+/// What a leaf's cell makes its row from: its place in the list, the ref it
+/// shows, and where the row stands in the tree (depth, the byte of the
+/// ref's name where its row starts).
+#[derive(Clone, Copy)]
+struct Leaf {
+    at: Position,
+    item: Memo<Option<Ref>>,
+    place: Memo<(usize, usize)>,
+}
+
+impl Leaf {
+    fn tree(self) -> TreeLeaf {
+        let (a, b) = (self.place, self.place);
+        TreeLeaf { depth: Box::new(move || a.get().0), from: Box::new(move || b.get().1) }
     }
 }
 
 /// The part of a section's list that makes its rows: the cells' own scroll
 /// (a `list`, only the rows near its viewport are made), the
 /// skeleton before the first read, the empty row when nothing passes.
-/// `row` makes a cell's row from the ref the cell shows.
+/// `leaf` makes a ref's row; the folders' are made here. The keyboard:
+/// ↑ ↓ ← → on a row (`tree_keys`).
+#[allow(clippy::too_many_arguments)]
 fn virtual_refs(
     store: Store,
     listing: Listing,
+    (tree, noun): (RefTree, (&'static str, &'static str)),
+    walk: &Walk,
     none: &'static str,
     id: &'static str,
-    list_ref: ElementRef,
     sticky_first: Option<Memo<bool>>,
-    row: impl Fn(Position, Memo<Option<Ref>>) -> AnyElement + Clone + 'static,
+    leaf: impl Fn(Leaf) -> AnyElement + 'static,
 ) -> AnyElement {
-    let make = move |sticky: bool| {
-        let row = row.clone();
-        let list = nsh_core::element::list(move || listing.len(), move |at| row(at, listing.item(at)))
+    let list_ref = walk.list;
+    let leaf: Rc<dyn Fn(Leaf) -> AnyElement> = Rc::new(leaf);
+    let me = element_ref();
+    {
+        let w = walk.clone();
+        tree_keys(store, tree, listing.shown, listing.keys, walk.cursor, me, move |i| w.go(i));
+    }
+    let make = {
+        let walk = walk.clone();
+        move |sticky: bool| {
+            let (walk, leaf) = (walk.clone(), leaf.clone());
+            let list = nsh_core::element::list(move || listing.len(), move |at| {
+                let (walk, leaf) = (walk.clone(), leaf.clone());
+                let row = listing.row(at);
+                let folder = computed(move || row.with(|r| matches!(r, Some(RefRow::Folder { .. }))));
+                let place = computed(move || {
+                    row.with(|r| match r {
+                        Some(RefRow::Ref { depth, shown_from, .. }) => (*depth, *shown_from),
+                        _ => (0, 0),
+                    })
+                });
+                let item = listing.item(at);
+                let pinned = listing.pinned();
+                let w = walk.clone();
+                view()
+                    // The pinned branch's row stays at the top of its
+                    // section as it scrolls, on the sidebar's own fill so
+                    // the rows beneath pass under it.
+                    .style_when(move || at.index() == 0 && pinned.get(), |s| s.bg(move || theme().sidebar))
+                    .child(when(move || folder.get(), move || folder_cell(store, tree, noun, &w, at, row)))
+                    .child(when(move || !folder.get(), move || leaf(Leaf { at, item, place })))
+            })
             .keys(move || listing.keys.get())
             .estimated_item_size(zpx(size::LIST_ROW))
             .content_padding_bottom(zpx(4.0))
@@ -186,8 +312,9 @@ fn virtual_refs(
             .flex_1()
             .min_h(px(0.0))
             .style_when(move || !store.loaded.get() || listing.len() == 0, Styled::hidden);
-        // The checked-out branch's row stays at the top as the list scrolls.
-        if sticky { list.sticky_header_indices([0]) } else { list }
+            // The checked-out branch's row stays at the top as the list scrolls.
+            if sticky { list.sticky_header_indices([0]) } else { list }
+        }
     };
     let list = match sticky_first {
         Some(first) => when(move || first.get(), {
@@ -202,6 +329,14 @@ fn virtual_refs(
         .w(percentage(1.0))
         .h(percentage(1.0))
         .min_h(px(0.0))
+        .element_ref(&me)
+        .role(AccessibilityRole::Tree)
+        .label(match tree {
+            RefTree::Local => "Local branches",
+            RefTree::Remote => "Remote branches",
+            RefTree::Tags => "Tags",
+            RefTree::Worktrees => "Worktrees",
+        })
         .child(list)
         .child(when(move || !store.loaded.get() && !store.quiet().get(), skeleton_list))
         .child(when(
@@ -212,6 +347,89 @@ fn virtual_refs(
             },
         ))
         .into_element()
+}
+
+/// A folder's row in a list's cell: a press (or Return) opens or closes it,
+/// and the keyboard goes on it. It has no menu, and walks Tab as a ref's
+/// row does.
+fn folder_cell(store: Store, tree: RefTree, noun: (&'static str, &'static str), walk: &Walk, at: Position, row: Memo<Option<RefRow>>) -> AnyElement {
+    let key = move || {
+        row.with(|r| match r {
+            Some(RefRow::Folder { path, .. }) => path.clone(),
+            _ => String::new(),
+        })
+    };
+    let row_ref = element_ref();
+    walk.bind(row_ref, key);
+    let shown = move || match row.get() {
+        Some(RefRow::Folder { name, depth, count, open, .. }) => SidebarFolder { name: SharedString::from(name), depth, count, open, noun },
+        _ => SidebarFolder::default(),
+    };
+    let button = sidebar_folder_row_bound(shown, move || {
+        if let Some(RefRow::Folder { path, open, .. }) = row.get_untracked() {
+            store.set_folder(tree, &path, !open);
+        }
+        // The arrows go on from the row pressed.
+        row_ref.focus();
+    })
+    .element_ref(&row_ref);
+    with_menu(button, |_| {}, || {}, Some((walk.clone(), at))).into_element()
+}
+
+/// The keys of a tree's rows while one of them (inside `me`) has the
+/// keyboard: ↑ / ↓ move to the previous or next row and stop at the first
+/// and last; → opens a closed folder, or goes to an open one's first
+/// child; ← closes an open folder, or goes to the row's folder
+/// (docs/design/sidebar-tree-and-accent-selection.md, 6.1). `focus` gives
+/// row `i` the keyboard. The changes tree's keys (`details::tree_list`).
+fn tree_keys(
+    store: Store,
+    tree: RefTree,
+    shown: Memo<Shown>,
+    keys: Memo<Vec<String>>,
+    cursor: Stored<Option<String>>,
+    me: ElementRef,
+    focus: impl Fn(usize) + Clone + 'static,
+) {
+    let focused = signal(false);
+    me.on_focus_in(move || focused.set(true));
+    me.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        super::details::hold_keyboard();
+        let at = move || super::details::at_key(keys, cursor);
+        super::details::step_keys(keys, at, focus.clone());
+        let keys_of = KeyOptions { for_focus: true, repeat: true, ..KeyOptions::default() };
+        let into = focus.clone();
+        on_key_with("right", keys_of, move |_| {
+            let Some(i) = at() else { return };
+            shown.with_untracked(|s| match s.rows.get(i) {
+                Some(RefRow::Folder { path, open: false, .. }) => {
+                    glide(motion::BASE);
+                    store.set_folder(tree, path, true);
+                }
+                Some(RefRow::Folder { depth, open: true, .. }) if s.rows.get(i + 1).is_some_and(|n| n.depth() > *depth) => into(i + 1),
+                _ => {}
+            });
+        });
+        let focus = focus.clone();
+        on_key_with("left", keys_of, move |_| {
+            let Some(i) = at() else { return };
+            let up = shown.with_untracked(|s| match s.rows.get(i) {
+                Some(RefRow::Folder { path, open: true, .. }) => {
+                    glide(motion::BASE);
+                    store.set_folder(tree, path, false);
+                    None
+                }
+                _ => crate::ref_tree::parent(&s.rows, i),
+            });
+            if let Some(up) = up {
+                focus(up);
+            }
+        });
+    });
 }
 
 thread_local! {
@@ -264,6 +482,17 @@ struct Walk {
     /// ends a wait: the header the keyboard came from losing it (Shift+Tab
     /// from the REMOTE header into LOCAL's last row) does not.
     waiting: Rc<std::cell::Cell<u64>>,
+    /// The key of the row with the keyboard now (the arrows go on from it).
+    cursor: Stored<Option<String>>,
+}
+
+/// Keeps `row` as the element of `key()` among `refs`, and notes in
+/// `cursor` the row that takes the keyboard.
+fn bind_row(refs: &KeyRefs<String>, cursor: Stored<Option<String>>, row: ElementRef, key: impl Fn() -> String + Clone + 'static) {
+    refs.bound_at(row, key.clone());
+    row.on_focus_in(move || {
+        cursor.replace(Some(untracked(&key)));
+    });
 }
 
 impl Walk {
@@ -280,7 +509,12 @@ impl Walk {
                 }
             });
         });
-        Walk { keys, refs, list, header, open, waiting }
+        Walk { keys, refs, list, header, open, waiting, cursor: stored(None) }
+    }
+
+    /// Binds a row's element to its key (a ref's name, a folder's path).
+    fn bind(&self, row: ElementRef, key: impl Fn() -> String + Clone + 'static) {
+        bind_row(&self.refs, self.cursor, row, key);
     }
 
     fn go(&self, i: usize) {
@@ -336,7 +570,7 @@ impl Walk {
 /// to the row's frame. In a virtualized list (`walk`, with the cell's
 /// position) Tab and Shift+Tab go to the next or previous row.
 fn with_menu(
-    row: nsh_base::ButtonElement,
+    row: View,
     open: impl Fn(Point<Points>) + Clone + 'static,
     remove: impl Fn() + 'static,
     walk: Option<(Walk, Position)>,
@@ -388,12 +622,12 @@ fn with_menu(
     wrapper.child(row.on_context_menu(move |e: &ContextMenuEvent| open(e.page_position)))
 }
 
-/// REMOTE's and TAGS' list: each ref with its glyph. A press selects the
-/// commit a ref points at and scrolls the history to it. REMOTE rows have
-/// a menu (`menu`): Merge into HEAD's branch (A8), and double-click checks
-/// them out. TAGS rows (`tags`) have the tag menu (⌃↩, right-click) and
-/// ⌘⌫ deletes (docs/design/tag-menu.md); after a delete the keyboard goes
-/// to the row now in its place.
+/// REMOTE's and TAGS' list: each ref with its glyph, in a tree by the `/`
+/// in its name. A press selects the commit a ref points at and scrolls the
+/// history to it. REMOTE rows have a menu (`menu`): Merge into HEAD's
+/// branch (A8), and double-click checks them out. TAGS rows (`tags`) have
+/// the tag menu (⌃↩, right-click) and ⌘⌫ deletes (docs/design/tag-menu.md);
+/// after a delete the keyboard goes to the row now in its place.
 #[allow(clippy::too_many_arguments)]
 fn ref_rows(
     store: Store,
@@ -401,39 +635,34 @@ fn ref_rows(
     glyph: Icon,
     none: &'static str,
     id: &'static str,
-    menu: bool,
-    tags: bool,
+    (menu, tags): (bool, bool),
     (header, open): (ElementRef, Signal<bool>),
 ) -> (impl Fn() -> AnyElement + 'static, Walk) {
-    let refs: KeyRefs<String> = KeyRefs::default();
     let list_ref = element_ref();
-    let walk = Walk::new(listing.keys, refs.clone(), list_ref, header, open);
+    let walk = Walk::new(listing.keys, KeyRefs::default(), list_ref, header, open);
     if tags {
+        // Only TAGS records here: LOCAL records its own keys (it owns
+        // `shown_local`), and REMOTE writing there would clobber them.
+        effect(move || store.note_shown_keys(true, listing.keys.get()));
         effect({
             let walk = walk.clone();
             move || {
-                let Some(RowFocus::TagAt(at)) = store.focus().row.get() else { return };
+                let Some(RowFocus::TagAfter { keys, name }) = store.focus().row.get() else { return };
                 let walk = walk.clone();
                 after_answer(move || {
-                    // The row after the deleted one that the filter shows.
-                    let shown = listing.keys.with_untracked(|k| k.iter().cloned().collect::<std::collections::HashSet<_>>());
-                    let key = store.narrow().tags.with_untracked(|tags| {
-                        tags.iter()
-                            .skip(at)
-                            .find(|r| shown.contains(&r.name))
-                            .map(|r| r.name.clone())
-                            .or_else(|| listing.keys.with_untracked(|k| k.last().cloned()))
-                    });
+                    let key = listing.keys.with_untracked(|k| crate::ref_tree::key_after(&keys, &name, k));
                     walk.focus_key(key.as_deref());
                 });
             }
         });
     }
+    let (tree, noun) = if tags { (RefTree::Tags, ("tag", "tags")) } else { (RefTree::Remote, ("branch", "branches")) };
     let w = walk.clone();
     let make = move || {
         let w = w.clone();
-        let refs = refs.clone();
-        virtual_refs(store, listing, none, id, list_ref, None, move |at, item| {
+        let walk = w.clone();
+        virtual_refs(store, listing, (tree, noun), &walk, none, id, None, move |leaf| {
+            let (at, item) = (leaf.at, leaf.item);
             let name = move || item.with(|r| r.as_ref().map(|r| SharedString::from(r.name.clone())).unwrap_or_default());
             let target = move || item.with_untracked(|r| r.as_ref().map(|r| r.target.clone()).unwrap_or_default());
             let on_press = with_double_click(
@@ -447,14 +676,22 @@ fn ref_rows(
             let selected =
                 move || item.with(|r| r.as_ref().is_some_and(|r| store.selected.with(|s| s.as_deref() == Some(r.target.as_str()))));
             let row_ref = element_ref();
-            refs.bound_at(row_ref, move || name().to_string());
-            let row = sidebar_row_bound(glyph, name, move || item.with(|r| r.as_ref().is_some_and(|r| r.is_head)), selected, on_press)
-                .element_ref(&row_ref);
+            w.bind(row_ref, move || name().to_string());
+            let row = sidebar_leaf_bound(
+                glyph,
+                name,
+                move || item.with(|r| r.as_ref().is_some_and(|r| r.is_head)),
+                None,
+                selected,
+                on_press,
+                leaf.tree(),
+            )
+            .element_ref(&row_ref);
             let row = if menu {
                 with_menu(row, move |at| super::branch_menu::open_remote(store, name().as_str(), at, None), || {}, Some((w.clone(), at)))
             } else if tags {
                 with_menu(
-                    row.accessibility_label(move || Some(SharedString::from(format!("{}, tag", name())))),
+                    row.label(move || SharedString::from(format!("{}, tag", name()))),
                     move |at| super::tag_menu::open(store, name().as_str(), at, None),
                     move || super::tag_menu::delete_named(store, name().to_string()),
                     Some((w.clone(), at)),
@@ -469,50 +706,50 @@ fn ref_rows(
     (make, walk)
 }
 
+/// Opens the folders `name` lies in, so the keyboard can go to its row.
+fn reveal(store: Store, tree: RefTree, name: &str) {
+    for (i, _) in name.match_indices('/') {
+        store.set_folder(tree, &name[..=i], true);
+    }
+}
+
 /// LOCAL: each branch with how far it is from its upstream (`↑2 ↓5`) in
-/// its lane, and its menu (docs/design/everyday-git-1.md, A7). The
-/// checked-out branch is first, and stays at the top as the list scrolls.
+/// its lane, and its menu (docs/design/everyday-git-1.md, A7), in a tree by
+/// the `/` in its name. The checked-out branch is first, and stays at the
+/// top as the list scrolls.
 fn local_rows(store: Store, listing: Listing, header: ElementRef, open: Signal<bool>) -> (impl Fn() -> AnyElement + 'static, Walk) {
-    let refs: KeyRefs<String> = KeyRefs::default();
     let list_ref = element_ref();
-    let walk = Walk::new(listing.keys, refs.clone(), list_ref, header, open);
-    // After a Rename, the row under its new name; after a Delete, the row
-    // now in its place on the list (the next), else the last, else the
-    // header. Once the rows the read changed are rendered, and scrolled to
-    // if they are not in view.
+    let walk = Walk::new(listing.keys, KeyRefs::default(), list_ref, header, open);
+    effect(move || store.note_shown_keys(false, listing.keys.get()));
+    // After a Rename, the row under its new name (its folders opened); after
+    // a Delete, the row now in its place on the list (the next), else the
+    // last, else the header. Once the rows the read changed are rendered,
+    // and scrolled to if they are not in view.
     effect({
         let walk = walk.clone();
         move || {
             let Some(focus) = store.focus().row.get() else { return };
+            if let RowFocus::Local(name) = &focus {
+                reveal(store, RefTree::Local, name);
+            }
             let walk = walk.clone();
             after_answer(move || {
                 let key = match focus {
                     RowFocus::Local(name) => Some(name),
-                    RowFocus::LocalAt(at) => {
-                        // The row after the deleted one that the filter shows.
-                        let shown = listing.keys.with_untracked(|k| k.iter().cloned().collect::<std::collections::HashSet<_>>());
-                        store.narrow().local.with_untracked(|local| {
-                            local
-                                .iter()
-                                .skip(at)
-                                .find(|r| shown.contains(&r.name))
-                                .map(|r| r.name.clone())
-                                .or_else(|| listing.keys.with_untracked(|k| k.last().cloned()))
-                        })
-                    }
-                    RowFocus::Stash(_) | RowFocus::TagAt(_) => return,
+                    RowFocus::LocalAfter { keys, name } => listing.keys.with_untracked(|k| crate::ref_tree::key_after(&keys, &name, k)),
+                    RowFocus::Stash(_) | RowFocus::TagAfter { .. } => return,
                 };
                 walk.focus_key(key.as_deref());
             });
         }
     });
     let w = walk.clone();
-    let list_ref = walk.list;
-    let head_shown = computed(move || listing.refs.with(|r| listing.at.with(|a| a.first().is_some_and(|&i| r[i].is_head))));
+    let head_shown = listing.pinned();
     let make = move || {
         let w = w.clone();
-        let refs = w.refs.clone();
-        virtual_refs(store, listing, "No branches", "local-list", list_ref, Some(head_shown), move |at, item| {
+        let walk = w.clone();
+        virtual_refs(store, listing, (RefTree::Local, ("branch", "branches")), &walk, "No branches", "local-list", Some(head_shown), move |leaf| {
+            let (at, item) = (leaf.at, leaf.item);
             let name = move || item.with(|r| r.as_ref().map(|r| SharedString::from(r.name.clone())).unwrap_or_default());
             let is_head = move || item.with(|r| r.as_ref().is_some_and(|r| r.is_head));
             let meta = move || {
@@ -535,18 +772,15 @@ fn local_rows(store: Store, listing: Listing, header: ElementRef, open: Signal<b
                 },
             );
             let row_ref = element_ref();
-            refs.bound_at(row_ref, move || name().to_string());
-            let row = sidebar_row_meta_bound(Icon::Branch, name, is_head, meta, selected, on_press).element_ref(&row_ref);
+            w.bind(row_ref, move || name().to_string());
+            let row = sidebar_leaf_bound(Icon::Branch, name, is_head, Some(Box::new(meta)), selected, on_press, leaf.tree())
+                .element_ref(&row_ref);
             with_menu(
                 row,
                 move |at| super::branch_menu::open(store, name().as_str(), at, None),
                 move || super::branch_menu::confirm_delete(store, name().to_string()),
                 Some((w.clone(), at)),
             )
-            // The checked-out branch's row stays at the top of its section
-            // as it scrolls, on the sidebar's own fill so the rows beneath
-            // pass under it.
-            .style_when(is_head, |s| s.bg(move || theme().sidebar))
             .into_element()
         })
     };
@@ -684,8 +918,28 @@ fn stash_list(store: Store, focus_tab: Signal<u64>) -> impl Fn() -> AnyElement +
     }
 }
 
-/// WORKTREES: this window's worktree first and pinned, the rest in git's
-/// order. A press selects the worktree's branch commit; the menu opens it
+/// The commit a worktree's row stands for: its branch's, or (this window's
+/// own detached worktree) HEAD's. Read tracked.
+fn worktree_target(store: Store, branch: Option<&str>, current: bool) -> Option<String> {
+    store.snapshot.with(|s| {
+        branch
+            .and_then(|b| s.local.iter().find(|r| r.name == b).map(|r| r.target.clone()))
+            .or_else(|| if current { s.head_id.clone() } else { None })
+    })
+}
+
+/// One row of the Worktrees tree: a folder, or a worktree (by its place in
+/// the list) at a depth, showing its branch from a byte.
+#[derive(Clone, PartialEq)]
+struct WorktreeRow {
+    key: String,
+    row: RefRow,
+    worktree: Option<crate::git::Worktree>,
+}
+
+/// WORKTREES: this window's worktree first and pinned, the rest as a tree by
+/// the `/` in their branches' names, then the detached ones by folder
+/// name. A press selects the worktree's branch commit; the menu opens it
 /// in a new tab or in Finder.
 fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
     // This window's worktree first, the rest in git's order.
@@ -697,39 +951,145 @@ fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
         list.sort_by_key(|w| w.path != root);
         list
     });
+    let folder_of = |w: &crate::git::Worktree| w.path.rsplit('/').next().unwrap_or_default().to_owned();
+    let rows = computed(move || {
+        let root = root.get();
+        worktrees.with(|list| {
+            let branched: Vec<(usize, &str)> = list.iter().enumerate().filter_map(|(i, w)| w.branch.as_deref().map(|b| (i, b))).collect();
+            let names: Vec<&str> = branched.iter().map(|(_, b)| *b).collect();
+            let pinned = branched.iter().position(|(i, _)| list[*i].path == root);
+            let head = pinned.map(|p| names[p]);
+            let mut rows = tree_rows(store, RefTree::Worktrees, &names, pinned, head, None);
+            for r in &mut rows {
+                if let RefRow::Ref { at, .. } = r {
+                    *at = branched[*at].0;
+                }
+            }
+            // The detached ones, after the named, by folder; this window's
+            // own first of all.
+            let mut detached: Vec<usize> = list.iter().enumerate().filter(|(_, w)| w.branch.is_none()).map(|(i, _)| i).collect();
+            detached.sort_by_key(|&i| (list[i].path != root, folder_of(&list[i]).to_lowercase()));
+            let loose = |at| RefRow::Ref { at, depth: 0, shown_from: 0 };
+            let mut out: Vec<WorktreeRow> = Vec::with_capacity(rows.len() + detached.len());
+            let own_detached = detached.first().is_some_and(|&i| list[i].path == root);
+            if own_detached {
+                out.push(WorktreeRow { key: list[detached[0]].path.clone(), row: loose(detached[0]), worktree: Some(list[detached[0]].clone()) });
+            }
+            for r in rows {
+                let (key, worktree) = match &r {
+                    RefRow::Folder { path, .. } => (path.clone(), None),
+                    RefRow::Ref { at, .. } => (list[*at].path.clone(), Some(list[*at].clone())),
+                };
+                out.push(WorktreeRow { key, row: r, worktree });
+            }
+            for &i in detached.iter().skip(usize::from(own_detached)) {
+                out.push(WorktreeRow { key: list[i].path.clone(), row: loose(i), worktree: Some(list[i].clone()) });
+            }
+            out
+        })
+    });
+    let shown = computed(move || {
+        rows.with(|r| Shown {
+            rows: r.iter().map(|r| r.row.clone()).collect(),
+            keys: r.iter().map(|r| r.key.clone()).collect(),
+            at: Vec::new(),
+            pinned: false,
+        })
+    });
+    let keys = computed(move || shown.with(|s| s.keys.clone()));
+    let refs: KeyRefs<String> = KeyRefs::default();
+    let cursor = stored(None::<String>);
+    let me = element_ref();
+    let focus = {
+        let refs = refs.clone();
+        move |i: usize| {
+            if let Some(row) = keys.with_untracked(|k| k.get(i).cloned()).and_then(|k| refs.get(&k)) {
+                row.focus();
+            }
+        }
+    };
+    tree_keys(store, RefTree::Worktrees, shown, keys, cursor, me, focus);
     move || {
+        let refs = refs.clone();
         loaded(
             store,
             view()
+                .element_ref(&me)
+                .role(AccessibilityRole::Tree)
+                .label("Worktrees")
                 .child(each(
-                    worktrees,
-                    |w: &crate::git::Worktree| w.path.clone(),
-                    move |w, _| {
-                        let w = w.get_untracked();
-                        let folder = w.path.rsplit('/').next().unwrap_or_default().to_owned();
+                    rows,
+                    |r: &WorktreeRow| r.key.clone(),
+                    move |item, _| {
+                        let refs = refs.clone();
+                        let key = item.with_untracked(|i| i.key.clone());
+                        let row_ref = element_ref();
+                        bind_row(&refs, cursor, row_ref, {
+                            let key = key.clone();
+                            move || key.clone()
+                        });
+                        let folder = item.with_untracked(|i| i.worktree.is_none());
+                        if folder {
+                            let shown = move || match item.with(|i| i.row.clone()) {
+                                RefRow::Folder { name, depth, count, open, .. } => {
+                                    SidebarFolder { name: SharedString::from(name), depth, count, open, noun: ("worktree", "worktrees") }
+                                }
+                                RefRow::Ref { .. } => SidebarFolder::default(),
+                            };
+                            let button = sidebar_folder_row_bound(shown, move || {
+                                if let RefRow::Folder { path, open, .. } = item.with_untracked(|i| i.row.clone()) {
+                                    store.set_folder(RefTree::Worktrees, &path, !open);
+                                }
+                                row_ref.focus();
+                            })
+                            .element_ref(&row_ref);
+                            return with_menu(button, |_| {}, || {}, None).into_element();
+                        }
+                        let w = item.with_untracked(|i| i.worktree.clone()).unwrap_or_else(|| crate::git::Worktree {
+                            path: String::new(),
+                            branch: None,
+                            head: None,
+                            bare: false,
+                            prunable: false,
+                        });
+                        let name = w.branch.clone().unwrap_or_else(|| "detached".into());
+                        let folder_name = w.path.rsplit('/').next().unwrap_or_default().to_owned();
                         let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
-                        let branch = w.branch.clone();
-                        let path = w.path.clone();
-                        let row = sidebar_row(
+                        let (branch, path) = (w.branch.clone(), w.path.clone());
+                        let target = {
+                            let branch = branch.clone();
+                            move || worktree_target(store, branch.as_deref(), current)
+                        };
+                        let press_target = target.clone();
+                        let place = move || match item.with(|i| i.row.clone()) {
+                            RefRow::Ref { depth, shown_from, .. } => (depth, shown_from),
+                            RefRow::Folder { .. } => (0, 0),
+                        };
+                        let leaf = TreeLeaf {
+                            depth: Box::new(move || place().0),
+                            from: Box::new(move || if branch.is_some() { place().1 } else { 0 }),
+                        };
+                        let shown_name = name.clone();
+                        let row = sidebar_leaf_bound(
                             Icon::Worktree,
-                            w.branch.unwrap_or_else(|| "detached".into()),
-                            current,
-                            || false,
+                            move || SharedString::from(shown_name.clone()),
+                            move || current,
+                            None,
+                            move || target().is_some_and(|t| store.selected.with(|s| s.as_deref() == Some(t.as_str()))),
                             move || {
                                 // Scroll to the worktree's branch commit (never open Finder on click).
-                                let target = store.snapshot.with_untracked(|s| {
-                                    branch.as_deref().and_then(|b| s.local.iter().find(|r| r.name == b).map(|r| r.target.clone())).or_else(
-                                        || {
-                                            if current { s.commits.iter().find(|c| c.is_head()).map(|c| c.id.clone()) } else { None }
-                                        },
-                                    )
-                                });
-                                if let Some(id) = target {
+                                if let Some(id) = press_target() {
                                     store.select_and_reveal(&id);
                                 }
                             },
+                            leaf,
                         )
-                        .child(Type::Meta.apply(text(folder)).truncate().max_w(zpx(80.0)));
+                        .element_ref(&row_ref)
+                        .label({
+                            let (name, folder_name) = (name.clone(), folder_name.clone());
+                            move || SharedString::from(format!("{name}, {folder_name}"))
+                        })
+                        .child(Type::Meta.apply(text(folder_name)).truncate().max_w(zpx(80.0)));
                         pinned(
                             current,
                             with_menu(
@@ -754,6 +1114,7 @@ fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
                                 None,
                             ),
                         )
+                        .into_element()
                     },
                 ))
                 .child(when(
@@ -885,19 +1246,21 @@ pub fn sidebar(edge: Edge) -> impl IntoElement {
     });
 
     let (local, remote, tags) = (
-        Listing::new(store, store.narrow().local, true),
-        Listing::new(store, store.narrow().remote, false),
-        Listing::new(store, store.narrow().tags, false),
+        Listing::new(store, RefTree::Local, store.narrow().local, true, ever_open(local_open)),
+        Listing::new(store, RefTree::Remote, store.narrow().remote, false, ever_open(remote_open)),
+        Listing::new(store, RefTree::Tags, store.narrow().tags, false, ever_open(tags_open)),
     );
     let (remote_header, tags_header) = (element_ref(), element_ref());
     let (local_make, local_walk) = local_rows(store, local, local_header, local_open);
     let (remote_make, remote_walk) =
-        ref_rows(store, remote, Icon::Cloud, "No remote branches", "remote-list", true, false, (remote_header, remote_open));
-    let (tags_make, tags_walk) = ref_rows(store, tags, Icon::Tag, "No tags", "tags-list", false, true, (tags_header, tags_open));
+        ref_rows(store, remote, Icon::Cloud, "No remote branches", "remote-list", (true, false), (remote_header, remote_open));
+    let (tags_make, tags_walk) = ref_rows(store, tags, Icon::Tag, "No tags", "tags-list", (false, true), (tags_header, tags_open));
     // The stashes' list is made with its panel; its focus after a drop is
     // wired here, as the tab may never have been shown.
     let stash_make = stash_list(store, focus_tab);
     let worktree_make = worktree_list(store);
+    #[cfg(debug_assertions)]
+    super::scene::sidebar_tree(local_open, remote_open);
     #[cfg(debug_assertions)]
     super::scene::perf_sidebar(store, remote_open, tags_open, tags_walk.list);
 

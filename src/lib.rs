@@ -26,6 +26,7 @@ mod settings;
 mod shell;
 pub mod stats;
 mod store;
+pub mod ref_tree;
 pub mod tree;
 #[cfg(debug_assertions)]
 #[doc(hidden)]

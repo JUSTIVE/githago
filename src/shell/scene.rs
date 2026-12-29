@@ -56,6 +56,8 @@
 //! | `settings-repos-custom` | the same with the shown repository on a custom colour (`#e0592a`) and its custom colour popover open |
 //! | `accent-custom-<rrggbb>` | the history with every repository's accent forced to that custom colour for the run, as `accent-<key>` |
 //! | `search`, `search-next`, `search-far` | the search band with `GITHAGO_SCENE_SEARCH` (default `cache`) typed and its matches lit; `-next` / `-far` step to the next / previous match 2.5 s later (docs/design/search-highlight.md) |
+//! | `sidebar-tree` | the history with LOCAL's first folder (`backup`) opened and the commit of that folder's first branch selected (docs/design/sidebar-tree-and-accent-selection.md); `sidebar-tree-<accent key>` forces the accent as `accent-<key>` does |
+//! | `sidebar-tree-remote`, `sidebar-tree-filter`, `sidebar-tree-narrow` | `sidebar-tree` with LOCAL folded and REMOTE open; with the query `PJM-34` in the filter; at the 180 pt minimum width |
 //! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
 //! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
 //! | `sidebar-worktrees`, `sidebar-stashes`, `sidebar-github` | the history with that sidebar tab chosen once the repository has been read, HEAD's branch selected (docs/design/sidebar-tabs.md) |
@@ -108,6 +110,9 @@ pub fn col_hot() -> bool {
 /// (`accent-custom-rrggbb`: that custom colour).
 pub fn forced_accent() -> Option<crate::ui::theme::Accent> {
     let scene = std::env::var("GITHAGO_SCENE").ok()?;
+    if let Some(key) = scene.strip_prefix("sidebar-tree-") {
+        return crate::ui::theme::Accent::ALL.into_iter().find(|a| a.key() == key);
+    }
     let key = scene.strip_prefix("accent-")?;
     if let Some(hex) = key.strip_prefix("custom-") {
         return crate::ui::theme::Accent::parse(&format!("#{hex}"));
@@ -173,7 +178,7 @@ pub fn apply_root() {
         return;
     }
     if let Some(width) = match scene.as_str() {
-        "sidebar-narrow" => Some(crate::settings::sidebar::MIN),
+        "sidebar-narrow" | "sidebar-tree-narrow" => Some(crate::settings::sidebar::MIN),
         "sidebar-wide" => Some(crate::settings::sidebar::MAX),
         _ => None,
     } {
@@ -360,6 +365,22 @@ pub fn apply(store: Store) {
                     store.search_for(text);
                     set_timeout(Duration::from_millis(1500), move || store.select_and_reveal(&target));
                 }
+            }
+        }
+        s if s.starts_with("sidebar-tree") => {
+            // LOCAL's first folder open, and the commit of its first branch
+            // selected; the query of `-filter`.
+            let first = store.snapshot.with_untracked(|s| {
+                let mut under: Vec<&crate::git::Ref> = s.local.iter().filter(|r| r.name.starts_with("backup/")).collect();
+                under.sort_by_key(|r| r.name.to_lowercase());
+                under.first().map(|r| r.target.clone())
+            });
+            store.set_folder(crate::ref_tree::RefTree::Local, "backup/", true);
+            if let Some(target) = first {
+                store.select_and_reveal(&target);
+            }
+            if s == "sidebar-tree-filter" {
+                store.filter.set("PJM-34".into());
             }
         }
         "sidebar-worktrees" => store.sidebar().tab.set(crate::store::SidebarTab::Worktrees),
@@ -880,6 +901,14 @@ pub fn perf_markdown(scroll: ElementRef, built: Duration) {
             }
         }));
     });
+}
+
+/// `sidebar-tree-remote`: LOCAL folded and REMOTE open.
+pub fn sidebar_tree(local_open: Signal<bool>, remote_open: Signal<bool>) {
+    if std::env::var("GITHAGO_SCENE").as_deref() == Ok("sidebar-tree-remote") {
+        local_open.set(false);
+        remote_open.set(true);
+    }
 }
 
 /// `perf-sidebar`: opens REMOTE, then TAGS, scrolls TAGS to its end, then
