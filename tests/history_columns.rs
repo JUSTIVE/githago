@@ -166,7 +166,7 @@ fn a_body_drag_resizes_as_the_headers_does() -> Result<(), String> {
     // (edge, drag, and the saved key, its limits)
     let cases: [(&str, f32, &str, f64, f64); 5] = [
         ("refs", 40.0, "refs", 64.0, 360.0),
-        ("graph", 60.0, "graph", 64.0, 1960.0),
+        ("graph", 60.0, "graph", 64.0, 1448.0),
         ("author", -30.0, "author", 28.0, 160.0),
         ("date", -30.0, "date", 64.0, 160.0),
         ("id", -20.0, "id", 54.0, 140.0),

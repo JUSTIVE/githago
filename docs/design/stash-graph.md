@@ -121,6 +121,8 @@ merges into the base's row like any branch tip.
 
 Painting (`paint`):
 
+- (Superseded by `graph-bands.md` §2.2: the mark is a dashed hollow
+  circle, `STASH_MARK = NODE − STASH_INSET`, 15 pt since 0.1.53 (20 before).)
 - **Stash mark.** A hollow rounded square centred on the lane at the row's
   middle. Its side is `graph::stash_mark(pitch)`: 12 pt at pitch 24, 10 pt
   at the least. Corner `STASH_RADIUS` 3, stroke `STASH_LINE` 1.5. The inside

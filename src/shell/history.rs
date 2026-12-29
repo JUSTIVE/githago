@@ -36,8 +36,9 @@ const SUMMARY_MIN: f32 = 120.0;
 /// Narrower than this the refs column shows no chip worth reading: it is hidden.
 const REFS_KEEP: f32 = 40.0;
 /// The least the graph narrows to in a very narrow history (points at 100 %):
-/// lane 0's node with HEAD's ring and the bar (`INSET + NODE + HEAD_GAP + HEAD_RING + BAR`, 44.5) whole.
-const GRAPH_KEEP: f32 = 48.0;
+/// lane 0's node with HEAD's ring and the bar
+/// (`INSET + PITCH / 2 + NODE / 2 + HEAD_GAP + HEAD_RING + BAR`, 37.5) whole.
+const GRAPH_KEEP: f32 = 40.0;
 /// The graph column's least width (points at 100 %) that shows its header label.
 const GRAPH_LABEL_MIN: f32 = 56.0;
 /// The author column's least width (points at 100 %) that shows its header's
@@ -728,8 +729,10 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
                 .justify_center()
                 .bg(move || geom.with(|n| n.as_ref().map_or_else(|| theme().background, |n| t::avatar_color(n.hue))))
                 .child(
+                    // 9 pt: two wide letters ("MW") fit the 16 pt disc
+                    // inside the 20 pt node's ring (12 pt before 0.1.53).
                     text(move || geom.with(|n| n.as_ref().map(|n| n.letters.clone()).unwrap_or_default()))
-                        .text_size(zpx_text(12.0))
+                        .text_size(zpx_text(9.0))
                         .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1)
                         .text_color(move || theme().primary_foreground),

@@ -10,6 +10,16 @@ and e1f2c7f (stashes in the graph). Code: `src/graph.rs` (`Geometry::turn`,
 `paint`, `graph_avatar_dot`, `paint_wip`, `commit_row`, `wip_row`,
 `skeleton_rows`), `src/ui/theme.rs` (`graph`, `lane_band`, `stash_band`).
 
+> **0.1.53: a smaller graph.** The user asked for the graph a bit smaller.
+> Every measure below is now: pitch **22** (was 30), node **20** (was 26),
+> `INSET` **10** (was 12), merge dot **8** (was 10), stash mark **15**
+> (`STASH_INSET` 5, was 20), so the natural column is 59 pt for one lane
+> and 257 for ten (was 69 and 339). `LINE` 2, `RING` 2, the HEAD ring
+> (1.5 pt, 2 pt gap), `TAIL` 24, `BAR` 3, `BAND_INSET` 4 and `ROW_H` 34 are
+> unchanged; the proportions are kept. A node's initials are 9 pt (were
+> 12), to fit the 16 pt disc. The text below gives the 0.1.53
+> values, with the earlier ones in brackets where they are named.
+
 ## 1. Goal
 
 Make the graph show who did what and which branch each row belongs to.
@@ -78,8 +88,8 @@ building, because the scratchpad is temporary.
 
 | Principle | In this design |
 |---|---|
-| **Clean, light, open, fast** | The graph gets more room per lane (30 pt pitch) and an 8 pt gap between bands, so rows breathe. Stash lanes are held only for stashes whose base is loaded, and the graph is capped again, so the message keeps 240 pt where the pane allows. Portraits come with the GitHub checks query that already runs for the rows in view: no extra request and no other service. Bands are two plain views per recycled row, with no extra canvas work. |
-| **Celebrate typography** | The summary stays Body on plain `background`, and the band never reaches under the words. Initials in a portrait are 12 pt medium (the ramp's small size), shown in every node (the node is 26 pt at every lane count). No new sizes. |
+| **Clean, light, open, fast** | The graph gets more room per lane (a 22 pt pitch; 30 until 0.1.53) and an 8 pt gap between bands, so rows breathe. Stash lanes are held only for stashes whose base is loaded, and the graph is capped again, so the message keeps 240 pt where the pane allows. Portraits come with the GitHub checks query that already runs for the rows in view: no extra request and no other service. Bands are two plain views per recycled row, with no extra canvas work. |
+| **Celebrate typography** | The summary stays Body on plain `background`, and the band never reaches under the words. Initials in a portrait are 9 pt medium, shown in every node (the node is 20 pt at every lane count). Until 0.1.53 they were the ramp's 12 pt in a 26 pt node; in the 16 pt disc of a 20 pt node 12 pt cut two wide letters ("MW"), so the node's initials are the one size off the ramp. |
 | **Alive in motion** | Bands fade in with the row's text in the first-read entrance. A portrait fades in over its initials when it loads. The selected row's band deepens with the selection wash. Reduced motion makes each instant (§7). |
 | **Content, not chrome** | The new colour is the history itself: who (portrait) and which line of work (lane hue, carried to the message by the band and bar). Nothing is boxed. There is no new border, header or icon, and the reference's faint lane hairlines are left out (§2.5). |
 | **Authentically digital** | Flat translucent fills of the lane tokens, a flat 3 pt bar, and real photos at whole pixels. **The reference's soft shadow is built, as the one exception to principle 5**: a faint 20 pt gradient on the graph's side of its edge, the message column's shadow over the lanes (§2.5), because the request asks for it. Bands' square ends and the bar sit beside it (§2.4). |
@@ -95,11 +105,11 @@ is in §4.
 
 | Measure | Value |
 |---|---|
-| Pitch (`graph::PITCH`) | **30** (was 24), **always**. It does not shrink with the lane count: crepe has about 60 lanes, and a pitch shrunk to 16 gave 12 pt nodes and tiny portraits, so the look never showed. |
-| Node | `NODE` 26 at every lane count (the node never shrinks either). |
-| Lane centre | `INSET 12 + 30 × (i + 0.5)`. |
+| Pitch (`graph::PITCH`) | **22** (30 until 0.1.53; 24 before that), **always**. It does not shrink with the lane count: crepe has about 60 lanes, and a pitch shrunk to 16 gave 12 pt nodes and tiny portraits, so the look never showed. |
+| Node | `NODE` 20 (26 until 0.1.53) at every lane count (the node never shrinks either). |
+| Lane centre | `INSET 10 + 22 × (i + 0.5)`. |
 | Line | `LINE` 2 pt, round caps, in `lane(i)` (unchanged). |
-| Column width (natural) | `INSET 12 + min(lanes, ROOMY_LANES 10) × 30 + TAIL 24 + BAR 3`: 69 for one lane, 339 for ten or more. `graph::width` changes to this. |
+| Column width (natural) | `INSET 10 + min(lanes, ROOMY_LANES 10) × 22 + TAIL 24 + BAR 3`: 59 for one lane, 257 for ten or more (69 and 339 until 0.1.53). `graph::width` changes to this. |
 | Many lanes | The column keeps that width (or the one the user dragged it to). Lanes past its edge are **clipped under the message column**, whose leading edge casts the soft shadow over them (§2.5), as in the reference. Their nodes stay discoverable (§2.4). |
 
 ### 2.2 Nodes
@@ -108,14 +118,14 @@ The row's middle is at y 17, and the node is centred on its lane there.
 
 | Node | Look | Size |
 |---|---|---|
-| **Commit** | The author's portrait, clipped round, inside a `RING` 2 pt ring in `lane(row.lane)`. The portrait is 22 pt across. Without a portrait: a disc in `avatar_color(hue)` with initials (§3.1). | `NODE` **26**, always. |
-| **Merge** (2+ parents) | A solid dot in `lane(row.lane)`. No portrait, no ring, no letters. | `MERGE_DOT` **10** at every pitch. |
-| **HEAD** | The node as above, plus the existing ring: `HEAD_RING` 1.5 pt in `foreground`, `HEAD_GAP` 2 pt outside the node. That is 33.5 pt across around a 26 pt node, inside the 34 pt row. | `head_ring(pitch, merge)` reads the node's radius as now. |
-| **Stash** | A hollow circle with a dashed 1.5 pt `muted_foreground` ring (`DASH` 3, gap 3), filled `background`, with no portrait. It replaces the rounded square. `foreground` ring while selected. | `STASH_MARK = NODE − 6`: 20. |
-| **Work in progress** | The existing hollow 2 pt ring in `muted_foreground`, now at `NODE` (26), and the dashed line down to HEAD. | 26 |
+| **Commit** | The author's portrait, clipped round, inside a `RING` 2 pt ring in `lane(row.lane)`. The portrait is 16 pt across. Without a portrait: a disc in `avatar_color(hue)` with initials (§3.1). | `NODE` **20**, always. |
+| **Merge** (2+ parents) | A solid dot in `lane(row.lane)`. No portrait, no ring, no letters. | `MERGE_DOT` **8** at every pitch. |
+| **HEAD** | The node as above, plus the existing ring: `HEAD_RING` 1.5 pt in `foreground`, `HEAD_GAP` 2 pt outside the node. That is 27 pt across around a 20 pt node, inside the 34 pt row. | `head_ring(pitch, merge)` reads the node's radius as now. |
+| **Stash** | A hollow circle with a dashed 1.5 pt `muted_foreground` ring (`DASH` 3, gap 3), filled `background`, with no portrait. It replaces the rounded square. `foreground` ring while selected. | `STASH_MARK = NODE − STASH_INSET 5`: 15. |
+| **Work in progress** | The existing hollow 2 pt ring in `muted_foreground`, now at `NODE` (20), and the dashed line down to HEAD. | 20 |
 
 Lines stop at the node's edge (`Geometry::edge`): the node's radius, the
-dot's radius (5) on a merge, or out past the HEAD ring on HEAD.
+dot's radius (4) on a merge, or out past the HEAD ring on HEAD.
 
 ### 2.3 Connectors
 
@@ -124,13 +134,13 @@ from the node's edge, then turn a quarter circle into the other lane's
 vertical. The turn's radius changes:
 
 `Geometry::turn(dx) = (TURN × pitch).min(dx.abs()).min(row_h / 2)`, with
-`TURN` = 0.5: **15** (the pitch is always 30).
+`TURN` = 0.5: **11** (the pitch is always 22).
 
 At today's radius (up to half the row, 17) the curve reads as a slant on
 adjacent lanes. A half-pitch radius gives the run, a round corner and then
-a vertical. The run grows the further the lane is. With a 26 pt node and
-pitch 30, an adjacent fork runs 2 pt and then turns, and a merge dot's
-connector runs 10 pt and then turns. The elliptical fallback (`rx` narrowed
+a vertical. The run grows the further the lane is. With a 20 pt node and
+pitch 22, an adjacent fork runs 1 pt and then turns, and a merge dot's
+connector runs 7 pt and then turns. The elliptical fallback (`rx` narrowed
 when the gap is short) stays as it is.
 
 ### 2.4 The band and the bar (each commit row and each stash row)
@@ -139,7 +149,7 @@ Inside the graph column, behind the canvas:
 
 | Part | Geometry | Fill |
 |---|---|---|
-| **Band** | From 13 left of the row's mark's centre (`centre − half the band's height`) to `graph_w − BAR`, y from `BAND_INSET` 4 to `ROW_H − 4` (26 tall). The leading end is a full semicircle (radius 13), centred on the mark. Under a 26 pt node it is hidden; a smaller mark (a 10 pt merge dot, a 20 pt stash mark) sits inside the cap, so the band shows a rounded end around it and never a squared-off end above or below it. The trailing end is square. | `t::lane_band(lane, selected)`; on a stash row `t::stash_band(selected)` |
+| **Band** | From 13 left of the row's mark's centre (`centre − half the band's height`) to `graph_w − BAR`, y from `BAND_INSET` 4 to `ROW_H − 4` (26 tall). The leading end is a full semicircle (radius 13), centred on the mark. Around a 20 pt node it shows as a 3 pt rim of the tint; a smaller mark (an 8 pt merge dot, a 15 pt stash mark) sits inside the cap, so the band shows a rounded end around it and never a squared-off end above or below it. The trailing end is square. | `t::lane_band(lane, selected)`; on a stash row `t::stash_band(selected)` |
 | **Bar** | x from `graph_w − 3` to `graph_w`, the same y as the band (26 tall), square. | `t::lane(lane)`; on a stash row `muted_foreground` |
 
 - `graph_w` is the **resolved** column width (`fit.graph`), not the lane
@@ -163,7 +173,7 @@ Inside the graph column, behind the canvas:
 - **The work in progress row has no band and no bar.** It is not history
   yet, and its hollow ring and dashed line say so. Its message starts at the
   same x as every row (the bar's 3 pt is empty).
-- **Skeleton rows**: a 26 pt `skeleton` disc on lane 0 and no band. Their
+- **Skeleton rows**: a 20 pt `skeleton` disc on lane 0 and no band. Their
   bars start at the same x as a summary.
 
 The summary starts `GAP` 12 after the bar, at `graph_w + 12`. The message
@@ -245,10 +255,10 @@ row). It changes as follows:
 
 | State | Look |
 |---|---|
-| **Rest, portrait loaded** | 26 pt circle: the 2 pt `lane(lane)` ring (`border_2`) round a 22 pt `image(url)` that fills the circle (`object_fit` cover, `rounded_full`, `overflow_hidden`). |
-| **Rest, no portrait** (not on GitHub, gh signed out, not answered yet, failed) | The same ring round a disc of `avatar_color(hue)` with `initials` (two letters, as `controls::initials`) at 12 pt medium in `primary_foreground`. The node is 26 pt at every lane count, so the letters always show. |
+| **Rest, portrait loaded** | 20 pt circle: the 2 pt `lane(lane)` ring (`border_2`) round a 16 pt `image(url)` that fills the circle (`object_fit` cover, `rounded_full`, `overflow_hidden`). |
+| **Rest, no portrait** (not on GitHub, gh signed out, not answered yet, failed) | The same ring round a disc of `avatar_color(hue)` with `initials` (two letters, as `controls::initials`) at 9 pt medium (12 until 0.1.53) in `primary_foreground`. The node is 20 pt at every lane count, so the letters always show. |
 | **Loading** | The initials disc. The image is laid over it and fades in when it loads (`Image::fade_duration(FAST)`, 0 under reduced motion). |
-| **Merge** | The view is hidden. The canvas draws the 10 pt dot. |
+| **Merge** | The view is hidden. The canvas draws the 8 pt dot. |
 | **Stash / WIP** | The view is hidden. The canvas draws the mark. |
 | **Hover / pressed** | Unchanged. The row's wash is behind it. The node takes no pointer (`PointerEvents::None`). |
 | **Selected** | Unchanged. The band behind deepens (§2.4). |
@@ -323,13 +333,13 @@ Existing tokens used: `lane-0…7` (lines, ring, merge dot, bar),
 | Token | Value | Status |
 |---|---|---|
 | `RING` | 2 | added |
-| `MERGE_DOT` | 10 | added |
+| `MERGE_DOT` | 10 → **8** (0.1.53) | added |
 | `BAND_INSET` | 4 | added |
 | `BAR` | 3 | added |
 | `TAIL` | 24 | added |
 | `TURN` | 0.5 (× pitch) | added |
-| `PITCH` | 24 → **30**, never shrunk | the implementer changes it |
-| `NODE` | 18 → **26**, never shrunk | the implementer changes it |
+| `PITCH` | 24 → 30 → **22** (0.1.53), never shrunk | the implementer changes it |
+| `NODE` | 18 → 26 → **20** (0.1.53), never shrunk | the implementer changes it |
 | `ROOMY_LANES` | 12 → **10**: the most lanes the *natural* column width shows | the implementer changes it |
 | `width(lanes)` | `INSET + min(lanes, ROOMY_LANES) × PITCH + TAIL + BAR` | the implementer changes it |
 | `mark(merge)`, `STASH_MARK`, `head_ring(merge)` | merge → `MERGE_DOT`; no pitch argument | the implementer changes it |
@@ -346,18 +356,18 @@ The added ones carry `#[allow(dead_code)]` until the graph uses them.
 | State | Behaviour |
 |---|---|
 | **Empty** (no commits) | "No commits yet" as now. No bands. |
-| **Loading** (first read) | Skeleton rows (26 pt discs, no band). Then the entrance (§7). |
+| **Loading** (first read) | Skeleton rows (20 pt discs, no band). Then the entrance (§7). |
 | **Portraits loading** | Initials discs. Each portrait fades in when it arrives. The rows do not move. |
 | **Not on GitHub / gh signed out / query error** | Initials discs, and no error is shown for portraits (the checks' own states are unchanged). |
 | **A portrait URL fails** | The initials disc stays (`on_error` does nothing). |
 | **Long text** | Unchanged: the summary truncates to one line. Bands never hold text. |
-| **Many lanes** (crepe, about 60) | Pitch stays 30 and nodes 26 pt, with their letters. The column keeps its width (natural: ten lanes; capped to leave the summary 240 pt where the pane is narrow; or as dragged). Lanes past it are clipped under the message column's shadow, and their rows keep the bar and a band in the lane's tint (§2.4). |
+| **Many lanes** (crepe, about 60) | Pitch stays 22 and nodes 20 pt, with their letters. The column keeps its width (natural: ten lanes; capped to leave the summary 240 pt where the pane is narrow; or as dragged). Lanes past it are clipped under the message column's shadow, and their rows keep the bar and a band in the lane's tint (§2.4). |
 | **Many stashes** (crepe, 29) | A stash takes a lane (dashed, to its base) only when its base is loaded. The rest stand alone with a neutral band. The header reads `GRAPH`. |
 | **Search results** | Unlimited results: laid out and banded as the history. Limited results (`mark_only`): each mark on lane 0 with lane 0's band. Matched text lighting is unchanged. |
 | **Selected** | The `selection` wash from the graph column's trailing edge on (the refs and graph columns keep their ground), with the band deepened to 44 % / 32 %. |
 | **Keyboard focus** | No ring on the selected row; the wash and the deepened band mark it. |
 | **HEAD** | The node with its `foreground` ring. Lines stop outside the ring. |
-| **Work in progress** | Hollow ring at 26 pt, dashed to HEAD, with no band or bar. |
+| **Work in progress** | Hollow ring at 20 pt, dashed to HEAD, with no band or bar. |
 
 ---
 
@@ -402,18 +412,18 @@ row and the `stash` scene for a selected stash.
 
 - [ ] crepe's history shows the message column in both appearances at both sizes. The column header reads `GRAPH`, not `G`. The summary is at least 240 pt wide when the pane allows it; in a pane too narrow for that (crepe at `GITHAGO_SIZE=1100x800`, about 210 pt) the floors `REFS_MIN` 72 and `GRAPH_MIN` 96 hold and the summary takes what is left.
 - [ ] No dashed stash lane runs to the bottom edge of the loaded rows. A stash whose base is loaded has its dashed connector to it, however far below; one whose base is not loaded shows its mark alone with no connector.
-- [ ] Commit nodes are 26 pt circles (at ≤ 10 lanes): an author photo where GitHub has one, otherwise a coloured initials disc, each inside a 2 pt ring of the lane's colour.
-- [ ] Merge commits are a 10 pt solid dot in the lane's colour, with no photo or letters.
-- [ ] Each commit row has a band in its lane's hue from the node to the graph column's edge, round end concentric with (hidden under) the node and square at the edge. Bands of neighbouring rows are separated by an 8 pt gap. In dark, the bands are visible but not loud.
+- [ ] Commit nodes are 20 pt circles (at ≤ 10 lanes): an author photo where GitHub has one, otherwise a coloured initials disc, each inside a 2 pt ring of the lane's colour.
+- [ ] Merge commits are an 8 pt solid dot in the lane's colour, with no photo or letters.
+- [ ] Each commit row has a band in its lane's hue from the node to the graph column's edge, round end concentric with the node (a 3 pt rim of it round the node) and square at the edge. Bands of neighbouring rows are separated by an 8 pt gap. In dark, the bands are visible but not loud.
 - [ ] A 3 pt bar in the row's lane colour sits at the graph column's trailing edge, as tall as the band, and the summary starts 12 pt after it on plain `background`.
 - [ ] The message column's leading edge casts a soft 20 pt shadow over the graph's trailing end, left of the bar, in light and dark, continuous across rows including the work in progress row, and never over text. There is no other shadow, and no new border.
-- [ ] Branch-offs and merges run horizontally from the node, then turn into the lane with a visibly round corner (about 15 pt at full pitch). There are no slanted segments.
-- [ ] Lanes are 30 pt apart and nodes 26 pt at every lane count (crepe, about 60 lanes, included). The graph column keeps its width and never pushes the summary under 240 pt while the pane allows; lanes past its edge are clipped under the shadow, and their rows keep the lane-coloured bar and a band running in from the column's left edge.
+- [ ] Branch-offs and merges run horizontally from the node, then turn into the lane with a visibly round corner (about 11 pt at full pitch). There are no slanted segments.
+- [ ] Lanes are 22 pt apart and nodes 20 pt at every lane count (crepe, about 60 lanes, included). The graph column keeps its width and never pushes the summary under 240 pt while the pane allows; lanes past its edge are clipped under the shadow, and their rows keep the lane-coloured bar and a band running in from the column's left edge.
 - [ ] The selected row reads clearly: the selection wash from the graph's edge on (none behind the chips or the graph), a band visibly deeper than its neighbours, and no focus ring, with or without the keyboard. Hovering a row shows the `muted` wash in the gaps and behind the message.
 - [ ] HEAD's node keeps its outer `foreground` ring, and it fits inside the row.
 - [ ] Stash rows have a dashed hollow circle (20 pt), a grey band and a grey bar, with no photo. Their chips and summaries are unchanged.
-- [ ] The work in progress row has a 26 pt hollow grey ring, a dashed line to HEAD, and no band or bar. Its text lines up with the summaries below it.
-- [ ] Skeleton rows show 26 pt discs, and their bars line up with the summaries that replace them.
+- [ ] The work in progress row has a 20 pt hollow grey ring, a dashed line to HEAD, and no band or bar. Its text lines up with the summaries below it.
+- [ ] Skeleton rows show 20 pt discs, and their bars line up with the summaries that replace them.
 - [ ] Message and sha search, paging past the first 2000 rows, ↑ ↓ / Home / End navigation and the context menus behave as before.
 - [ ] With reduced motion on, selecting a row and a portrait arriving change instantly, with no fade.
 - [ ] Scrolling crepe's history is as smooth as before. Portraits arrive without extra GitHub requests (the checks batch carries them), and no request goes to any host but GitHub.

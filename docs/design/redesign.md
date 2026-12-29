@@ -171,6 +171,9 @@ step: see `docs/design/rail.md`.
 
 ### 2.6 The graph: one canvas per row
 
+(The geometry in this section is superseded: see `graph-bands.md` §2, and
+its 0.1.53 note for the current pitch 22, node 20 and `INSET` 10.)
+
 The canvas is `canvas(move || paint(...))` from `nsh_core`, in place of
 `graph_cell`'s ~20 views. It is hidden from accessibility, because the
 row's label carries its meaning. It redraws only when its row, its pitch or
@@ -746,6 +749,11 @@ Verified on screenshots in **light and dark**, on **open-webui** (large,
   - `docs/diff.png`: open-webui, `diff` or `split`, dark.
 
 ### The graph
+
+The graph's sizes below are this redesign's; `graph-bands.md` §2 and §4
+replaced them (a fixed pitch and avatar nodes), and 0.1.53 made the graph
+smaller: pitch 22, node 20, `INSET` 10, merge dot 8, stash mark 15, so a
+lane's centre is at `10 + 22 × (i + 0.5)` and one lane's column is 59 pt.
 
 - [ ] Lane connections are **curves**. Adjacent lanes join with a quarter
   circle, and distant lanes with a horizontal run ending in a quarter turn.

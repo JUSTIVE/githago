@@ -813,16 +813,17 @@ pub mod graph {
     /// The distance between lane centres. Always this: a graph with many
     /// lanes does not narrow its lanes or shrink its nodes, it clips the
     /// lanes past its column's width (docs/design/graph-bands.md, 2.1).
-    pub const PITCH: f32 = 30.0;
+    /// 22 since 0.1.53 (was 30): a smaller graph, same proportions.
+    pub const PITCH: f32 = 22.0;
     /// The most lanes the column's natural width shows; the user can drag
     /// it wider, and a narrow window caps it.
     pub const ROOMY_LANES: usize = 10;
     /// Space before the first lane and after the last.
-    pub const INSET: f32 = 12.0;
+    pub const INSET: f32 = 10.0;
     /// A lane's stroke.
     pub const LINE: f32 = 2.0;
-    /// A commit's avatar node's diameter.
-    pub const NODE: f32 = 26.0;
+    /// A commit's avatar node's diameter (26 before 0.1.53).
+    pub const NODE: f32 = 20.0;
     /// The ring around HEAD's node: its stroke and the gap inside it.
     pub const HEAD_RING: f32 = 1.5;
     pub const HEAD_GAP: f32 = 2.0;
@@ -849,11 +850,11 @@ pub mod graph {
     /// A stash's mark (docs/design/stash-graph.md): a dashed hollow circle,
     /// [`STASH_INSET`] inside the commit's node so it reads lighter than a
     /// commit.
-    pub const STASH_INSET: f32 = 6.0;
+    pub const STASH_INSET: f32 = 5.0;
     /// The stash mark's stroke.
     pub const STASH_LINE: f32 = 1.5;
 
-    /// A stash's mark: 20 pt. Lines on a stash's row stop at half of it.
+    /// A stash's mark: 15 pt. Lines on a stash's row stop at half of it.
     pub const STASH_MARK: f32 = NODE - STASH_INSET;
 
     /// The radius of HEAD's ring, out to the middle of its stroke.
@@ -864,7 +865,7 @@ pub mod graph {
     /// The lane-coloured ring round a commit's avatar.
     pub const RING: f32 = 2.0;
     /// A merge's solid dot across, at every pitch.
-    pub const MERGE_DOT: f32 = 10.0;
+    pub const MERGE_DOT: f32 = 8.0;
     /// A row's band stops this far from the row's top and bottom edges, so
     /// neighbouring bands read apart (8 pt between them).
     pub const BAND_INSET: f32 = 4.0;
@@ -1586,14 +1587,14 @@ mod tests {
     #[test]
     fn the_graph_column_has_one_width_for_every_row() {
         let whole = |v: f32| v as i32;
-        assert_eq!((whole(width(1)), whole(width(10))), (69, 339));
+        assert_eq!((whole(width(1)), whole(width(10))), (59, 257));
         assert_eq!(whole(width(0)), whole(width(1)));
         // The pitch and node never shrink: a graph with many lanes keeps
         // the natural width of ten and clips the rest.
         assert_eq!(whole(width(24)), whole(width(10)));
         assert_eq!(whole(width(60)), whole(width(10)));
-        assert_eq!((whole(NODE), whole(mark(false)), whole(mark(true))), (26, 26, 10));
-        assert_eq!(whole(STASH_MARK), 20);
+        assert_eq!((whole(NODE), whole(mark(false)), whole(mark(true))), (20, 20, 8));
+        assert_eq!(whole(STASH_MARK), 15);
         // Every row is laid out at the full pitch whatever the lane count.
         assert!((geometry(false, false).pitch - PITCH).abs() < f32::EPSILON);
     }
