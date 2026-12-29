@@ -395,3 +395,42 @@ filled with `sidebar-hover`, a step off the sidebar's `sidebar` fill in the
 shown repository's hue, so the folds read as handles apart from their rows.
 The fill eases into the next repository's hue with the sidebar
 (`motion::RECOLOUR`, ease-in-out, 0 under reduced motion).
+
+## Addendum (0.1.49): a pull request's state and checks on its glyph
+
+A PULL REQUESTS row's glyph says where the pull request stands, GitHub's
+way, in the flat tones the app already has:
+
+| State | Glyph | Tone |
+|---|---|---|
+| Open | `PullRequest` | `added` green |
+| Draft | `PullRequestDraft` (the head's side dashed) | `muted-foreground` |
+| Merged | `PullRequestMerged` (the head curving into the base) | `merged`, a new purple token (`#8250df` light, `#a983f5` dark) |
+| Closed | `PullRequestClosed` (the head's side ends in a cross) | `deleted` red |
+
+The list asks GitHub for open pull requests only, so merged and closed show
+only if that changes. The meta line still starts "Draft ·" for a draft, so
+the state never rests on colour alone.
+
+A 6 pt dot on the glyph's top corner says the checks of the pull request's
+last commit together, in the status tones the history's marks use: passed
+`added`, failed `deleted`, running `modified`. No checks, or only neutral
+ones, show no dot. A 1.5 pt ring in the row's own fill (`sidebar`,
+`sidebar-hover` under the pointer, `sidebar-accent` when selected) parts the
+dot from the glyph's strokes. The dot does not move: no running mark in the
+app moves, and a list of fifty breathing dots would be noise.
+
+The checks come after the list, in one GraphQL request of their own
+(`gh api graphql`, one aliased `pullRequest(number:)` per listed pull
+request, asking only `statusCheckRollup { state }`, to the repository the
+list's URLs name). GitHub takes about 1.5 s over the rollups of 50 pull
+requests and about 0.7 s over the list, and `gh pr list --json
+statusCheckRollup` returns every check of every pull request (15 times the
+bytes, 2.5 to 5 s): asked separately, the list shows as fast as before and
+the dots fill in. A refresh keeps the dots until the new answer; an answer
+of an older read never lands over a newer one; a failure leaves them as
+they were, quietly, as the commits' marks do.
+
+Screen readers hear the row as "#7 Cache the parsed config, Draft, checks
+failed": the state always, the checks when there are any. The review
+decision is left to the PR pane, to keep the row to one mark.

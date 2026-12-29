@@ -4,9 +4,9 @@
 
 use nsh_core::prelude::*;
 
-use crate::github::{CheckState, Issue, PullRequest};
+use crate::github::{CheckState, Issue, PullRequest, PullState};
 use crate::store::{Load, Store};
-use crate::ui::controls::{Size, Status, Variant, empty_row, glyph_button, icon_button, item_row, sticky_section};
+use crate::ui::controls::{PullMark, Size, Status, Variant, empty_row, glyph_button, icon_button, item_row, pull_row, sticky_section};
 use crate::ui::icons::Icon;
 use crate::ui::theme::size;
 use crate::ui::theme::zpx;
@@ -24,6 +24,28 @@ pub(super) fn status_of(state: CheckState) -> (Status, SharedString) {
     let mut spoken_cap = spoken[..1].to_ascii_uppercase();
     spoken_cap.push_str(&spoken[1..]);
     (status, spoken_cap.into())
+}
+
+/// A pull request's state as its glyph wears it.
+fn mark_of(state: PullState) -> PullMark {
+    match state {
+        PullState::Open => PullMark::Open,
+        PullState::Draft => PullMark::Draft,
+        PullState::Merged => PullMark::Merged,
+        PullState::Closed => PullMark::Closed,
+    }
+}
+
+/// What a screen reader hears for a pull request's row: its number and
+/// title, its state, and its checks together when it has any ("#7 Fix
+/// the login, Draft, checks failed").
+pub(super) fn pull_spoken(pr: &PullRequest, checks: Option<CheckState>) -> String {
+    let mut spoken = format!("#{} {}, {}", pr.number, pr.title, pr.pull_state().word());
+    if let Some(checks) = checks.filter(|c| *c != CheckState::Neutral) {
+        spoken.push_str(", ");
+        spoken.push_str(checks.spoken());
+    }
+    spoken
 }
 
 /// Why a group is empty, or `None` once its list is in.
@@ -100,15 +122,19 @@ pub fn pull_requests(store: Store) -> impl IntoElement {
             .child(each(
                 shown,
                 |p: &PullRequest| p.number,
-                move |p, _| {
-                    let p = p.get_untracked();
+                move |item, _| {
+                    let p = item.get_untracked();
                     let meta = format!("{}{} · {}", if p.is_draft { "Draft · " } else { "" }, p.head_ref_name, p.author.login);
                     let number = p.number;
-                    item_row(
-                        Icon::PullRequest,
+                    // The state and the checks follow the item: a refresh
+                    // keeps the row and may bring either.
+                    let checks = move || store.hubbing().pull_state_of(number);
+                    pull_row(
+                        move || item.with(|p| mark_of(p.pull_state())),
+                        move || checks().map(|c| status_of(c).0),
                         format!("#{number} {}", p.title),
                         meta,
-                        AccessibilityRole::Button,
+                        move || item.with(|p| pull_spoken(p, checks())).into(),
                         move || store.hubbing().pull.get() == Some(number),
                         move || store.select_pull(Some(number)),
                     )

@@ -23,6 +23,42 @@ pub struct PullRequest {
     pub head_ref_name: String,
     pub is_draft: bool,
     pub author: Author,
+    /// `OPEN`, `CLOSED` or `MERGED`; empty from a `gh` that was not asked
+    /// for it (read as open).
+    #[serde(default)]
+    pub state: String,
+}
+
+/// Where a pull request stands, as its glyph shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+impl PullState {
+    /// GitHub's state (`OPEN`, `CLOSED`, `MERGED`) and draft flag: a
+    /// merged or closed draft is merged or closed.
+    pub fn of(state: &str, is_draft: bool) -> Self {
+        match state {
+            "MERGED" => Self::Merged,
+            "CLOSED" => Self::Closed,
+            _ if is_draft => Self::Draft,
+            _ => Self::Open,
+        }
+    }
+
+    /// Open, Draft, Merged or Closed.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Draft => "Draft",
+            Self::Merged => "Merged",
+            Self::Closed => "Closed",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -39,6 +75,10 @@ impl PullRequest {
     pub fn matches(&self, query: &str) -> bool {
         query.is_empty()
             || format!("#{} {} {} {}", self.number, self.title, self.head_ref_name, self.author.login).to_lowercase().contains(query)
+    }
+
+    pub fn pull_state(&self) -> PullState {
+        PullState::of(&self.state, self.is_draft)
     }
 }
 
@@ -65,7 +105,8 @@ impl Hub {
     pub fn load(root: &Path) -> Self {
         // The two lists are asked at once: each is a round trip to GitHub.
         let (pulls, issues) = std::thread::scope(|s| {
-            let pulls = s.spawn(|| gh(root, &["pr", "list", "--limit", LIMIT, "--json", "number,title,url,headRefName,isDraft,author"]));
+            let pulls =
+                s.spawn(|| gh(root, &["pr", "list", "--limit", LIMIT, "--json", "number,title,url,headRefName,isDraft,author,state"]));
             let issues = gh(root, &["issue", "list", "--limit", LIMIT, "--json", "number,title,url,author"]);
             (pulls.join().unwrap_or_else(|_| Err("gh: the pull request list stopped unexpectedly".to_owned())), issues)
         });
@@ -369,6 +410,67 @@ pub fn commit_checks(root: &Path, slug: &Slug, shas: &[String]) -> Result<Checke
     Ok(Checked { checks, avatars: parse_avatars(&out, shas, &slug.host) })
 }
 
+/// Where the pull request at `url` (`https://host/owner/name/pull/7`)
+/// lives: its repository, as `gh pr list` resolved it.
+fn slug_of_pull(url: &str) -> Option<Slug> {
+    let (repo, number) = url.trim_end_matches('/').rsplit_once("/pull/")?;
+    number.parse::<u64>().ok()?;
+    Slug::parse(repo)
+}
+
+/// The GraphQL query for the checks of pull requests `numbers` together:
+/// one aliased `pullRequest` per number, `p0`, `p1`, … in order, asking
+/// only the rollup's state of its last commit (not each check: a list
+/// of 50 stays one small answer).
+pub fn pull_checks_query(numbers: &[u64]) -> String {
+    let mut q = String::from("query($owner:String!,$name:String!){repository(owner:$owner,name:$name){");
+    for (i, n) in numbers.iter().enumerate() {
+        let _ = write!(q, "p{i}:pullRequest(number:{n}){{commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}");
+    }
+    q.push_str("}}");
+    q
+}
+
+/// The answer to [`pull_checks_query`] for `numbers`: each pull
+/// request's checks together, by number; one without checks (or that
+/// GitHub did not answer for) is left out.
+///
+/// # Errors
+///
+/// The answer is not JSON, or names no repository (GitHub's reason).
+pub fn parse_pull_checks(json: &str, numbers: &[u64]) -> Result<HashMap<u64, CheckState>, String> {
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("gh: {e}"))?;
+    let Some(repo) = value.get("data").and_then(|d| d.get("repository")).filter(|r| !r.is_null()) else {
+        let why = value.pointer("/errors/0/message").and_then(|m| m.as_str()).unwrap_or("gh: no repository in the answer");
+        return Err(why.to_owned());
+    };
+    Ok(numbers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| {
+            let state = repo.pointer(&format!("/p{i}/commits/nodes/0/commit/statusCheckRollup/state"))?.as_str()?;
+            Some((*n, CheckState::of_state(state)))
+        })
+        .collect())
+}
+
+/// The checks of `pulls` together (each one's last commit's rollup), by
+/// number, in one request to the repository the list came from (read off
+/// their URLs, so the numbers are that list's).
+///
+/// # Errors
+///
+/// `gh`'s reason; none for an empty list.
+pub fn pull_checks(root: &Path, pulls: &[PullRequest]) -> Result<HashMap<u64, CheckState>, String> {
+    let Some(slug) = pulls.first().and_then(|p| slug_of_pull(&p.url)) else { return Ok(HashMap::new()) };
+    let numbers: Vec<u64> = pulls.iter().map(|p| p.number).collect();
+    let query = format!("query={}", pull_checks_query(&numbers));
+    let owner = format!("owner={}", slug.owner);
+    let name = format!("name={}", slug.name);
+    let out = run(root, &["api", "graphql", "--hostname", &slug.host, "-f", &query, "-f", &owner, "-f", &name])?;
+    parse_pull_checks(&out, &numbers)
+}
+
 /// A commit of a pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -476,12 +578,7 @@ impl PullDetail {
 
     /// Open, Draft, Closed or Merged.
     pub fn state_word(&self) -> &'static str {
-        match self.state.as_str() {
-            "MERGED" => "Merged",
-            "CLOSED" => "Closed",
-            _ if self.is_draft => "Draft",
-            _ => "Open",
-        }
+        PullState::of(&self.state, self.is_draft).word()
     }
 
     /// Whether it merges cleanly, in words: `None` while GitHub has not
@@ -671,6 +768,7 @@ mod tests {
             head_ref_name: "fix/login".into(),
             is_draft: false,
             author: Author { login: "Octocat".into() },
+            state: "OPEN".into(),
         };
         assert!(pr.matches("") && pr.matches("#42") && pr.matches("login") && pr.matches("fix/") && pr.matches("octo"));
         assert!(!pr.matches("zzz"));
@@ -687,6 +785,46 @@ mod tests {
         assert_eq!(prs[0].number, 7);
         assert!(prs[0].is_draft);
         assert_eq!(prs[0].author.login, "ann");
+        assert_eq!(prs[0].state, "", "an older answer without the state still reads");
+        assert_eq!(prs[0].pull_state(), PullState::Draft);
+    }
+
+    #[test]
+    fn a_pull_requests_state_reads_as_its_glyph_shows_it() {
+        let json = r#"[{"number":1,"title":"a","url":"u","headRefName":"a","isDraft":false,"author":{"login":"a"},"state":"OPEN"},
+            {"number":2,"title":"b","url":"u","headRefName":"b","isDraft":true,"author":{"login":"b"},"state":"OPEN"},
+            {"number":3,"title":"c","url":"u","headRefName":"c","isDraft":true,"author":{"login":"c"},"state":"MERGED"},
+            {"number":4,"title":"d","url":"u","headRefName":"d","isDraft":false,"author":{"login":"d"},"state":"CLOSED"}]"#;
+        let prs: Vec<PullRequest> = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            prs.iter().map(PullRequest::pull_state).collect::<Vec<_>>(),
+            [PullState::Open, PullState::Draft, PullState::Merged, PullState::Closed]
+        );
+        assert_eq!(prs.iter().map(|p| p.pull_state().word()).collect::<Vec<_>>(), ["Open", "Draft", "Merged", "Closed"]);
+    }
+
+    #[test]
+    fn pull_checks_are_asked_by_alias_and_read_from_the_rollup() {
+        let q = pull_checks_query(&[7, 9]);
+        assert!(q.contains("p0:pullRequest(number:7)") && q.contains("p1:pullRequest(number:9)"));
+        assert!(q.contains("statusCheckRollup{state}") && !q.contains("contexts"), "only the rollup's state: {q}");
+        let checks = parse_pull_checks(include_str!("../tests/fixtures/gh/pull_checks.json"), &[7, 8, 9, 10, 11]).unwrap();
+        assert_eq!(checks.get(&7), Some(&CheckState::Pending));
+        assert_eq!(checks.get(&8), Some(&CheckState::Failure), "ERROR is a failure");
+        assert_eq!(checks.get(&9), Some(&CheckState::Success));
+        assert_eq!(checks.get(&10), None, "no checks: no state");
+        assert_eq!(checks.get(&11), None, "not in the answer");
+        let missing = r#"{"data":{"repository":null},"errors":[{"message":"Could not resolve to a Repository"}]}"#;
+        assert_eq!(parse_pull_checks(missing, &[7]), Err("Could not resolve to a Repository".to_owned()));
+        assert_eq!(
+            slug_of_pull("https://github.com/octo/demo/pull/7").map(|s| (s.host, s.owner, s.name)),
+            Some(("github.com".into(), "octo".into(), "demo".into()))
+        );
+        assert_eq!(
+            slug_of_pull("https://ghe.example.com/a/b/pull/12/"),
+            Some(Slug { host: "ghe.example.com".into(), owner: "a".into(), name: "b".into() })
+        );
+        assert_eq!(slug_of_pull("https://github.com/octo/demo/issues/7"), None);
     }
 
     fn ids(n: usize) -> Vec<String> {

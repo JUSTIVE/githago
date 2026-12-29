@@ -1,1 +1,4 @@
-[{"author":{"id":"U_1","is_bot":false,"login":"ann","name":"Ann"},"headRefName":"config-cache","isDraft":false,"number":7,"title":"Cache the parsed config","url":"https://github.com/octo/demo/pull/7"}]
+[{"author":{"id":"U_1","is_bot":false,"login":"ann","name":"Ann"},"headRefName":"config-cache","isDraft":false,"number":7,"state":"OPEN","title":"Cache the parsed config","url":"https://github.com/octo/demo/pull/7"},
+{"author":{"id":"U_2","is_bot":false,"login":"bo","name":"Bo"},"headRefName":"retry-fetch","isDraft":true,"number":8,"state":"OPEN","title":"Retry a failed fetch","url":"https://github.com/octo/demo/pull/8"},
+{"author":{"id":"U_1","is_bot":false,"login":"ann","name":"Ann"},"headRefName":"docs-intro","isDraft":false,"number":9,"state":"OPEN","title":"Rewrite the introduction","url":"https://github.com/octo/demo/pull/9"},
+{"author":{"id":"U_3","is_bot":false,"login":"cy","name":"Cy"},"headRefName":"spike","isDraft":true,"number":10,"title":"Try a new layout","url":"https://github.com/octo/demo/pull/10"}]

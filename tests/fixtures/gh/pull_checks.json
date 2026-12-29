@@ -1,0 +1,10 @@
+{
+  "data": {
+    "repository": {
+      "p0": { "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "PENDING" } } } ] } },
+      "p1": { "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "ERROR" } } } ] } },
+      "p2": { "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } } ] } },
+      "p3": { "commits": { "nodes": [ { "commit": { "statusCheckRollup": null } } ] } }
+    }
+  }
+}

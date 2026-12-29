@@ -42,6 +42,12 @@ pub enum Icon {
     Back,
     Github,
     PullRequest,
+    /// A draft pull request: the head's side dashed, not yet joined.
+    PullRequestDraft,
+    /// A merged pull request: the head's line curving into the base.
+    PullRequestMerged,
+    /// A closed pull request: the head's side ends in a cross.
+    PullRequestClosed,
     Issue,
     Fetch,
     Close,
@@ -114,6 +120,15 @@ impl Icon {
             }
             Icon::PullRequest => {
                 r#"<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="19" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 16.8V9a3 3 0 0 0-3-3h-4"/><path d="m13 3.5-2.5 2.5L13 8.5"/>"#
+            }
+            Icon::PullRequestDraft => {
+                r#"<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="19" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 4v1.5M18 9.5v2.5"/>"#
+            }
+            Icon::PullRequestMerged => {
+                r#"<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="15" r="2.2"/><path d="M6 7.2v9.6"/><path d="M6 7.2c0 4.6 4 7.8 9.8 7.8"/>"#
+            }
+            Icon::PullRequestClosed => {
+                r#"<circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="19" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 16.8V11"/><path d="m15.5 3.5 5 5M20.5 3.5l-5 5"/>"#
             }
             Icon::Issue => r#"<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.5"/>"#,
             Icon::Fetch => {

@@ -29,6 +29,13 @@ pub struct Hubbing {
     pub pull: Signal<Option<u64>>,
     /// Its detail.
     pub pull_detail: Signal<Load<PullDetail>>,
+    /// The listed pull requests' checks together, by number (one without
+    /// checks is not in it), asked after the list lands, so the list never
+    /// waits for them. A refresh keeps them shown until the new answer.
+    pub pull_checks: Signal<HashMap<u64, github::CheckState>>,
+    /// The hub reads started: an answer for the pull requests' checks
+    /// lands only while its read is the last one started.
+    hub_reads: Stored<u64>,
     asking: Stored<Asking>,
     /// The portraits the list's prefetch has warmed or is waiting for.
     warm: Stored<Warm>,
@@ -285,6 +292,8 @@ impl Hubbing {
             avatars: signal(HashMap::new()),
             pull: signal(None),
             pull_detail: signal(Load::Loading),
+            pull_checks: signal(HashMap::new()),
+            hub_reads: stored(0),
             asking: stored(Asking::default()),
             warm: stored(Warm::default()),
         }
@@ -293,6 +302,35 @@ impl Hubbing {
     /// Commit `id`'s checks together, once asked (tracked).
     pub fn state_of(&self, id: &str) -> Option<github::CheckState> {
         self.checks.with(|c| c.get(id).and_then(|c| c.as_ref().map(|c| c.state)))
+    }
+
+    /// Pull request `number`'s checks together, once asked (tracked).
+    pub fn pull_state_of(&self, number: u64) -> Option<github::CheckState> {
+        self.pull_checks.with(|c| c.get(&number).copied())
+    }
+
+    /// A hub read starts: its number, which [`Hubbing::pull_checks_landed`]
+    /// is given back.
+    pub(super) fn hub_read(&self) -> u64 {
+        self.hub_reads.with(|n| {
+            *n += 1;
+            *n
+        })
+    }
+
+    /// The pull requests' checks of hub read `read` came back: kept while
+    /// no later read has started (an older answer never lands over a newer
+    /// one). A failure keeps what is shown, quietly, as the commits'
+    /// checks do.
+    pub(super) fn pull_checks_landed(&self, read: u64, checks: Result<HashMap<u64, github::CheckState>, String>) {
+        if self.hub_reads.with(|n| *n) != read {
+            return;
+        }
+        if let Ok(checks) = checks
+            && self.pull_checks.with_untracked(|c| *c != checks)
+        {
+            self.pull_checks.set(checks);
+        }
     }
 
     /// Commit `id`'s checks, once asked (tracked).

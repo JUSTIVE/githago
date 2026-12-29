@@ -46,7 +46,10 @@ case "$1 $2" in
   "pr list") cat '{f}/pr_list.json' ;;
   "issue list") echo '[]' ;;
   "pr view") cat '{f}/pr_view.json' ;;
-  "api graphql") cat '{f}/checks.json' ;;
+  "api graphql") case "$*" in
+      *pullRequest\(*) cat '{f}/pull_checks.json' ;;
+      *) cat '{f}/checks.json' ;;
+    esac ;;
   "auth status") echo '  Logged in to github.com account octo (keyring)' ;;
   *) echo "fake gh: $*" >&2; exit 1 ;;
 esac
@@ -84,7 +87,9 @@ fn checks_marks_and_the_pull_request_pane() -> Result<(), String> {
     app.wait_for_within("label:Checks failed", WAIT)?;
     assert!(app.screen().matches("label:/^Newest commit, .*, checks passed$/")?, "the row's label ends with its checks");
     let calls = std::fs::read_to_string(&log).unwrap_or_default();
-    let graphql: Vec<&str> = calls.lines().filter(|l| l.starts_with("api graphql")).collect();
+    // The commits' checks (the pull requests' checks are a request of their own).
+    let commits_asked = |l: &str| l.starts_with("api graphql") && !l.contains("pullRequest(");
+    let graphql: Vec<&str> = calls.lines().filter(|l| commits_asked(l)).collect();
     assert_eq!(graphql.len(), 1, "the rows in view are asked in one request: {calls}");
     assert!(graphql[0].contains("--hostname github.com") && graphql[0].contains("owner=octo") && graphql[0].contains("name=demo"));
     assert!(graphql[0].contains("c0:object") && graphql[0].contains("c1:object") && !graphql[0].contains("c2:object"));
@@ -98,13 +103,25 @@ fn checks_marks_and_the_pull_request_pane() -> Result<(), String> {
     app.wait_until("the check's page opened", WAIT, |s| {
         s.opened_urls().iter().any(|u| u == "https://github.com/octo/demo/actions/runs/1/job/11")
     })?;
-    let asked = std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with("api graphql")).count();
+    let asked = std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| commits_asked(l)).count();
     assert_eq!(asked, 1, "a commit's checks are asked once, then kept");
 
     // The pull request in the sidebar's GitHub tab opens the PR pane.
     app.press("role:tab[/^GitHub/]")?;
-    app.wait_for_within("label:#7 Cache the parsed config", WAIT)?;
-    app.press("label:#7 Cache the parsed config")?;
+    // Each row says its state and its checks together, which come after
+    // the list in one request of their own, asked by number.
+    app.wait_for_within("label:#7 Cache the parsed config, Open, checks running", WAIT)?;
+    for want in ["label:#8 Retry a failed fetch, Draft, checks failed", "label:#9 Rewrite the introduction, Open, checks passed"] {
+        app.wait_for_within(want, WAIT)?;
+    }
+    assert!(app.screen().matches("label:#10 Try a new layout, Draft")?, "no checks: nothing said of them");
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    let pulls: Vec<&str> = calls.lines().filter(|l| l.starts_with("api graphql") && l.contains("pullRequest(")).collect();
+    assert_eq!(pulls.len(), 1, "the listed pull requests' checks are one request: {calls}");
+    assert!(pulls[0].contains("--hostname github.com") && pulls[0].contains("owner=octo") && pulls[0].contains("name=demo"));
+    assert!(pulls[0].contains("p0:pullRequest(number:7)") && pulls[0].contains("p3:pullRequest(number:10)"));
+    assert!(calls.lines().any(|l| l.starts_with("pr list") && l.contains("state")), "the list asks for the state: {calls}");
+    app.press("label:/^#7 Cache the parsed config, /")?;
     app.wait_for_within("id:pull-pane >> text:main ← config-cache", WAIT)?;
     let pane = |what: &str| format!("id:pull-pane >> {what}");
     for want in [

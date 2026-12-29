@@ -1616,6 +1616,107 @@ pub fn item_row(
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     let title = title.into();
+    let label = title.clone();
+    item_row_with(
+        icon(glyph, size::GLYPH_SM).text_color(move || theme().muted_foreground).into_element(),
+        title,
+        meta,
+        move || label.clone(),
+        role,
+        selected,
+        on_press,
+    )
+}
+
+/// Where a pull request stands, as its glyph wears it (GitHub's
+/// convention): open in the added green, a draft muted with a dashed
+/// glyph, merged in [`t::merged`]'s purple, closed in the deleted red.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullMark {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+impl PullMark {
+    fn glyph(self) -> Icon {
+        match self {
+            PullMark::Open => Icon::PullRequest,
+            PullMark::Draft => Icon::PullRequestDraft,
+            PullMark::Merged => Icon::PullRequestMerged,
+            PullMark::Closed => Icon::PullRequestClosed,
+        }
+    }
+
+    fn tone(self) -> AdaptiveColor {
+        match self {
+            PullMark::Open => t::added(),
+            PullMark::Draft => theme().muted_foreground,
+            PullMark::Merged => t::merged(),
+            PullMark::Closed => t::deleted(),
+        }
+    }
+}
+
+/// The diameter of a pull request glyph's checks dot, and the ring of the
+/// row's fill around it that parts it from the glyph's strokes.
+const CHECKS_DOT: f32 = 6.0;
+const CHECKS_RING: f32 = 1.5;
+
+/// A pull request's [`item_row`]: its glyph wears `mark`'s shape and tone,
+/// and a dot on the glyph's top corner says its checks together in the
+/// [`Status`] tones (passed, failed, running; none for no checks or
+/// neutral ones). Both follow the item as it changes. Screen readers hear
+/// `spoken` ("#7 Fix the login, Draft, checks failed").
+pub fn pull_row(
+    mark: impl Fn() -> PullMark + 'static,
+    checks: impl Fn() -> Option<Status> + 'static,
+    title: impl Into<SharedString>,
+    meta: impl Into<SharedString>,
+    spoken: impl Fn() -> SharedString + 'static,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let mark = computed(mark);
+    let checks = computed(move || checks().filter(|s| *s != Status::Neutral));
+    let selected = computed(selected);
+    // The ring is the row's own fill: the sidebar at rest, its hover, the
+    // selected row's.
+    let dot = view()
+        .absolute()
+        .top(zpx(-CHECKS_RING - 1.0))
+        .right(zpx(-CHECKS_RING - 1.0))
+        .size(zpx(CHECKS_DOT + 2.0 * CHECKS_RING))
+        .rounded_full()
+        .border(zpx(CHECKS_RING))
+        .border_color(move || if selected.get() { theme().sidebar_accent } else { theme().sidebar })
+        .group_hover(|s| s.border_color(move || if selected.get() { theme().sidebar_accent } else { t::sidebar_hover() }))
+        .bg(move || checks.get().map_or(theme().muted_foreground, Status::tone))
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .style_when(move || checks.get().is_none(), Styled::hidden);
+    let glyph = view()
+        .relative()
+        .flex_shrink_0()
+        .accessibility_elements_hidden(true)
+        .child(icon_bound(move || mark.get().glyph(), size::GLYPH_SM).text_color(move || mark.get().tone()))
+        .child(dot)
+        .into_element();
+    item_row_with(glyph, title.into(), meta, spoken, AccessibilityRole::Button, move || selected.get(), on_press)
+}
+
+/// An [`item_row`] with `glyph` (any element) on the spine and the label
+/// `label`.
+fn item_row_with(
+    glyph: AnyElement,
+    title: SharedString,
+    meta: impl Into<SharedString>,
+    label: impl Fn() -> SharedString + 'static,
+    role: AccessibilityRole,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
     let selected = computed(selected);
     let selected = move || selected.get();
     base_button()
@@ -1629,7 +1730,7 @@ pub fn item_row(
         .px(zpx(6.0))
         .rounded(radius::md)
         .role(role)
-        .accessibility_label(title.clone())
+        .accessibility_label(move || Some(label()))
         .cursor_pointer()
         .on_press(on_press)
         .transition_colors()
@@ -1638,7 +1739,7 @@ pub fn item_row(
         .active(|s| s.bg(move || theme().sidebar_accent))
         .style_with(move |s| if selected() { s.bg(move || theme().sidebar_accent) } else { s })
         .focus_visible(focus_ring)
-        .child(icon(glyph, size::GLYPH_SM).text_color(move || theme().muted_foreground))
+        .child(glyph)
         .child(
             view()
                 .flex_1()

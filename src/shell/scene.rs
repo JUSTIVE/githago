@@ -59,6 +59,7 @@
 //! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
 //! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
 //! | `sidebar-worktrees`, `sidebar-stashes`, `sidebar-github` | the history with that sidebar tab chosen once the repository has been read, HEAD's branch selected (docs/design/sidebar-tabs.md) |
+//! | `sidebar-github-pulls` | `sidebar-github` with five made-up pull requests in place of GitHub's: open and draft, their checks passed, failed, running and none, one selected (docs/design/sidebar-tabs.md, addendum 0.1.49) |
 //! | `flight-file` | `commit` (or `GITHAGO_SCENE_COMMIT`'s), then the first CHANGED FILES row wholly on show focused (which mounts its twin) and, once the twin rests, its diff opened (T4: its file name flies from the row to the diff's header; docs/design/shared-element-transitions.md) |
 //! | `flight-history` | `file-diff`, then History (T7: the header's leading group flies right), then Back after 1 s (T8) |
 //! | `flight-slow` | `file-diff`, then History once the diff's leading group has settled (1.5 s plus the flight's length: with `GITHAGO_FLIGHT_MS=60000` about 62 s), so it flies (T7). Shoot it with `GITHAGO_FLIGHT_MS=60000` from a window-server capture taken after that: the move is held for a minute, so the capture is mid-flight |
@@ -308,6 +309,32 @@ fn held_tag_commit(store: Store) -> Option<String> {
     Some(id.clone())
 }
 
+/// The `sidebar-github-pulls` scene's pull requests: open and draft, their
+/// checks passed, failed, running and none, the third selected.
+fn fake_pulls(store: Store) {
+    use crate::github::{Author, CheckState, Hub, PullRequest};
+    let pr = |number: u64, title: &str, branch: &str, draft: bool, login: &str| PullRequest {
+        number,
+        title: title.into(),
+        url: format!("https://github.com/octo/demo/pull/{number}"),
+        head_ref_name: branch.into(),
+        is_draft: draft,
+        author: Author { login: login.into() },
+        state: "OPEN".into(),
+    };
+    let pulls = vec![
+        pr(41, "Cache the parsed config", "config-cache", false, "ann"),
+        pr(40, "Retry a failed fetch", "retry-fetch", false, "bo"),
+        pr(38, "Rewrite the introduction", "docs-intro", true, "ann"),
+        pr(37, "Speed up the graph's layout", "graph-speed", false, "cy"),
+        pr(35, "Try a new sidebar layout", "spike/sidebar", true, "dee"),
+    ];
+    let checks = [(41, CheckState::Success), (40, CheckState::Failure), (38, CheckState::Pending), (37, CheckState::Pending)];
+    store.hub.set(crate::store::Load::Ready(Hub { pulls, issues: Vec::new(), unavailable: None }));
+    store.hubbing().pull_checks.set(checks.into_iter().collect());
+    store.hubbing().pull.set(Some(37));
+}
+
 pub fn apply(store: Store) {
     let Ok(scene) = std::env::var("GITHAGO_SCENE") else { return };
     let prefs = use_context::<crate::prefs::Prefs>();
@@ -338,6 +365,12 @@ pub fn apply(store: Store) {
         "sidebar-worktrees" => store.sidebar().tab.set(crate::store::SidebarTab::Worktrees),
         "sidebar-stashes" => store.sidebar().tab.set(crate::store::SidebarTab::Stashes),
         "sidebar-github" => store.sidebar().tab.set(crate::store::SidebarTab::GitHub),
+        "sidebar-github-pulls" => {
+            store.sidebar().tab.set(crate::store::SidebarTab::GitHub);
+            fake_pulls(store);
+            // Again once a real read of GitHub has surely landed.
+            set_timeout(Duration::from_millis(2500), move || fake_pulls(store));
+        }
         "commit" | "flight-scroll" => store.select_row(Some(0)),
         // A branch soloed (docs/design/branch-solo.md): the first local
         // branch that is not HEAD's, else HEAD's; `-search` with `fix`

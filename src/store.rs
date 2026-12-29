@@ -1654,15 +1654,34 @@ impl Store {
 
     /// [`Store::refresh_hub`] without waking the checks: after a fetch,
     /// pull or push, which asks them all again anyway.
+    ///
+    /// The list shows as soon as it lands; the pull requests' checks are
+    /// asked after it, in one request of their own (GitHub takes longer
+    /// over them than over the list), and fill in the rows' marks.
     fn load_hub(&self) {
         let this = *self;
         let dir = self.dir.with(|d| d.clone());
+        let read = self.hubbing().hub_read();
         spawn(async move {
-            let hub = blocking(move || Hub::load(&dir)).await;
+            let hub = blocking({
+                let dir = dir.clone();
+                move || Hub::load(&dir)
+            })
+            .await;
+            let pulls = match &hub {
+                Ok(hub) if hub.unavailable.is_none() => hub.pulls.clone(),
+                _ => Vec::new(),
+            };
             this.hub.set(match hub {
                 Ok(hub) => Load::Ready(hub),
                 Err(e) => Load::Failed(e.to_string().into()),
             });
+            let checks = if pulls.is_empty() {
+                Ok(std::collections::HashMap::new())
+            } else {
+                blocking(move || github::pull_checks(&dir, &pulls)).await.unwrap_or_else(|e| Err(e.to_string()))
+            };
+            this.hubbing().pull_checks_landed(read, checks);
         });
     }
 

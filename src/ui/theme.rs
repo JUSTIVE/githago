@@ -391,6 +391,11 @@ pub fn check_failed() -> AdaptiveColor {
 pub fn check_running() -> AdaptiveColor {
     modified()
 }
+/// A merged pull request's glyph (GitHub's purple), apart from the
+/// status colours and readable on the sidebar's fills.
+pub fn merged() -> AdaptiveColor {
+    token("merged")
+}
 /// The repository tabs' strip, a step below the sidebar.
 pub fn rail() -> AdaptiveColor {
     token("rail")
@@ -1422,6 +1427,31 @@ mod tests {
                         .sum::<f64>()
                         .sqrt();
                     assert!(d >= 0.07, "{a:?} and {status} in {appearance}: {d:.3} apart");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_pull_request_glyph_tones_read_on_the_sidebar() {
+        let theme: serde_json::Value = serde_json::from_str(THEME).unwrap();
+        for appearance in ["light", "dark"] {
+            let at =
+                |k: &str| super::rgb(theme["cssVars"][appearance][k].as_str().unwrap_or_else(|| panic!("no {k} in {appearance}"))).unwrap();
+            // The sidebar's own fills, and every accent's wash that takes
+            // their place (`SIDEBAR_ROLES`), with the contrast a glyph
+            // needs on each: 3:1 at rest (WCAG's non-text contrast); on a
+            // selected row's fill a little less, as `added` on the blue
+            // wash's strongest step (2.96:1) has always had.
+            let mut fills = vec![("sidebar".to_owned(), 3.0), ("sidebar-accent".to_owned(), 2.9)];
+            for accent in Accent::ALL {
+                fills.push((format!("accent-{}-wash", accent.key()), 3.0));
+                fills.push((format!("accent-{}-wash-strong", accent.key()), 2.9));
+            }
+            for tone in ["added", "deleted", "merged", "muted-foreground"] {
+                for (fill, least) in &fills {
+                    let c = super::custom_accent::contrast(at(tone), at(fill));
+                    assert!(c >= *least, "{tone} on {fill} in {appearance}: {c:.2}");
                 }
             }
         }
