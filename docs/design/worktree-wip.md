@@ -230,7 +230,7 @@ Painting (`paint`), on a row with `wip`:
 
 | Column | A worktree WIP row shows |
 |---|---|
-| Refs | One worktree chip (§3.1): the Worktree glyph and the folder name, right-aligned against the graph like a commit's chips. |
+| Refs | One worktree chip (§3.1): the folder glyph and the folder name, outlined (0.1.54), right-aligned against the graph like a commit's chips. |
 | Graph | Band and bar in **the HEAD commit's lane** colour (`lane_band(base_lane, false)`, `lane(base_lane)`), the band's cap centred on the WIP's own node. Then node, connector and ref line (§2.3). |
 | Summary | Left to right, `gap` 8, vertically centred: **`// WIP`** in Body (14/20) *italic*, `muted_foreground`; **Pencil** glyph 12 pt in `modified` and the count in Meta, tabular, gap 4 (exactly the current WIP row's count cell, `count(Icon::Pencil, …)`); **`on 615da51`** in Meta (12/16) *italic*, tabular (`muted_foreground` from Meta); then 12 pt (`GAP`) and the **Open worktree** button (§3.2). The rest of the column is empty. |
 | Author, date, id | Empty, keeping their widths so columns line up. No checks mark; GitHub is never asked about the synthetic id. |
@@ -327,12 +327,27 @@ Not added in this change: adding the variant breaks the exhaustive
 
 | State | Look |
 |---|---|
-| Rest | 20 pt high, 6 pt padding, radius `sm`. Fill `lane(base_lane)` at `LANE_TINT` (as a branch chip). Glyph `Icon::Worktree` 12 pt in `lane(base_lane)` (the sidebar's WORKTREES glyph). Name: the worktree's folder name, 12/16 medium, `foreground`, truncating to `CHIP_NAME_MIN` (32) at the least. |
+| Rest | 20 pt high, radius `sm`. **Outlined, not filled** (0.1.54): no fill, a 1 pt ring (`chip::RING`, zoomed) in `lane(base_lane)` inside the box; the padding is 6 − 1 = 5 pt so the chip is as wide as a filled one. Glyph `Icon::Folder` 12 pt in `lane(base_lane)`. Name: the worktree's folder name, 12/16 medium, `foreground`, truncating to `CHIP_NAME_MIN` (32) at the least. |
+| Held / HEAD | Fills with `lane_tint(base_lane, true)` under the ring, as any chip deepens (tag-menu.md). A worktree chip has no menu today, so this is the rule, not a state seen. |
 | Hover | Tooltip `<folder> · <~/path> · <branch or "detached">` (`hint`). The row has no hover wash (§3.3), so the chip is unchanged. |
 | Pressed | Nothing. Double-click: nothing (a worktree chip is not checked out). |
 | Focused | Not a focus stop. |
 | Disabled | n/a. |
 | Selected | n/a: the row is never selected. (`chip_body`'s `selected` fill rule still applies if ever passed `true`.) |
+
+**Why outlined (0.1.54).** Until 0.1.53 the chip was filled like every
+other ref, with the sidebar's Worktree glyph; at 12 pt that glyph and the
+Tag glyph read alike, so a worktree chip passed for a tag. The rule now:
+a ref that names a *place* (a worktree) is an outline; a ref that names a
+*commit* (branch, remote, tag) or a stash is a fill. Every chip goes
+through `chip_body`, so the lone chip, the fanned stack's top card and the
+popover's chips all follow; the accessible label still says worktree.
+The glyph is the plain `Icon::Folder` (a worktree is a checked-out
+folder). The sidebar keeps `Icon::Worktree` on its WORKTREES tab and rows:
+there `Icon::Folder` already marks a branch-name group in the Branches
+tree (0.1.51), and a folder on a worktree row would read as a group that
+opens. In the history no ref is a folder group, so the folder is
+unambiguous there.
 
 ### 3.2 Open worktree button: existing `controls::button`, XS, Default
 
@@ -413,7 +428,7 @@ No new colours; `theme.json` is unchanged.
 | Node ring, connector, ref line | `muted_foreground` (light `#7a7a84`, dark `#8d8d97`) |
 | Node fill | `background` |
 | Band / bar | `lane_band(base_lane, false)` / `lane(base_lane)` (`lane-0`…`lane-7`) |
-| Chip | `lane(base_lane)` at `LANE_TINT` fill, `lane(base_lane)` glyph, `foreground` name |
+| Chip | no fill, 1 pt `lane(base_lane)` ring (0.1.54), `lane(base_lane)` folder glyph, `foreground` name |
 | `// WIP`, `on <sha>` | `muted_foreground` (Body italic; Meta italic) |
 | Count | Pencil in `modified`; number in Meta |
 | Button | `secondary` rest, `input` hover and press, `foreground` label |
@@ -504,7 +519,7 @@ repository with `git worktree add ../wt` and one edited file in `../wt`.
 - [ ] Turning "Worktree changes in history" off and on leaves every commit and stash on the same lane and the graph column at the same width (compare two shots).
 - [ ] A WIP on the HEAD commit's own lane under a child's line: the line runs solid in the lane colour through the ring (broken only at the ring), not dashed.
 - [ ] The row's band and the 3 pt bar are in the HEAD commit's lane colour, in both appearances.
-- [ ] The refs column shows one chip: the Worktree glyph and the folder name, tinted in that lane's colour; hovering shows the full path and branch.
+- [ ] The refs column shows one chip: the folder glyph and the folder name, outlined in that lane's colour (0.1.54; a tag's chip stays filled); hovering shows the full path and branch.
 - [ ] The summary reads `// WIP` (grey italic, 14 pt), a pencil with the changed-file count, `on <7-char sha>` (grey italic, 12 pt), then a small grey `Open worktree` button 18 pt high.
 - [ ] Author, date and id cells are empty and columns stay aligned with the rows above and below.
 - [ ] Pressing **Open worktree** opens that worktree as a tab (or shows its tab if open) and the rail selects it.

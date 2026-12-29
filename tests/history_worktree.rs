@@ -29,6 +29,7 @@ fn repo() -> (PathBuf, PathBuf) {
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "--quiet", "-m", name]);
     }
+    git(&dir, &["tag", "v1", "HEAD~2"]);
     let dirty = base.join("wt-dirty");
     let clean = base.join("wt-clean");
     git(&dir, &["worktree", "add", "--quiet", "-b", "dirty", dirty.to_str().unwrap(), "HEAD~1"]);
@@ -57,6 +58,13 @@ fn a_dirty_worktree_is_a_row_above_its_commit() -> Result<(), String> {
     assert!(app.screen().matches("label:Open worktree wt-dirty")?, "the row's button");
     assert!(!app.screen().matches("label:/^Work in progress in worktree wt-clean/")?, "a clean worktree has no row");
     assert!(!app.screen().matches("label:/^Work in progress in worktree main-repo/")?, "the current worktree has none");
+
+    // A worktree's chip is outlined, not filled, so it does not read as a
+    // tag's; a tag's keeps its fill (0.1.54).
+    let fill = |app: &Headless, id: &str| app.screen().view_style(&format!("id:{id} >> nth=0")).ok().flatten().map(|s| s.background_color);
+    app.wait_for_within("id:chip-v1", WAIT)?;
+    assert_eq!(fill(&app, "chip-wt-dirty"), Some(None), "a worktree chip has no fill at rest");
+    assert!(matches!(fill(&app, "chip-v1"), Some(Some(_))), "a tag chip keeps its fill");
 
     // The row cannot be selected; the keys pass it over.
     app.press(ROW)?;

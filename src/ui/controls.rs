@@ -2487,6 +2487,8 @@ mod chip {
     pub const GLYPH: f32 = 12.0;
     pub const GAP: f32 = 4.0;
     pub const NAME_MAX: f32 = 160.0;
+    /// An outlined chip's ring ([`super::chip_outlined`]).
+    pub const RING: f32 = 1.0;
 }
 
 /// A ref's name on its commit's lane: a 20 pt chip tinted with the lane's
@@ -2546,6 +2548,27 @@ pub fn ref_chip_menu(
     with_chip_menu(chip, Some(ChipMenus { menu_for: Rc::new(|_| true), on_menu: Rc::new(on_menu) }), kind, name.to_owned(), held, 0)
 }
 
+/// A ref chip's glyph: a check on HEAD's, else its kind's. A worktree is
+/// a checked-out folder, so its chip shows the folder (0.1.54; it showed
+/// the sidebar's Worktree glyph, which read as a tag's at 12 pt).
+fn chip_glyph(kind: RefKind, head: bool) -> Icon {
+    match kind {
+        _ if head => Icon::Check,
+        RefKind::Local => Icon::Branch,
+        RefKind::Remote => Icon::Cloud,
+        RefKind::Tag => Icon::Tag,
+        RefKind::Stash => Icon::Archive,
+        RefKind::Worktree => Icon::Folder,
+    }
+}
+
+/// Whether a ref chip is outlined rather than filled at rest: a worktree's
+/// (docs/design/worktree-wip.md §3.1, 0.1.54), so it does not read as a
+/// tag. It fills with the lane tint while HEAD's or held.
+fn chip_outlined(kind: RefKind) -> bool {
+    kind == RefKind::Worktree
+}
+
 /// A [`ref_chip`]'s look, its name shown up to `name_max()` wide and not
 /// at all at 0 (the glyph alone). While `held()` (its menu is open,
 /// docs/design/tag-menu.md) its fill deepens to HEAD's strength.
@@ -2558,25 +2581,31 @@ fn chip_body(
     name_max: impl Fn() -> f32 + Copy + 'static,
     held: impl Fn() -> bool + Copy + 'static,
 ) -> View {
-    use chip::{GAP, GLYPH, PAD};
-    let glyph = match kind {
-        _ if head => Icon::Check,
-        RefKind::Local => Icon::Branch,
-        RefKind::Remote => Icon::Cloud,
-        RefKind::Tag => Icon::Tag,
-        RefKind::Stash => Icon::Archive,
-        RefKind::Worktree => Icon::Worktree,
-    };
+    use chip::{GAP, GLYPH, PAD, RING};
+    let glyph = chip_glyph(kind, head);
     let stash = kind == RefKind::Stash;
+    let outlined = chip_outlined(kind);
     view()
         .flex_row()
         .items_center()
         .gap(zpx(GAP))
         .h(zpx(size::CHIP))
-        .px(zpx(PAD))
+        // An outlined chip's ring sits inside its box: the padding gives
+        // up the ring's width, so the chip is as wide as a filled one.
+        .px(zpx(if outlined { PAD - RING } else { PAD }))
         .overflow_hidden()
         .rounded(radius::sm)
-        .bg(move || if stash { theme().secondary } else { t::lane_tint(lane, head || held()) })
+        .test_id(&format!("chip-{name}"))
+        .when(outlined, |v| v.border(zpx(RING)).border_color(move || t::lane(lane)))
+        .bg(move || {
+            if stash {
+                theme().secondary
+            } else if outlined && !(head || held()) {
+                t::lane(lane).opacity(0.0)
+            } else {
+                t::lane_tint(lane, head || held())
+            }
+        })
         .child(icon(glyph, GLYPH).flex_shrink_0().text_color(move || if stash { theme().muted_foreground } else { t::lane(lane) }))
         .child(
             text(name.to_owned())
@@ -5297,8 +5326,19 @@ pub fn pane_divider(label: &'static str, divider: Divider) -> View {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAN_PAD, FAN_RING_CLEAR, fan_clear, fan_plates, fan_slots, fan_y};
+    use super::{FAN_PAD, FAN_RING_CLEAR, Icon, RefKind, chip_glyph, chip_outlined, fan_clear, fan_plates, fan_slots, fan_y};
     use crate::ui::theme::size;
+
+    #[test]
+    fn a_worktree_chip_is_an_outlined_folder_and_a_tag_chip_stays_filled() {
+        assert!(chip_outlined(RefKind::Worktree));
+        assert_eq!(chip_glyph(RefKind::Worktree, false), Icon::Folder);
+        for kind in [RefKind::Local, RefKind::Remote, RefKind::Tag, RefKind::Stash] {
+            assert!(!chip_outlined(kind), "{kind:?} stays filled");
+        }
+        assert_eq!(chip_glyph(RefKind::Tag, false), Icon::Tag);
+        assert_ne!(chip_glyph(RefKind::Worktree, false), chip_glyph(RefKind::Tag, false));
+    }
 
     #[test]
     fn the_plates_keep_clear_of_the_rows_focus_ring() {
