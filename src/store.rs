@@ -292,6 +292,10 @@ struct RemoteTags {
     reading: bool,
     /// A fetch ended while a read ran: read once more.
     again: bool,
+    /// Bumped by githago's own push or delete ([`Store::note_remote_tag`]):
+    /// a read that started before lands nothing and reads again, so it
+    /// never undoes the note (specs/RemoteTagsCache.tla, `Gen`).
+    notes: u64,
 }
 
 /// How often the watcher looks (A2): `.git`'s metadata each check, every
@@ -1995,11 +1999,11 @@ impl Store {
         if root.as_os_str().is_empty() || self.is_closed() {
             return;
         }
-        let busy = self.remote().tags.with(|t| {
+        let (busy, notes) = self.remote().tags.with(|t| {
             if t.reading {
                 t.again = true;
             }
-            std::mem::replace(&mut t.reading, true)
+            (std::mem::replace(&mut t.reading, true), t.notes)
         });
         if busy {
             return;
@@ -2014,6 +2018,12 @@ impl Store {
                 .unwrap_or_default();
                 let again = this.remote().tags.with(|t| {
                     t.reading = false;
+                    // Started before githago's own push or delete: what it
+                    // read may predate it, so it lands nothing; read again.
+                    if t.notes != notes {
+                        t.again = false;
+                        return true;
+                    }
                     // A failed read leaves the remote unknown.
                     t.by_remote = read.into_iter().filter_map(|(tags, r)| tags.map(|tags| (r, tags))).collect();
                     std::mem::take(&mut t.again)
@@ -2029,6 +2039,7 @@ impl Store {
     /// githago's own push or delete there.
     fn note_remote_tag(&self, remote: &str, name: &str, oid: Option<&str>) {
         self.remote().tags.with(|t| {
+            t.notes += 1;
             if let Some(tags) = t.by_remote.get_mut(remote) {
                 match oid {
                     Some(oid) => tags.insert(name.to_owned(), oid.to_owned()),

@@ -22,10 +22,11 @@
 \* githago has just pushed it. Outside changes to the remote are left out:
 \* the cache only follows them at the next fetch, by design.
 \*
-\* Gen = FALSE: the code (a landing read replaces whatever was noted since
+\* Gen = FALSE: 0.1.47 (a landing read replaces whatever was noted since
 \* it started). RemoteTagsCacheAsWritten.cfg must fail.
-\* Gen = TRUE: a suggested fix. `note_remote_tag` bumps a number; a read
-\* that started before it lands nothing and reads again.
+\* Gen = TRUE: the code since 0.1.48. `note_remote_tag` bumps
+\* `RemoteTags.notes`; a read that started before it lands nothing and
+\* reads again (that read also answers `again`, which it clears).
 EXTENDS Integers
 
 CONSTANTS Gen, MaxOps, MaxReads
@@ -73,7 +74,7 @@ List ==
 Land ==
     /\ rpc = "land"
     /\ IF Gen /\ rgen /= gen
-         THEN /\ rpc' = "list" /\ rgen' = gen /\ UNCHANGED <<cache, again>>
+         THEN /\ rpc' = "list" /\ rgen' = gen /\ again' = FALSE /\ UNCHANGED cache
          ELSE /\ cache' = seen
               /\ IF again THEN rpc' = "list" /\ rgen' = gen ELSE rpc' = "idle" /\ UNCHANGED rgen
               /\ again' = FALSE
