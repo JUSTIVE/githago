@@ -231,12 +231,27 @@ pub struct SidebarState {
     pub hub_filter: Signal<String>,
     /// The folder rows of the ref trees the user opened or closed (docs/
     /// design/sidebar-tree-and-accent-selection.md, 2.3), by list and
-    /// path (`feature/`, `origin/feature/`). A folder not in it takes its
-    /// default. Kept for the session, per repository; not saved.
-    pub folders: Signal<std::collections::HashMap<(RefTree, String), bool>>,
-    /// The folders closed while a query is in; cleared as the query
-    /// changes. (A query opens every folder; a press closes one for it.)
-    pub query_closed: Signal<std::collections::HashSet<(RefTree, String)>>,
+    /// path (`feature/`, `origin/feature/`), one signal per list
+    /// (`RefTree::index`): a press in LOCAL makes only LOCAL's tree again.
+    /// A folder not in it takes its default. Kept for the session, per
+    /// repository; not saved.
+    pub folders: [Signal<std::collections::HashMap<String, bool>>; 4],
+    /// The folders closed while the list's query is in, per list; cleared
+    /// as that list's query changes. (A query opens every folder; a press
+    /// closes one for it.)
+    pub query_closed: [Signal<std::collections::HashSet<String>>; 4],
+}
+
+impl SidebarState {
+    /// `tree`'s open and closed folders.
+    pub fn folders(self, tree: RefTree) -> Signal<std::collections::HashMap<String, bool>> {
+        self.folders[tree.index()]
+    }
+
+    /// `tree`'s folders closed for its current query.
+    pub fn query_closed(self, tree: RefTree) -> Signal<std::collections::HashSet<String>> {
+        self.query_closed[tree.index()]
+    }
 }
 
 impl SidebarTab {
@@ -945,8 +960,8 @@ impl Store {
                     worktree_filter: signal(String::new()),
                     stash_filter: signal(String::new()),
                     hub_filter: signal(String::new()),
-                    folders: signal(std::collections::HashMap::new()),
-                    query_closed: signal(std::collections::HashSet::new()),
+                    folders: std::array::from_fn(|_| signal(std::collections::HashMap::new())),
+                    query_closed: std::array::from_fn(|_| signal(std::collections::HashSet::new())),
                 },
             )),
             history: signal(History::default()),
@@ -1059,16 +1074,28 @@ impl Store {
     }
 
     /// A change of a sidebar query clears the folders closed for the
-    /// query before it.
+    /// query before it, in the lists under that query only: one effect per
+    /// query (`filter`: LOCAL, REMOTE, TAGS; `worktree_filter`: Worktrees),
+    /// so a keystroke in one field leaves the other lists' closes alone
+    /// (specs/SidebarFolders.tla, `Clear`).
     fn follow_query(&self) {
         let sidebar = self.sidebar();
+        let clear = move |trees: &[RefTree]| {
+            for &tree in trees {
+                let closed = sidebar.query_closed(tree);
+                if closed.with_untracked(|c| !c.is_empty()) {
+                    closed.set(std::collections::HashSet::new());
+                }
+            }
+        };
         let filter = self.filter;
         effect(move || {
             filter.with(|_| ());
+            clear(&RefTree::BRANCHES);
+        });
+        effect(move || {
             sidebar.worktree_filter.with(|_| ());
-            if sidebar.query_closed.with_untracked(|c| !c.is_empty()) {
-                sidebar.query_closed.set(std::collections::HashSet::new());
-            }
+            clear(&[RefTree::Worktrees]);
         });
     }
 
@@ -1085,9 +1112,9 @@ impl Store {
     /// close lasts for the query only.
     pub fn set_folder(&self, tree: RefTree, path: &str, open: bool) {
         let sidebar = self.sidebar();
-        let key = (tree, path.to_owned());
+        let key = path.to_owned();
         if self.queried(tree) {
-            sidebar.query_closed.update(|c| {
+            sidebar.query_closed(tree).update(|c| {
                 if open {
                     c.remove(&key);
                 } else {
@@ -1095,7 +1122,7 @@ impl Store {
                 }
             });
         } else {
-            sidebar.folders.update(|f| {
+            sidebar.folders(tree).update(|f| {
                 f.insert(key, open);
             });
         }

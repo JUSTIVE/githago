@@ -132,22 +132,21 @@ fn tree_rows(store: Store, tree: RefTree, names: &[&str], pinned: Option<usize>,
         RefTree::Worktrees => sidebar.worktree_filter.with(|q| !q.is_empty()),
         _ => store.filter.with(|q| !q.is_empty()),
     };
-    sidebar.folders.with(|folders| {
-        sidebar.query_closed.with(|closed| {
-            crate::ref_tree::ref_rows(names, pinned, |path, depth| {
-                let key = (tree, path.to_owned());
-                if queried {
-                    return !closed.contains(&key);
-                }
-                if let Some(&open) = folders.get(&key) {
-                    return open;
-                }
-                match tree {
-                    RefTree::Local | RefTree::Worktrees => crate::ref_tree::on_path(path, head),
-                    RefTree::Remote => depth == 0 || crate::ref_tree::on_path(path, upstream),
-                    RefTree::Tags => false,
-                }
-            })
+    // Only this list's folders, and only the set the query state uses: a
+    // press in another list, or a close for a query not in, runs nothing.
+    if queried {
+        return sidebar.query_closed(tree).with(|closed| crate::ref_tree::ref_rows(names, pinned, |path, _| !closed.contains(path)));
+    }
+    sidebar.folders(tree).with(|folders| {
+        crate::ref_tree::ref_rows(names, pinned, |path, depth| {
+            if let Some(&open) = folders.get(path) {
+                return open;
+            }
+            match tree {
+                RefTree::Local | RefTree::Worktrees => crate::ref_tree::on_path(path, head),
+                RefTree::Remote => depth == 0 || crate::ref_tree::on_path(path, upstream),
+                RefTree::Tags => false,
+            }
         })
     })
 }
@@ -269,10 +268,10 @@ fn virtual_refs(
     none: &'static str,
     id: &'static str,
     sticky_first: Option<Memo<bool>>,
-    leaf: impl Fn(Leaf) -> AnyElement + 'static,
+    leaf: impl Fn(Leaf) -> View + 'static,
 ) -> AnyElement {
     let list_ref = walk.list;
-    let leaf: Rc<dyn Fn(Leaf) -> AnyElement> = Rc::new(leaf);
+    let leaf: Rc<dyn Fn(Leaf) -> View> = Rc::new(leaf);
     let me = element_ref();
     {
         let w = walk.clone();
@@ -295,13 +294,15 @@ fn virtual_refs(
                 let item = listing.item(at);
                 let pinned = listing.pinned();
                 let w = walk.clone();
-                view()
-                    // The pinned branch's row stays at the top of its
-                    // section as it scrolls, on the sidebar's own fill so
-                    // the rows beneath pass under it.
-                    .style_when(move || at.index() == 0 && pinned.get(), |s| s.bg(move || theme().sidebar))
-                    .child(when(move || folder.get(), move || folder_cell(store, tree, noun, &w, at, row)))
-                    .child(when(move || !folder.get(), move || leaf(Leaf { at, item, place })))
+                // A recycled cell can show a folder's row, then a ref's: one
+                // switch, and no view of the cell's own around the row.
+                when(move || folder.get(), move || folder_cell(store, tree, noun, &w, at, row)).otherwise(move || {
+                    leaf(Leaf { at, item, place })
+                        // The pinned branch's row stays at the top of its
+                        // section as it scrolls, on the sidebar's own fill so
+                        // the rows beneath pass under it.
+                        .style_when(move || at.index() == 0 && pinned.get(), |s| s.bg(move || theme().sidebar))
+                })
             })
             .keys(move || listing.keys.get())
             .estimated_item_size(zpx(size::LIST_ROW))
@@ -687,7 +688,7 @@ fn ref_rows(
                 leaf.tree(),
             )
             .element_ref(&row_ref);
-            let row = if menu {
+            if menu {
                 with_menu(row, move |at| super::branch_menu::open_remote(store, name().as_str(), at, None), || {}, Some((w.clone(), at)))
             } else if tags {
                 with_menu(
@@ -699,8 +700,7 @@ fn ref_rows(
             } else {
                 // The wrapper only walks the keys here.
                 with_menu(row, |_| {}, || {}, Some((w.clone(), at)))
-            };
-            row.into_element()
+            }
         })
     };
     (make, walk)
@@ -781,7 +781,6 @@ fn local_rows(store: Store, listing: Listing, header: ElementRef, open: Signal<b
                 move || super::branch_menu::confirm_delete(store, name().to_string()),
                 Some((w.clone(), at)),
             )
-            .into_element()
         })
     };
     (make, walk)
@@ -918,14 +917,14 @@ fn stash_list(store: Store, focus_tab: Signal<u64>) -> impl Fn() -> AnyElement +
     }
 }
 
-/// The commit a worktree's row stands for: its branch's, or (this window's
-/// own detached worktree) HEAD's. Read tracked.
-fn worktree_target(store: Store, branch: Option<&str>, current: bool) -> Option<String> {
-    store.snapshot.with(|s| {
-        branch
-            .and_then(|b| s.local.iter().find(|r| r.name == b).map(|r| r.target.clone()))
-            .or_else(|| if current { s.head_id.clone() } else { None })
-    })
+/// The commit a worktree's row stands for: its branch's (from `tips`, the
+/// local branches' commits by name), or (this window's own detached
+/// worktree) HEAD's. Read tracked, from narrowed memos only: a refresh that
+/// changes only the status runs no row again.
+fn worktree_target(store: Store, tips: Memo<Shared<HashMap<String, String>>>, branch: Option<&str>, current: bool) -> Option<String> {
+    branch
+        .and_then(|b| tips.with(|t| t.get(b).cloned()))
+        .or_else(|| if current { store.narrow().head_id.get() } else { None })
 }
 
 /// One row of the Worktrees tree: a folder, or a worktree (by its place in
@@ -950,6 +949,10 @@ fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
         let mut list = store.narrow().worktrees.with(|w| w.iter().filter(|w| w.matches(&query)).cloned().collect::<Vec<_>>());
         list.sort_by_key(|w| w.path != root);
         list
+    });
+    // The local branches' commits by name, once per change of the branches.
+    let tips = computed(move || {
+        store.narrow().local.with(|l| Shared::new(l.iter().map(|r| (r.name.clone(), r.target.clone())).collect::<HashMap<_, _>>()))
     });
     let folder_of = |w: &crate::git::Worktree| w.path.rsplit('/').next().unwrap_or_default().to_owned();
     let rows = computed(move || {
@@ -1058,9 +1061,9 @@ fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
                         let (branch, path) = (w.branch.clone(), w.path.clone());
                         let target = {
                             let branch = branch.clone();
-                            move || worktree_target(store, branch.as_deref(), current)
+                            computed(move || worktree_target(store, tips, branch.as_deref(), current))
                         };
-                        let press_target = target.clone();
+                        let press_target = move || target.get_untracked();
                         let place = move || match item.with(|i| i.row.clone()) {
                             RefRow::Ref { depth, shown_from, .. } => (depth, shown_from),
                             RefRow::Folder { .. } => (0, 0),
@@ -1075,7 +1078,7 @@ fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
                             move || SharedString::from(shown_name.clone()),
                             move || current,
                             None,
-                            move || target().is_some_and(|t| store.selected.with(|s| s.as_deref() == Some(t.as_str()))),
+                            move || target.with(|t| t.as_deref().is_some_and(|t| store.selected.with(|s| s.as_deref() == Some(t)))),
                             move || {
                                 // Scroll to the worktree's branch commit (never open Finder on click).
                                 if let Some(id) = press_target() {

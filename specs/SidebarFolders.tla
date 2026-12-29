@@ -1,17 +1,23 @@
 ---- MODULE SidebarFolders ----
 \* Which folders of the sidebar's ref trees are open (docs/design/
-\* sidebar-tree-and-accent-selection.md, 2.3 and 2.4; 0.1.51).
+\* sidebar-tree-and-accent-selection.md, 2.3 and 2.4; 0.1.51, fixed 0.1.52).
 \*
-\* Code: `SidebarState.folders` (the user's choices, by list and path) and
-\* `SidebarState.query_closed` (folders closed while a query is in), both
-\* per repository (src/store.rs). `Store::set_folder` reads, untracked,
-\* whether the list is under a query (`Store::queried`: `worktree_filter`
-\* for Worktrees, `store.filter` for LOCAL, REMOTE and TAGS) and writes
-\* `query_closed` if so, else `folders`. `Store::follow_query` is one
-\* effect that tracks BOTH `filter` and `worktree_filter` and, when either
-\* changes, empties the whole of `query_closed`. `tree_rows`
-\* (src/shell/sidebar.rs) shows a folder open under a query unless it is
-\* in `query_closed`, else as `folders` says, else its default.
+\* Code (0.1.52): `SidebarState.folders` (the user's choices, by path) and
+\* `SidebarState.query_closed` (folders closed while a query is in), one
+\* signal each per list (`RefTree::index`), per repository (src/store.rs).
+\* `Store::set_folder` reads, untracked, whether the list is under a query
+\* (`Store::queried`: `worktree_filter` for Worktrees, `store.filter` for
+\* LOCAL, REMOTE and TAGS) and writes that list's `query_closed` if so,
+\* else its `folders`. `Store::follow_query` is two effects, one per query:
+\* the one on `filter` empties LOCAL's, REMOTE's and TAGS' `query_closed`,
+\* the one on `worktree_filter` empties Worktrees' (`Clear(l)` with
+\* SharedClear = FALSE). `tree_rows` (src/shell/sidebar.rs) shows a folder
+\* open under a query unless it is in the list's `query_closed`, else as
+\* its `folders` says, else its default.
+\*
+\* 0.1.51 (SharedClear = TRUE, SidebarFoldersAsWritten.cfg): one effect
+\* tracked BOTH queries and, when either changed, emptied the whole of
+\* `query_closed`.
 \*
 \* Promise (FoldersRight), once the turn's effects have run: a list under
 \* a query shows every folder open except those the user closed during
@@ -24,8 +30,9 @@
 \* "W" for Worktrees (`worktree_filter`).
 \*
 \* Modes:
-\* - SharedClear: TRUE is the code (a change of either query empties all
-\*   of `query_closed`); FALSE is a fix (only that list's entries).
+\* - SharedClear: FALSE is the code (0.1.52: a change of a query empties
+\*   only its lists' `query_closed`); TRUE is 0.1.51 (a change of either
+\*   query emptied all of it).
 \* - NoClear: mutation, `follow_query` removed.
 \* - SetIgnoresQuery: mutation, `set_folder` always writes `folders`.
 \* - EffectsLate: FALSE is nsh (effects run in the same turn as the write,
@@ -82,7 +89,8 @@ Init ==
     /\ gclosed = {}
     /\ steps = 0
 
-\* Store::follow_query's body.
+\* Store::follow_query: the effect on l's query (0.1.52), or 0.1.51's one
+\* effect on both (SharedClear).
 Clear(l) ==
     IF NoClear THEN qclosed
     ELSE IF SharedClear THEN {}

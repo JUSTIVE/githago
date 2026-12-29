@@ -326,3 +326,96 @@ fn a_selected_row_is_filled_and_inked_in_the_accent_and_a_folder_never() -> Resu
     let _ = std::fs::remove_dir_all(&base);
     Ok(())
 }
+
+#[test]
+fn a_keystroke_in_filter_worktrees_keeps_a_folder_closed_under_the_branches_query() -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let base = base("crosstalk");
+    let dir = repo(&base, "tree");
+    let mut app = start(&[&dir], "{}", false)?;
+    app.wait_for_within("label:feature, 3 branches, expanded", WAIT)?;
+    // Under the branches' query every folder is open; a press closes
+    // `deep` for that query.
+    app.type_text("id:filter-branches", "feature/")?;
+    app.wait_for_within("label:deep, 2 branches, expanded", WAIT)?;
+    app.press("label:deep, 2 branches, expanded")?;
+    app.wait_for_within("label:deep, 2 branches, collapsed", WAIT)?;
+    // A query in the other field, and its folder closed for it.
+    app.press("role:tab[/^Worktrees/]")?;
+    app.wait_for_within("label:wt, 2 worktrees, collapsed", WAIT)?;
+    app.type_text("id:filter-worktrees", "w")?;
+    app.wait_for_within("label:wt, 2 worktrees, expanded", WAIT)?;
+    app.press("label:wt, 2 worktrees, expanded")?;
+    app.wait_for_within("label:wt, 2 worktrees, collapsed", WAIT)?;
+    // The branches' query has not changed: `deep` stays closed.
+    app.press("role:tab[/^Branches/]")?;
+    app.wait_for_within("label:feature/search", WAIT)?;
+    app.wait(Duration::from_millis(300))?;
+    expect(&app, "label:deep, 2 branches, collapsed", true, "Filter worktrees leaves the branches' closes alone");
+    expect(&app, "label:feature/deep/a", false, "still closed");
+    // And the reverse: a keystroke in Filter branches leaves `wt` closed.
+    app.type_text("id:filter-branches", "s")?;
+    app.wait(Duration::from_millis(300))?;
+    app.press("role:tab[/^Worktrees/]")?;
+    app.wait(Duration::from_millis(300))?;
+    expect(&app, "label:wt, 2 worktrees, collapsed", true, "Filter branches leaves the worktrees' closes alone");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}
+
+/// The views under the list `selector`, and its leaf rows (labels matching
+/// `leaf`).
+fn views_under(app: &Headless, selector: &str) -> Result<usize, String> {
+    let top = app.screen().id(selector)?;
+    let nodes = app.screen().layout_nodes();
+    let parent: std::collections::HashMap<_, _> = nodes.iter().map(|n| (n.id, n.parent)).collect();
+    Ok(nodes
+        .iter()
+        .filter(|n| {
+            let mut at = n.parent;
+            loop {
+                if at == top {
+                    return true;
+                }
+                match parent.get(&at) {
+                    Some(&p) if p != at => at = p,
+                    _ => return false,
+                }
+            }
+        })
+        .count())
+}
+
+#[test]
+fn a_leaf_row_of_a_tree_is_a_few_views() -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let base = base("views");
+    let dir = base.join("tags");
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "First"]);
+    let refs = (0..400).map(|i| format!("create refs/tags/t{i:03} HEAD")).collect::<Vec<_>>().join("\n") + "\n";
+    let mut child = Command::new("git").arg("-C").arg(&dir).args(["update-ref", "--stdin"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), refs.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    let mut app = start(&[&dir], "{}", false)?;
+    app.wait_for_within("label:Tags (400)", WAIT)?;
+    app.press("label:Tags (400)")?;
+    app.wait_for_within("label:t000, tag", WAIT)?;
+    app.wait(Duration::from_millis(300))?;
+    let leaves = app.screen().count("label:/^t\\d{3}, tag$/")?;
+    let views = views_under(&app, "role:tree[Tags]")?;
+    let per = views as f32 / leaves as f32;
+    eprintln!("TAGS: {views} views for {leaves} leaf rows ({per:.2} a row)");
+    assert!(leaves > 0, "rows are made");
+    // 0.1.48's flat tag row: the list's cell, the menu's wrapper, the row,
+    // its glyph, its name and its dot (6). 0.1.51 made 9: a view of the
+    // cell's own, and the name split in a view of two texts.
+    assert!(per <= 6.5, "a leaf row is about 0.1.48's views: {per:.2}");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}

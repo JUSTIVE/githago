@@ -20,6 +20,16 @@ pub enum RefTree {
     Worktrees,
 }
 
+impl RefTree {
+    /// The lists under `Store::filter` (Worktrees has its own query).
+    pub const BRANCHES: [RefTree; 3] = [RefTree::Local, RefTree::Remote, RefTree::Tags];
+
+    /// Its place in a per-list array (`SidebarState::folders`).
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// One row of the flattened tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefRow {

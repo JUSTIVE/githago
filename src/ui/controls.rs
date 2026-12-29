@@ -1377,37 +1377,54 @@ fn row_of_sidebar(
             }
         }));
     let row = match tree {
-        Some((depth, from)) => row
-            .pl(move || px(t::zf(6.0 + TREE_STEP * depth.get() as f32)))
-            // A button, as the sidebar's rows have been (the app's tests and
-            // the platform's presses find them so), at its depth.
-            .accessibility_level(move || depth.get() as u32 + 1)
-            .child(
-                view()
-                    .flex_1()
+        Some((depth, from)) => {
+            // The folder part (muted) and the name; most rows have no
+            // folder part, and show the name alone, as a flat row does.
+            let parts = computed(move || {
+                label.with(|l| {
+                    let (prefix, name) = crate::ref_tree::split_shown(l, from.get());
+                    (SharedString::from(prefix.to_owned()), SharedString::from(name.to_owned()))
+                })
+            });
+            let has_prefix = computed(move || parts.with(|p| !p.0.is_empty()));
+            let name = move |grow: bool| {
+                let shown = Type::Body.apply(text(move || parts.with(|p| p.1.clone())));
+                let shown = if grow { shown.flex_1() } else { shown.flex_shrink(1.0) };
+                shown
                     .min_w(px(0.0))
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        Type::Body
-                            .apply(text(move || label.with(|l| SharedString::from(crate::ref_tree::split_shown(l, from.get()).0.to_owned()))))
-                            // The prefix gives way first: a long name keeps
-                            // its own ellipsis and the lane stays whole.
-                            .flex_shrink(100.0)
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_color(move || if selected() { ink() } else { theme().muted_foreground }),
+                    .truncate()
+                    .style_when(move || selected() || current(), |s| s.text_color(t::sidebar_selected_foreground))
+                    .style_when(current, |s| s.font_weight(FontWeight::MEDIUM))
+            };
+            row.pl(move || px(t::zf(6.0 + TREE_STEP * depth.get() as f32)))
+                // A button, as the sidebar's rows have been (the app's tests and
+                // the platform's presses find them so), at its depth.
+                .accessibility_level(move || depth.get() as u32 + 1)
+                .child(
+                    when(
+                        move || has_prefix.get(),
+                        move || {
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex_row()
+                                .items_center()
+                                .child(
+                                    Type::Body
+                                        .apply(text(move || parts.with(|p| p.0.clone())))
+                                        // The prefix gives way first: a long name keeps
+                                        // its own ellipsis and the lane stays whole.
+                                        .flex_shrink(100.0)
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_color(move || if selected() { ink() } else { theme().muted_foreground }),
+                                )
+                                .child(name(false))
+                        },
                     )
-                    .child(
-                        Type::Body
-                            .apply(text(move || label.with(|l| SharedString::from(crate::ref_tree::split_shown(l, from.get()).1.to_owned()))))
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0))
-                            .truncate()
-                            .style_when(move || selected() || current(), |s| s.text_color(t::sidebar_selected_foreground))
-                            .style_when(current, |s| s.font_weight(FontWeight::MEDIUM)),
-                    ),
-            ),
+                    .otherwise(move || name(true)),
+                )
+        }
         None => row.child(
             Type::Body
                 .apply(text(move || label.get()))
