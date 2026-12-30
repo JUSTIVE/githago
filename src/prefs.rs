@@ -433,7 +433,7 @@ impl Prefs {
 /// The key `id` has now, as a hint writes it (`⇧⌘F`); `None` when it has
 /// none (tracked: a tooltip that follows the keymap).
 pub fn shortcut_label(id: CommandId) -> Option<String> {
-    prefs().keymap.with(|k| k.first(id)).map(keymap::label)
+    prefs().keymap.with(|k| k.first(id)).map(keymap::chord_label)
 }
 
 /// `words` and the key of `id` in parentheses (`Fetch (⇧⌘F)`), or the words

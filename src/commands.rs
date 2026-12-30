@@ -179,7 +179,7 @@ impl MenuState {
         if self.recording {
             return None;
         }
-        self.keymap.first(id).filter(|k| carried_by_menu(*k)).map(crate::keymap::binding)
+        self.keymap.first(id).and_then(crate::keymap::Chord::single).filter(|k| carried_by_menu(*k)).map(crate::keymap::binding)
     }
 
     /// A key no command of the keymap owns (Settings…, Close).

@@ -206,6 +206,7 @@ pub(super) fn step_keys(keys: Memo<Vec<String>>, at: impl Fn() -> Option<usize> 
     for (key, by) in [("down", 1_isize), ("up", -1)] {
         let focus = focus.clone();
         on_key_with(key, keys_of, move |_| {
+            super::keys::cancel();
             let n = keys.with_untracked(Vec::len);
             if n == 0 {
                 return;

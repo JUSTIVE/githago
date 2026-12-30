@@ -1883,6 +1883,14 @@ fn commit_list(
     };
     // A page: the rows wholly in view, less one kept for context.
     let page = move || visible.with(|v| v.map_or(10, |(a, b)| (b - a).max(1))) as isize;
+    // A selection that moved any way but a chord's (a click, a search) ends
+    // a waiting `g`.
+    effect(move || {
+        store.selected_commit.with(|_| ());
+        super::keys::cancel();
+    });
+    // A half page (d, u): half the rows in view, at least one.
+    let half = move || visible.with(|v| v.map_or(5, |(a, b)| (b - a).div_ceil(2).max(1))) as isize;
     // The same, tracked: the history binds its keys only while it is
     // browsing, so the file view's and the diff's keys on the same
     // combinations are never under a newer binding of the history's
@@ -1916,6 +1924,8 @@ fn commit_list(
     bind_step(CommandId::HistoryPrevious, std::rc::Rc::new(move || store.step_selection(-1)));
     bind(CommandId::HistoryPageDown, std::rc::Rc::new(move || store.step_selection(page())));
     bind(CommandId::HistoryPageUp, std::rc::Rc::new(move || store.step_selection(-page())));
+    bind(CommandId::HistoryHalfPageDown, std::rc::Rc::new(move || store.step_selection(half())));
+    bind(CommandId::HistoryHalfPageUp, std::rc::Rc::new(move || store.step_selection(-half())));
     bind(CommandId::HistoryLast, std::rc::Rc::new(move || store.select_end(true)));
     let first = move || {
         store.select_end(false);

@@ -105,7 +105,7 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
             // The keymap's first key, as the palette shows it (a key with no
             // Command or Control too, which the menu leaves to the window).
             let key = commands::id_of(command).and_then(|id| prefs.keymap.with_untracked(|k| k.first(id)));
-            let shortcut = key.map(keymap::binding);
+            let shortcut = key.and_then(keymap::Chord::single).map(keymap::binding);
             b.entries.push(Entry {
                 id: format!("command:{command:?}"),
                 kind: Some(Kind::Command),
@@ -116,7 +116,7 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
             b.acts.push(Act::Command(command));
             b.rows.push(PaletteRow {
                 detail: menu.title.into(),
-                trailing: key.map(keymap::label).unwrap_or_default().into(),
+                trailing: key.map(keymap::chord_label).unwrap_or_default().into(),
                 ..PaletteRow::default()
             });
             b.enabled.push(enabled);
@@ -145,7 +145,7 @@ fn build(ws: Workspace, prefs: Prefs) -> Built {
             detail: detail.into(),
             trailing: CommandId::tab(n)
                 .and_then(|id| prefs.keymap.with_untracked(|k| k.first(id)))
-                .map(keymap::label)
+                .map(keymap::chord_label)
                 .unwrap_or_default()
                 .into(),
             verb: "Show".into(),

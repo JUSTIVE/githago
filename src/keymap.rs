@@ -72,6 +72,69 @@ pub struct Row {
     pub defaults: &'static [&'static str],
 }
 
+/// How long a sequence waits for its second key (the `g` of `g g`).
+pub const SEQUENCE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a command's key is: one keystroke, or two in a row (`g g`, written
+/// with a space). The first of a sequence does nothing alone; the second
+/// must come within [`SEQUENCE_WAIT`] with no other binding's key between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub first: Keystroke,
+    pub then: Option<Keystroke>,
+}
+
+impl From<Keystroke> for Chord {
+    fn from(first: Keystroke) -> Self {
+        Chord { first, then: None }
+    }
+}
+
+impl Chord {
+    /// The keystroke when it is just one.
+    pub fn single(self) -> Option<Keystroke> {
+        self.then.is_none().then_some(self.first)
+    }
+
+    pub fn is_sequence(self) -> bool {
+        self.then.is_some()
+    }
+
+    /// The keystrokes it presses, in order.
+    pub fn keys(self) -> impl Iterator<Item = Keystroke> {
+        std::iter::once(self.first).chain(self.then)
+    }
+
+    /// Whether the two want a keystroke in common (a key can have only one
+    /// owner in a scope: the first and the second of a sequence are both
+    /// its own).
+    pub fn overlaps(self, other: Chord) -> bool {
+        self.keys().any(|k| other.keys().any(|o| o == k))
+    }
+
+    /// From its text: one keystroke, or two separated by a space.
+    ///
+    /// # Errors
+    ///
+    /// Why the text is not a key.
+    pub fn parse(text: &str) -> Result<Chord, String> {
+        let mut parts = text.split_whitespace();
+        let (Some(first), then, None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err("expected one key, or two separated by a space".to_owned());
+        };
+        Ok(Chord { first: parse_key(first)?, then: then.map(parse_key).transpose()? })
+    }
+}
+
+impl std::fmt::Display for Chord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.then {
+            Some(then) => write!(f, "{} {then}", self.first),
+            None => write!(f, "{}", self.first),
+        }
+    }
+}
+
 macro_rules! commands {
     ($($var:ident => ($id:literal, $label:literal, $group:ident, $scope:ident, [$($key:literal),*])),* $(,)?) => {
         /// A command that has keys. The order is the page's.
@@ -144,8 +207,10 @@ commands! {
     HistoryPrevious => ("history.previous", "Previous Commit", History, History, ["up"]),
     HistoryPageDown => ("history.page-down", "Page Down", History, History, ["pagedown"]),
     HistoryPageUp => ("history.page-up", "Page Up", History, History, ["pageup"]),
-    HistoryFirst => ("history.first", "First Commit", History, History, ["mod+up", "home"]),
-    HistoryLast => ("history.last", "Last Commit", History, History, ["mod+down", "end"]),
+    HistoryHalfPageDown => ("history.half-page-down", "Half Page Down", History, History, ["d"]),
+    HistoryHalfPageUp => ("history.half-page-up", "Half Page Up", History, History, ["u"]),
+    HistoryFirst => ("history.first", "First Commit", History, History, ["mod+up", "home", "g g"]),
+    HistoryLast => ("history.last", "Last Commit", History, History, ["mod+down", "end", "shift+g"]),
     HistoryOpenDetails => ("history.open-details", "Open Commit's Files", History, History, ["enter"]),
     HistoryWholeDiff => ("history.whole-diff", "Show Whole Diff", History, History, ["space"]),
     HistoryDropStash => ("history.drop-stash", "Drop Stash…", History, History, ["mod+backspace"]),
@@ -201,8 +266,8 @@ impl CommandId {
     /// # Panics
     ///
     /// On a default of the table that is not a key (the tests parse them all).
-    pub fn defaults(self) -> Vec<Keystroke> {
-        self.row().defaults.iter().map(|k| parse_key(k).unwrap_or_else(|e| panic!("{}: {e}", self.id()))).collect()
+    pub fn defaults(self) -> Vec<Chord> {
+        self.row().defaults.iter().map(|k| Chord::parse(k).unwrap_or_else(|e| panic!("{}: {e}", self.id()))).collect()
     }
 }
 
@@ -274,8 +339,25 @@ pub fn label(k: Keystroke) -> String {
 }
 
 /// The keys as one label (`⌘↑ Home`), or `None` for no key.
-pub fn labels(keys: &[Keystroke]) -> String {
-    if keys.is_empty() { "None".to_owned() } else { keys.iter().map(|k| label(*k)).collect::<Vec<_>>().join(" ") }
+pub fn labels(keys: &[Chord]) -> String {
+    if keys.is_empty() { "None".to_owned() } else { keys.iter().map(|k| chord_label(*k)).collect::<Vec<_>>().join(" ") }
+}
+
+/// A chord as menus and hints show it: a sequence's keys joined by an arrow
+/// (`G→G`).
+pub fn chord_label(c: Chord) -> String {
+    match c.then {
+        Some(then) => format!("{}→{}", label(c.first), label(then)),
+        None => label(c.first),
+    }
+}
+
+/// How a screen reader says a chord: a sequence's keys one after the other.
+pub fn chord_spoken(c: Chord) -> String {
+    match c.then {
+        Some(then) => format!("{}, then {}", spoken(c.first), spoken(then)),
+        None => spoken(c.first),
+    }
 }
 
 /// How a screen reader says the key (`Shift Command F`).
@@ -315,8 +397,8 @@ pub fn spoken(k: Keystroke) -> String {
 }
 
 /// The keys spoken, `Command K` and `Home`, or `no shortcut`.
-pub fn spoken_all(keys: &[Keystroke]) -> String {
-    if keys.is_empty() { "no shortcut".to_owned() } else { keys.iter().map(|k| spoken(*k)).collect::<Vec<_>>().join(", ") }
+pub fn spoken_all(keys: &[Chord]) -> String {
+    if keys.is_empty() { "no shortcut".to_owned() } else { keys.iter().map(|k| chord_spoken(*k)).collect::<Vec<_>>().join(", ") }
 }
 
 /// The key a pressed `code` (the DOM's physical key names, which `KeyEvent`
@@ -472,8 +554,20 @@ pub fn blocked(k: Keystroke, scope: Scope) -> Option<String> {
     k.reserved(Os::MacOs).and_then(|_| says("macOS keeps it"))
 }
 
+/// [`blocked`] for each keystroke of a chord.
+pub fn blocked_chord(c: Chord, scope: Scope) -> Option<String> {
+    c.keys().find_map(|k| blocked(k, scope))
+}
+
 /// A note for a binding that works, with what to know about it.
-pub fn note_for(id: CommandId, k: Keystroke) -> Option<String> {
+pub fn note_for(id: CommandId, chord: impl Into<Chord>) -> Option<String> {
+    let chord: Chord = chord.into();
+    if chord.is_sequence() {
+        let typed = chord.keys().all(|k| !k.modifiers.cmd && !k.modifiers.ctrl && !matches!(k.key, Key::F(_)));
+        return (id.scope() == Scope::Global && typed)
+            .then(|| format!("{} alone works only while you aren't typing in a field.", chord_label(chord)));
+    }
+    let k = chord.first;
     let m = k.modifiers;
     // Undo and Redo moved off their keys: the Edit menu still gives those
     // to a text field while it is edited.
@@ -482,9 +576,9 @@ pub fn note_for(id: CommandId, k: Keystroke) -> Option<String> {
         CommandId::Redo => Some(("redoes", id.defaults())),
         _ => None,
     } && let Some(old) = was.1.first().copied()
-        && old != k
+        && old != chord
     {
-        return Some(format!("{} still {} typing in text fields.", label(old), was.0));
+        return Some(format!("{} still {} typing in text fields.", chord_label(old), was.0));
     }
     if id.scope() == Scope::Global && !m.cmd && !m.ctrl && !matches!(k.key, Key::F(_)) {
         return Some(format!("{} alone works only while you aren't typing in a field.", label(k)));
@@ -495,7 +589,7 @@ pub fn note_for(id: CommandId, k: Keystroke) -> Option<String> {
 /// The keys of the commands: the defaults, with the user's changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap {
-    keys: BTreeMap<CommandId, Vec<Keystroke>>,
+    keys: BTreeMap<CommandId, Vec<Chord>>,
 }
 
 impl Default for Keymap {
@@ -511,19 +605,23 @@ pub struct Clash {
 }
 
 impl Keymap {
-    pub fn keys_of(&self, id: CommandId) -> &[Keystroke] {
+    pub fn keys_of(&self, id: CommandId) -> &[Chord] {
         self.keys.get(&id).map_or(&[], Vec::as_slice)
     }
 
     /// The key the menu shows.
-    pub fn first(&self, id: CommandId) -> Option<Keystroke> {
+    pub fn first(&self, id: CommandId) -> Option<Chord> {
         self.keys_of(id).first().copied()
     }
 
     /// The command holding `k` among those that would clash with a binding
     /// of `scope`, other than `except`.
-    pub fn owner(&self, k: Keystroke, scope: Scope, except: Option<CommandId>) -> Option<CommandId> {
-        CommandId::ALL.iter().copied().find(|c| Some(*c) != except && c.scope().overlaps(scope) && self.keys_of(*c).contains(&k))
+    pub fn owner(&self, k: impl Into<Chord>, scope: Scope, except: Option<CommandId>) -> Option<CommandId> {
+        let k: Chord = k.into();
+        CommandId::ALL
+            .iter()
+            .copied()
+            .find(|c| Some(*c) != except && c.scope().overlaps(scope) && self.keys_of(*c).iter().any(|e| e.overlaps(k)))
     }
 
     pub fn is_changed(&self, id: CommandId) -> bool {
@@ -539,7 +637,8 @@ impl Keymap {
     /// # Errors
     ///
     /// A key another command holds is a clash.
-    pub fn assign(&mut self, id: CommandId, k: Keystroke) -> Result<(), Clash> {
+    pub fn assign(&mut self, id: CommandId, k: impl Into<Chord>) -> Result<(), Clash> {
+        let k: Chord = k.into();
         if let Some(with) = self.owner(k, id.scope(), Some(id)) {
             return Err(Clash { with });
         }
@@ -549,13 +648,14 @@ impl Keymap {
 
     /// Gives `id` the one key `k`, taking it from whichever command holds
     /// it (it keeps its other keys); the commands that lost it.
-    pub fn replace(&mut self, id: CommandId, k: Keystroke) -> Vec<CommandId> {
+    pub fn replace(&mut self, id: CommandId, k: impl Into<Chord>) -> Vec<CommandId> {
+        let k: Chord = k.into();
         let mut lost = Vec::new();
         for c in CommandId::ALL {
             if *c != id && c.scope().overlaps(id.scope()) {
                 let keys = self.keys.entry(*c).or_default();
-                if keys.contains(&k) {
-                    keys.retain(|x| *x != k);
+                if keys.iter().any(|x| x.overlaps(k)) {
+                    keys.retain(|x| !x.overlaps(k));
                     lost.push(*c);
                 }
             }
@@ -577,8 +677,8 @@ impl Keymap {
             for c in CommandId::ALL {
                 if *c != id && c.scope().overlaps(id.scope()) {
                     let keys = self.keys.entry(*c).or_default();
-                    if keys.contains(&k) {
-                        keys.retain(|x| *x != k);
+                    if keys.iter().any(|x| x.overlaps(k)) {
+                        keys.retain(|x| !x.overlaps(k));
                         lost.push(*c);
                     }
                 }
@@ -660,7 +760,7 @@ pub fn parse(text: &str) -> Parsed {
     }
     entries.sort_by_key(|(c, _)| *c);
     let mut keymap = Keymap::default();
-    let mut claimed: Vec<(Keystroke, CommandId)> = Vec::new();
+    let mut claimed: Vec<(Chord, CommandId)> = Vec::new();
     for (id, v) in entries {
         let name = id.label();
         let texts: Option<Vec<String>> = match v {
@@ -674,18 +774,18 @@ pub fn parse(text: &str) -> Parsed {
             continue;
         };
         let explicit_none = texts.is_empty();
-        let mut keys: Vec<Keystroke> = Vec::new();
+        let mut keys: Vec<Chord> = Vec::new();
         for t in texts {
-            let Ok(k) = parse_key(&t) else {
+            let Ok(k) = Chord::parse(&t) else {
                 skipped.push(format!("“{t}” for {name} isn't a key"));
                 continue;
             };
-            if blocked(k, id.scope()).is_some() {
-                skipped.push(format!("{} for {name} can't be used", label(k)));
+            if blocked_chord(k, id.scope()).is_some() {
+                skipped.push(format!("{} for {name} can't be used", chord_label(k)));
                 continue;
             }
-            if let Some((_, other)) = claimed.iter().find(|(c, o)| *c == k && o.scope().overlaps(id.scope())) {
-                skipped.push(format!("{} for {name} is already {}'s", label(k), other.label()));
+            if let Some((_, other)) = claimed.iter().find(|(c, o)| c.overlaps(k) && o.scope().overlaps(id.scope())) {
+                skipped.push(format!("{} for {name} is already {}'s", chord_label(k), other.label()));
                 continue;
             }
             if !keys.contains(&k) {
@@ -698,7 +798,7 @@ pub fn parse(text: &str) -> Parsed {
         for k in &keys {
             for c in CommandId::ALL {
                 if *c != id && c.scope().overlaps(id.scope()) {
-                    keymap.keys.entry(*c).or_default().retain(|x| x != k);
+                    keymap.keys.entry(*c).or_default().retain(|x| !x.overlaps(*k));
                 }
             }
             claimed.push((*k, id));
@@ -802,7 +902,7 @@ pub fn file_beside(settings: &Path) -> std::path::PathBuf {
 /// Whether the group's rows or the fixed row match `query` (a space
 /// separates words, all of which must match): the label, the group, the keys'
 /// glyphs, their canonical text, or a modifier word the keys hold.
-pub fn matches(query: &str, label_text: &str, group: &str, keys: &[Keystroke]) -> bool {
+pub fn matches(query: &str, label_text: &str, group: &str, keys: &[Chord]) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
@@ -811,7 +911,7 @@ pub fn matches(query: &str, label_text: &str, group: &str, keys: &[Keystroke]) -
         if label_text.to_lowercase().contains(word) || group.to_lowercase().contains(word) {
             return true;
         }
-        keys.iter().any(|k| {
+        keys.iter().flat_map(|c| c.keys()).any(|k| {
             let m = k.modifiers;
             let by_modifier = match word {
                 "cmd" | "command" => m.cmd,
@@ -820,7 +920,7 @@ pub fn matches(query: &str, label_text: &str, group: &str, keys: &[Keystroke]) -
                 "ctrl" | "control" => m.ctrl,
                 _ => false,
             };
-            by_modifier || label(*k).to_lowercase().contains(word) || k.to_string().contains(word)
+            by_modifier || label(k).to_lowercase().contains(word) || k.to_string().contains(word)
         })
     })
 }
@@ -833,13 +933,17 @@ mod tests {
         parse_key(s).unwrap()
     }
 
+    fn chord(s: &str) -> Chord {
+        Chord::parse(s).unwrap()
+    }
+
     #[test]
     fn every_default_parses_is_not_blocked_and_clashes_nowhere_in_its_scope() {
         let km = Keymap::default();
         for c in CommandId::ALL {
             for k in km.keys_of(*c) {
-                assert_eq!(blocked(*k, c.scope()), None, "{} {}", c.id(), label(*k));
-                assert_eq!(km.owner(*k, c.scope(), Some(*c)), None, "{} clashes on {}", c.id(), label(*k));
+                assert_eq!(blocked_chord(*k, c.scope()), None, "{} {}", c.id(), chord_label(*k));
+                assert_eq!(km.owner(*k, c.scope(), Some(*c)), None, "{} clashes on {}", c.id(), chord_label(*k));
             }
         }
         let ids: std::collections::HashSet<_> = CommandId::ALL.iter().map(|c| c.id()).collect();
@@ -853,7 +957,7 @@ mod tests {
         let mut km = Keymap::default();
         assert_eq!(km.assign(CommandId::Fetch, key("cmd+shift+p")), Err(Clash { with: CommandId::Pull }));
         assert_eq!(km.assign(CommandId::Fetch, key("cmd+j")), Ok(()));
-        assert_eq!(km.first(CommandId::Fetch), Some(key("cmd+j")));
+        assert_eq!(km.first(CommandId::Fetch), Some(chord("cmd+j")));
         // A global key clashes with a history one of the same key.
         assert_eq!(km.assign(CommandId::Fetch, key("down")), Err(Clash { with: CommandId::HistoryNext }));
     }
@@ -865,7 +969,7 @@ mod tests {
         assert_eq!(label(key("alt+mod+f")), "⌥⌘F");
         assert_eq!(label(key("mod+home")), "⌘Home");
         assert_eq!(labels(&[]), "None");
-        assert_eq!(labels(&CommandId::HistoryFirst.defaults()), "⌘↑ Home");
+        assert_eq!(labels(&CommandId::HistoryFirst.defaults()), "⌘↑ Home G→G");
         assert_eq!(spoken(key("mod+shift+f")), "Shift Command F");
         assert_eq!(spoken(key("ctrl+alt+shift+cmd+p")), "Control Option Shift Command P");
         assert_eq!(spoken(key("mod+backspace")), "Command Delete");
@@ -880,7 +984,7 @@ mod tests {
         assert_eq!(binding(key("cmd+=")), "mod+=");
         assert_eq!(binding(key("f5")), "f5");
         for c in CommandId::ALL {
-            for k in c.defaults() {
+            for k in c.defaults().into_iter().flat_map(Chord::keys) {
                 assert!(nsh_core::keymap::Keystroke::parse_with(&binding(k), true).is_ok_and(|p| p == k), "{}", c.id());
             }
         }
@@ -958,7 +1062,7 @@ mod tests {
         let two = "{ \"history.first\": [\"cmd+up\", \"home\"], \"view.zoom-in\": \"Mod+Plus\" }";
         let Parsed::Keys { keymap, skipped } = parse(two) else { panic!() };
         assert!(skipped.is_empty());
-        assert_eq!(keymap.keys_of(CommandId::ZoomIn), [key("cmd+=")]);
+        assert_eq!(keymap.keys_of(CommandId::ZoomIn), [chord("cmd+=")]);
     }
 
     #[test]
@@ -980,8 +1084,8 @@ mod tests {
         assert!(skipped.iter().any(|s| s == "⌘J for Stash Changes… is already New Branch…'s"), "{skipped:?}");
         assert_eq!(keymap.keys_of(CommandId::Fetch), CommandId::Fetch.defaults(), "default kept");
         assert_eq!(keymap.keys_of(CommandId::Push), CommandId::Push.defaults());
-        assert_eq!(keymap.keys_of(CommandId::NewBranch), [key("cmd+j")]);
-        assert_eq!(keymap.keys_of(CommandId::Stash), [key("cmd+u")]);
+        assert_eq!(keymap.keys_of(CommandId::NewBranch), [chord("cmd+j")]);
+        assert_eq!(keymap.keys_of(CommandId::Stash), [chord("cmd+u")]);
     }
 
     #[test]
@@ -989,7 +1093,7 @@ mod tests {
         let Parsed::Keys { keymap, skipped } = parse(r#"{ "view.command-palette": "shift+cmd+p" }"#) else { panic!() };
         assert!(skipped.is_empty());
         assert!(keymap.keys_of(CommandId::Pull).is_empty());
-        assert_eq!(keymap.first(CommandId::Palette), Some(key("cmd+shift+p")));
+        assert_eq!(keymap.first(CommandId::Palette), Some(chord("cmd+shift+p")));
     }
 
     #[test]
@@ -1010,7 +1114,7 @@ mod tests {
 
     #[test]
     fn search_finds_by_name_group_glyphs_and_modifier_words() {
-        let pull = [key("cmd+shift+p")];
+        let pull = [chord("cmd+shift+p")];
         assert!(matches("pull", "Pull", "Repository", &pull));
         assert!(matches("repository", "Pull", "Repository", &pull));
         assert!(matches("⇧⌘P", "Pull", "Repository", &pull));
@@ -1035,5 +1139,50 @@ mod tests {
         assert_eq!(found, text);
         assert_eq!(keymap, km);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_sequence_is_two_keys_with_a_space_and_claims_both() {
+        let gg = chord("g g");
+        assert_eq!(gg.to_string(), "g g");
+        assert_eq!(chord_label(gg), "G→G");
+        assert_eq!(chord_spoken(gg), "G, then G");
+        assert!(gg.is_sequence() && gg.single().is_none());
+        assert!(Chord::parse("g g g").is_err() && Chord::parse("").is_err());
+        // The first and the second are both its own in the scope.
+        let km = Keymap::default();
+        assert_eq!(km.owner(key("g"), Scope::History, None), Some(CommandId::HistoryFirst));
+        assert_eq!(km.owner(chord("x g"), Scope::History, None), Some(CommandId::HistoryFirst));
+        assert_eq!(km.owner(key("g"), Scope::Diff, None), None);
+        // The diff's u is not the history's half page up.
+        assert_eq!(km.keys_of(CommandId::DiffUnstage), [chord("u")]);
+        assert_eq!(km.keys_of(CommandId::HistoryHalfPageUp), [chord("u")]);
+        assert_eq!(km.keys_of(CommandId::HistoryLast).last(), Some(&chord("shift+g")));
+        let mut km = Keymap::default();
+        assert_eq!(km.assign(CommandId::Fetch, chord("cmd+j")), Ok(()));
+        assert_eq!(km.assign(CommandId::HistoryNext, chord("d u")), Err(Clash { with: CommandId::HistoryHalfPageDown }));
+    }
+
+    #[test]
+    fn a_sequence_round_trips_through_the_file() {
+        let Parsed::Keys { keymap, skipped } = parse(r#"{ "history.first": ["g g", "home"], "history.last": "shift+g" }"#) else { panic!() };
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(keymap.keys_of(CommandId::HistoryFirst), [chord("g g"), chord("home")]);
+        let Parsed::Keys { keymap: again, .. } = parse(&keymap.to_json()) else { panic!() };
+        assert_eq!(again, keymap);
+        let Parsed::Keys { skipped, .. } = parse(r#"{ "history.first": "g g g" }"#) else { panic!() };
+        assert_eq!(skipped.len(), 1);
+        // Another command's first key is taken whole.
+        let Parsed::Keys { keymap, .. } = parse(r#"{ "history.next": "g d" }"#) else { panic!() };
+        assert!(keymap.keys_of(CommandId::HistoryFirst).iter().all(|c| !c.overlaps(chord("g"))));
+    }
+
+    #[test]
+    fn a_global_sequence_without_a_modifier_notes_typing() {
+        assert_eq!(
+            note_for(CommandId::Fetch, chord("g g")).as_deref(),
+            Some("G→G alone works only while you aren't typing in a field.")
+        );
+        assert_eq!(note_for(CommandId::HistoryFirst, chord("g g")), None);
     }
 }

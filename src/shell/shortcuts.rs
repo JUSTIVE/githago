@@ -173,7 +173,7 @@ impl Ctl {
             return;
         }
         let now = self.prefs.keymap.get_untracked();
-        if now.keys_of(id) == [k] {
+        if now.keys_of(id) == [keymap::Chord::from(k)] {
             self.stop_recording();
             self.line.set(None);
             return;
@@ -550,7 +550,7 @@ fn command_row(ctl: &Ctl, id: CommandId) -> View {
             if keys.is_empty() {
                 vec![KeyCell::Unbound]
             } else {
-                keys.iter().map(|k| KeyCell::Rest { label: keymap::label(*k).into(), changed: km.is_changed(id) }).collect()
+                keys.iter().map(|k| KeyCell::Rest { label: keymap::chord_label(*k).into(), changed: km.is_changed(id) }).collect()
             }
         })
     });

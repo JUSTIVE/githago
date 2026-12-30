@@ -205,8 +205,10 @@ is the page's order. **Scope** decides what conflicts (§5.4).
 | | `history.previous` | Previous Commit | `up` | History | history.rs |
 | | `history.page-down` | Page Down | `pagedown` | History | history.rs |
 | | `history.page-up` | Page Up | `pageup` | History | history.rs |
-| | `history.first` | First Commit | `mod+up`, `home` | History | history.rs |
-| | `history.last` | Last Commit | `mod+down`, `end` | History | history.rs |
+| | `history.half-page-down` | Half Page Down | `d` | History | history.rs |
+| | `history.half-page-up` | Half Page Up | `u` | History | history.rs |
+| | `history.first` | First Commit | `mod+up`, `home`, `g g` | History | history.rs |
+| | `history.last` | Last Commit | `mod+down`, `end`, `shift+g` | History | history.rs |
 | | `history.open-details` | Open Commit's Files | `enter` | History | history.rs |
 | | `history.whole-diff` | Show Whole Diff | `space` | History | history.rs |
 | | `history.drop-stash` | Drop Stash… | `mod+backspace` | History | history.rs |
@@ -232,6 +234,17 @@ is the page's order. **Scope** decides what conflicts (§5.4).
 | Open a Row's Menu | ⌃↩ | Navigation |
 | Remove a Sidebar Row | ⌘⌫ | Navigation (in the sidebar list) |
 | Move in a List | ↑ ↓ (and ← → in the sidebar divider) | Navigation (lists with the keyboard) |
+
+The vim keys `g g`, `G`, `d` and `u` are history bindings (Move, not delete
+or undo: `d` and `u` move the selection half the rows in view, at least
+one, as less does). A key may be a sequence of two keystrokes written with
+a space (`"g g"` in `keymap.json`, shown `G→G`): the first does nothing but
+wait up to one second; the second runs the command; another bound key or the
+time cancels. Both keys of a sequence belong to its command in its scope, so
+`g g` and `g d` cannot both exist. The recorder records single keystrokes
+only; sequences are written in `keymap.json`. Like every bare key they fire
+only while no field is being typed in. Follow-up, not done: the same keys
+in the commit's file list and other keyboard lists.
 
 The in-list keys stay fixed: the file lists' ↑ ↓ ⇞ ⇟ Home End, a list's
 Return, the page list's and segments' arrows, and the sidebar divider's

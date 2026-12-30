@@ -228,13 +228,13 @@ pub fn menu_bar() {
         for id in CommandId::ALL {
             let Some(command) = commands::command_of(*id) else { continue };
             for (n, k) in keymap.keys_of(*id).iter().enumerate() {
-                if desktop && n == 0 && commands::carried_by_menu(*k) {
+                if desktop && n == 0 && k.single().is_some_and(commands::carried_by_menu) {
                     continue;
                 }
                 // ⌘G held steps on each auto-repeat (a held step lands at once).
                 let repeat = matches!(command, Command::FindNext | Command::FindPrevious);
                 let options = KeyOptions { when: commands::when_of(*id), repeat, ..KeyOptions::default() };
-                on_key_with(&crate::keymap::binding(*k), options, move |_| {
+                super::keys::bind_chord(*k, options, move || {
                     let menus = untracked(|| commands::menu_bar(&state(ws, prefs)));
                     if commands::enabled(&menus, command) {
                         run(ws, prefs, command);
