@@ -1,13 +1,14 @@
 [package]
 name = "githago"
 description = "A native git client on Native Shell (nsh)."
-version = "0.1.57"
+version = "0.1.58"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
 publish = false
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Longbridge's Native Shell (https://nsh.dev): native AppKit views on macOS.
 nsh-core = { version = "0.11.0", features = ["svg"] }
 nsh-base = "0.11.0"

@@ -6,7 +6,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::git::{Change, Commit, CommitDetail, DiffSource, FileChange};
-use crate::shell::history::format_date;
+use crate::shell::history::format_date_time;
 use crate::store::{FileView, Load, Store, store};
 use crate::ui::controls::{
     FolderRow, Size, Tone, Variant, avatar, button, check_row, fact_line, file_lines_bound, file_row_at, folder_row_bound, icon_button,
@@ -769,7 +769,7 @@ fn commit_head(store: Store, in_file: bool, commit: &Commit, title: impl Fn() ->
                         .flex_1()
                         .min_w(px(0.0))
                         .child(Type::Heading.apply(text(commit.author.clone())).truncate())
-                        .child(Type::Meta.apply(text(format!("authored {}", format_date(commit.time))))),
+                        .child(Type::Meta.apply(text(format!("authored {}", format_date_time(commit.time))))),
                 ),
         )
         .child(parents(store, in_file, commit))

@@ -295,8 +295,41 @@ fn text_part<V: nsh_core::element::Element>(v: V, enter: Option<Parts>) -> V {
     }
 }
 
-/// `YYYY-MM-DD` of a Unix time, in UTC.
+/// `YYYY-MM-DD` of a Unix time, in the local time zone.
 pub fn format_date(secs: i64) -> String {
+    format_date_at(secs, local_offset(secs))
+}
+
+/// `YYYY-MM-DD HH:MM` (24 h) of a Unix time, in the local time zone.
+pub fn format_date_time(secs: i64) -> String {
+    format_date_time_at(secs, local_offset(secs))
+}
+
+/// The local time zone's offset from UTC at `secs`, in seconds (daylight
+/// saving included); 0 when it can't be told.
+fn local_offset(secs: i64) -> i64 {
+    use chrono::{Offset, TimeZone};
+    chrono::Local
+        .timestamp_opt(secs, 0)
+        .earliest()
+        .map_or(0, |t| i64::from(t.offset().fix().local_minus_utc()))
+}
+
+/// `YYYY-MM-DD` of `secs` shifted by `offset` seconds.
+fn format_date_at(secs: i64, offset: i64) -> String {
+    let (y, m, d) = civil(secs + offset);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `YYYY-MM-DD HH:MM` of `secs` shifted by `offset` seconds.
+fn format_date_time_at(secs: i64, offset: i64) -> String {
+    let local = secs + offset;
+    let of_day = local.rem_euclid(86_400);
+    format!("{} {:02}:{:02}", format_date_at(secs, offset), of_day / 3600, of_day % 3600 / 60)
+}
+
+/// The year, month and day of a Unix time read as UTC.
+fn civil(secs: i64) -> (i64, i64, i64) {
     // Howard Hinnant's days-to-civil.
     let z = secs.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -307,7 +340,7 @@ pub fn format_date(secs: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
+    (y, m, d)
 }
 
 /// What one history row shows, computed once per row (a memo): its
@@ -3063,7 +3096,7 @@ const SEARCH_SLOW: Duration = Duration::from_millis(motion::REVEAL_DELAY as u64)
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, SUMMARY_MIN, Styled, format_date, grip_frame, resolve_cols, wip_clear};
+    use super::{Edge, SUMMARY_MIN, Styled, format_date_at, format_date_time_at, grip_frame, resolve_cols, wip_clear};
     use crate::graph::layout_kinds;
     use crate::settings::{AuthorDisplay, HistoryColumns};
 
@@ -3115,9 +3148,21 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(format_date(0), "1970-01-01");
-        assert_eq!(format_date(951_782_400), "2000-02-29");
-        assert_eq!(format_date(1_796_049_487), "2026-11-30");
+        assert_eq!(format_date_at(0, 0), "1970-01-01");
+        assert_eq!(format_date_at(951_782_400, 0), "2000-02-29");
+        assert_eq!(format_date_at(1_796_049_487, 0), "2026-11-30");
+    }
+
+    /// The date and time follow the local offset: a commit at 23:30 UTC is
+    /// the next morning in Seoul (+9) and still that evening in New York (-5).
+    #[test]
+    fn dates_in_a_time_zone() {
+        let late = 1_798_414_200; // 2026-12-27 23:30 UTC
+        assert_eq!(format_date_time_at(late, 0), "2026-12-27 23:30");
+        assert_eq!(format_date_time_at(late, 9 * 3600), "2026-12-28 08:30");
+        assert_eq!(format_date_at(late, 9 * 3600), "2026-12-28");
+        assert_eq!(format_date_time_at(late, -5 * 3600), "2026-12-27 18:30");
+        assert_eq!(format_date_time_at(-60, 0), "1969-12-31 23:59");
     }
 
     /// A12: the grips (header and body) show the column-resize cursor, not

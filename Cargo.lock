@@ -756,8 +756,9 @@ dependencies = [
 
 [[package]]
 name = "githago"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
+ "chrono",
  "log",
  "nsh-base",
  "nsh-core",
