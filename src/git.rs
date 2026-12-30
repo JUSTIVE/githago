@@ -2843,7 +2843,9 @@ pub mod probe {
     }
 
     static COUNTS: Mutex<BTreeMap<PathBuf, Count>> = Mutex::new(BTreeMap::new());
-    static LANES: Mutex<BTreeMap<PathBuf, Vec<(String, u8)>>> = Mutex::new(BTreeMap::new());
+    /// Each listed commit's id, lane and lead's faint line, by folder.
+    type Laid = Vec<(String, u8, bool)>;
+    static LANES: Mutex<BTreeMap<PathBuf, Laid>> = Mutex::new(BTreeMap::new());
 
     fn key(dir: &Path) -> PathBuf {
         std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
@@ -2887,14 +2889,22 @@ pub mod probe {
     /// The graph's rows of the repository at `dir` were laid out: the first
     /// rows' ids and lanes are kept (docs/design/branch-lead-lane.md).
     pub(crate) fn graph_lanes<'a>(dir: &Path, ids: impl Iterator<Item = &'a str>, rows: &[crate::graph::Row]) {
-        let lanes: Vec<(String, u8)> = ids.zip(rows).take(2000).map(|(id, r)| (id.to_owned(), r.lane)).collect();
+        let lanes: Laid = ids.zip(rows).take(2000).map(|(id, r)| (id.to_owned(), r.lane, r.lead_ghost)).collect();
         LANES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key(dir), lanes);
     }
 
     /// Each listed commit's id and lane in the last layout of `dir` (up to
     /// the first 2,000 rows).
     pub fn lanes_of(dir: &Path) -> Vec<(String, u8)> {
-        LANES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key(dir)).cloned().unwrap_or_default()
+        let lanes = LANES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        lanes.get(&key(dir)).map(|l| l.iter().map(|(id, lane, _)| (id.clone(), *lane)).collect()).unwrap_or_default()
+    }
+
+    /// The listed commits of `dir`'s last layout whose rows carry the
+    /// lead's faint line (docs/design/branch-lead-lane.md, section 15).
+    pub fn lead_ghosts_of(dir: &Path) -> Vec<String> {
+        let lanes = LANES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        lanes.get(&key(dir)).map(|l| l.iter().filter(|r| r.2).map(|r| r.0.clone()).collect()).unwrap_or_default()
     }
 
     /// How many times the graph's rows and inks of `dir` have been worked

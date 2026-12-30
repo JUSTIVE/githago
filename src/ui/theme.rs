@@ -537,6 +537,15 @@ pub fn lane_band(i: usize, selected: bool) -> AdaptiveColor {
     band_of(lane(i), if selected { BAND_SELECTED } else { BAND })
 }
 
+/// The lead's faint line (docs/design/branch-lead-lane.md, section 15):
+/// lane `i`'s hue at [`LANE_GHOST`], solid, so it reads as the lead's own
+/// line to come, quieter than any drawn lane and unlike a stash's dashes.
+pub fn lane_ghost(i: usize) -> AdaptiveColor {
+    band_of(lane(i), LANE_GHOST)
+}
+/// The strength of [`lane_ghost`], `(light, dark)`.
+pub const LANE_GHOST: (f32, f32) = (0.30, 0.35);
+
 /// [`lane_band`] for a stash's row: the neutral ink, not a lane's hue.
 pub fn stash_band(selected: bool) -> AdaptiveColor {
     let strength = if selected { STASH_BAND_SELECTED } else { STASH_BAND };

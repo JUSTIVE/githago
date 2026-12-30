@@ -42,6 +42,11 @@ pub struct Row {
     /// above that began at a stash and have not yet reached its base, and
     /// a stash row's own lane. They are drawn dashed.
     pub dashed: u64,
+    /// Lane 0 carries the lead's faint line here
+    /// (docs/design/branch-lead-lane.md, section 15): the row is above the
+    /// lead's tip, where lane 0 is kept empty, and the tip is listed below
+    /// it. Drawn by [`ghost`]; it changes no lane, width or mask.
+    pub lead_ghost: bool,
 }
 
 impl Row {
@@ -91,6 +96,8 @@ pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String]
     let mut dashing = 0u64;
     let mut rows = Vec::new();
     for (id, parents, stash) in commits {
+        // Lane 0 is still waiting for the lead here.
+        let waiting_lead = reserved != 0;
         let top = mask(&lanes) & !reserved;
         let from_above = dashing;
         let waiting: Vec<usize> = (0..lanes.len()).filter(|&i| lanes[i] == Some(id)).collect();
@@ -137,6 +144,9 @@ pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String]
         if lane == 0 || forks_out & 1 != 0 {
             reserved = 0;
         }
+        // The faint lead line runs through a row above the lead's line, and
+        // into the row where that line begins unless it is the first.
+        let lead_ghost = waiting_lead && (reserved != 0 || !rows.is_empty());
         let bottom = mask(&lanes) & !reserved;
         let own = bit(lane);
         // Lanes that ended here or were taken again are no longer a
@@ -156,7 +166,14 @@ pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String]
             stash,
             wip: false,
             dashed: (from_above & top) | if stash && bottom & own != 0 { own } else { 0 },
+            lead_ghost,
         });
+    }
+    if reserved != 0 {
+        // The lead is not listed: no line leads anywhere.
+        for r in &mut rows {
+            r.lead_ghost = false;
+        }
     }
     rows
 }
@@ -221,6 +238,9 @@ pub fn layout_wips<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String],
                 parents: 1,
                 wip: true,
                 dashed: (head.dashed & passing) | (above & !passing) | if passing & own == 0 { own } else { 0 },
+                // Above a row the lead's faint line runs through, it runs
+                // on through the WIP while lane 0 is free here.
+                lead_ghost: head.lead_ghost && (top | own) & 1 == 0,
                 ..Row::default()
             });
             above |= own;
@@ -438,6 +458,26 @@ pub fn strokes(row: &Row, g: Geometry) -> Vec<Stroke> {
         out.push(join(g, lane, j, false));
     }
     out
+}
+
+/// The lead's faint line in `row` at `g` (docs/design/branch-lead-lane.md,
+/// section 15), `(from, to)` down lane 0, or `None` where the row has
+/// none: from the top edge through the row, to the node's edge on the
+/// lead's tip, or, on a merge forking into the lead's line, to where its
+/// curve turns down lane 0.
+pub fn ghost(row: &Row, g: Geometry) -> Option<(P, P)> {
+    if !row.lead_ghost {
+        return None;
+    }
+    let (x, lane) = (g.x(0), row.lane as usize);
+    let end = if lane == 0 {
+        g.mid() - g.edge
+    } else if row.forks_out & 1 != 0 {
+        g.mid() + g.turn(g.x(lane) - x)
+    } else {
+        g.row_h
+    };
+    Some(((x, 0.0), (x, end)))
 }
 
 /// The curve joining the node in lane `lane` to lane `j`: from above
@@ -753,6 +793,15 @@ pub fn inks<'a>(
         }
     }
     out.push(Ink { node: 0, above: state.packed });
+    // The lead's faint line takes the ink of the line it leads to: the
+    // tip's, or that of the merge's curve forking into it. Lane 0 enters
+    // no row it runs through, so nothing else reads that ink there.
+    if let Some(last) = rows.iter().rposition(|r| r.lead_ghost) {
+        let lead = if rows[last].lane == 0 { out[last].node } else { get3(&out[last + 1].above, 0) as u8 };
+        for (ink, _) in out.iter_mut().zip(rows).filter(|(_, r)| r.lead_ghost) {
+            set3(&mut ink.above, 0, lead);
+        }
+    }
     Inks::Colored(out)
 }
 
@@ -1268,8 +1317,91 @@ mod tests {
         // The page with HEAD lands: the rows above keep their lanes.
         let more: &[(&str, &[&str])] = &[("m2", &["m1"]), ("m1", &["m0"]), ("h", &["m0"]), ("m0", &[])];
         let next = with_head(more, "h");
-        assert_eq!(&next[..2], &rows[..], "loading on moves no row above");
+        // Only the lead's faint line appears above it (section 15): no lane,
+        // mask or width moves.
+        let lanes_only: Vec<Row> = next[..2].iter().map(|r| Row { lead_ghost: false, ..*r }).collect();
+        assert_eq!(&lanes_only[..], &rows[..], "loading on moves no row above");
+        assert!(rows.iter().all(|r| !r.lead_ghost), "no faint line toward an unlisted lead");
+        assert!(next[..2].iter().all(|r| r.lead_ghost), "the faint line once it is listed");
         assert_eq!((next[2].lane, next[3].lane), (0, 0));
+    }
+
+    // ---- The lead's faint line (docs/design/branch-lead-lane.md, 15) ----
+
+    #[test]
+    fn the_faint_line_runs_down_lane_0_above_the_leads_tip_only() {
+        let rows = with_head(DIVERGED, "t2");
+        let ghosts: Vec<bool> = rows.iter().map(|r| r.lead_ghost).collect();
+        assert_eq!(ghosts, [true, true, true, false, false, false], "the rows above topic's tip, and the tip's top half");
+        let g = Geometry { pitch: 22.0, row_h: 32.0, inset: 10.0, edge: 10.0 };
+        let x = g.x(0);
+        assert_eq!(ghost(&rows[0], g), Some(((x, 0.0), (x, 32.0))), "through a row above, off its top edge");
+        assert_eq!(ghost(&rows[2], g), Some(((x, 0.0), (x, 16.0 - 10.0))), "to the tip's node edge");
+        assert_eq!(ghost(&rows[3], g), None);
+        // It changes no lane, mask or width.
+        let plain: Vec<Row> = rows.iter().map(|r| Row { lead_ghost: false, ..*r }).collect();
+        let lanes: Vec<u8> = plain.iter().map(|r| r.lane).collect();
+        assert_eq!(lanes, [1, 1, 0, 0, 0, 0]);
+        assert!(lane_0_clear_above(&plain, 2));
+        assert_eq!(width(&rows), 2);
+    }
+
+    #[test]
+    fn no_faint_line_when_the_lead_is_the_top_row() {
+        assert!(with_head(DIVERGED, "m2").iter().all(|r| !r.lead_ghost));
+        assert!(run(DIVERGED).iter().all(|r| !r.lead_ghost), "no lead");
+        let unlisted = with_head(DIVERGED, "nowhere");
+        assert!(unlisted.iter().all(|r| !r.lead_ghost), "the lead not listed: none");
+    }
+
+    #[test]
+    fn no_faint_line_where_a_merge_runs_the_real_line_down_lane_0() {
+        // n above; main's merge m forks into HEAD's f, whose line then runs
+        // down lane 0 from m's middle.
+        let list: &[(&str, &[&str])] = &[("n", &["b"]), ("m", &["d", "f"]), ("d", &["b"]), ("f", &["b"]), ("b", &[])];
+        let rows = with_head(list, "f");
+        assert_eq!(rows[1].forks_out & 1, 1, "m forks into lane 0: {rows:?}");
+        let ghosts: Vec<bool> = rows.iter().map(|r| r.lead_ghost).collect();
+        assert_eq!(ghosts, [true, true, false, false, false], "down to the merge, none on the real line");
+        let g = Geometry { pitch: 22.0, row_h: 32.0, inset: 10.0, edge: 10.0 };
+        let (_, to) = ghost(&rows[1], g).unwrap();
+        assert!(to.1 > g.mid() && to.1 < g.row_h, "it stops where the merge's curve turns down lane 0: {to:?}");
+        // A merge forking into the lead on the first row: nothing above it.
+        let top: &[(&str, &[&str])] = &[("m", &["d", "f"]), ("d", &["b"]), ("f", &["b"]), ("b", &[])];
+        assert!(with_head(top, "f").iter().all(|r| !r.lead_ghost));
+    }
+
+    #[test]
+    fn the_faint_line_runs_through_a_wip_above_the_lead_beside_lane_0() {
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let list = [own("x", &["m"]), own("y", &["b"]), own("wip", &["m"]), own("m", &["b"]), own("t", &["b"]), own("b", &[])];
+        let rows = layout_wips(list.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false, id == "wip")), Some("t"));
+        let ghosts: Vec<bool> = rows.iter().map(|r| r.lead_ghost).collect();
+        assert_eq!(ghosts, [true, true, true, true, true, false], "{rows:?}");
+        // The WIP of the lead's own tip, on the first row: none.
+        let list = [own("wip", &["t"]), own("t", &["b"]), own("m", &["b"]), own("b", &[])];
+        let rows = layout_wips(list.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false, id == "wip")), Some("t"));
+        assert!(rows.iter().all(|r| !r.lead_ghost), "{rows:?}");
+    }
+
+    #[test]
+    fn the_faint_line_takes_the_leads_ink() {
+        use crate::settings::GraphColors;
+        let rows = with_head(DIVERGED, "t2");
+        let refs: Vec<Vec<String>> =
+            DIVERGED.iter().map(|(id, _)| if *id == "t2" { vec!["topic".to_owned()] } else if *id == "m2" { vec!["main".to_owned()] } else { vec![] }).collect();
+        let parents: Vec<Vec<String>> = DIVERGED.iter().map(|(_, p)| p.iter().map(|s| (*s).to_owned()).collect()).collect();
+        let metas: Vec<Meta<'_>> = DIVERGED
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| Meta { id, parents: &parents[i], refs: &refs[i], email: "", author: "", summary: "", stash: false, wip: false })
+            .collect();
+        let inks = inks(GraphColors::Branch, &rows, &metas, Some("main"), &[], str::len);
+        let tip = inks.row_ink(2, &rows[2]).node();
+        for (i, r) in rows.iter().enumerate().take(3) {
+            assert_eq!(inks.row_ink(i, r).of(Flow::Above(0)), tip, "row {i}");
+        }
+        assert_eq!(inks.row_ink(0, &rows[0]).node(), inks.row_ink(1, &rows[1]).node(), "main keeps its own ink");
     }
 
     #[test]

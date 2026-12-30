@@ -35,6 +35,9 @@ lane holds the id of the commit it waits for. With `head` given:
   take only empty lanes, so no commit or stash above HEAD's row takes it.
 - Lane 0 is *reserved*: until HEAD's row, it is left out of every row's `top`
   and `bottom` mask, so no line is drawn in it (it is empty above HEAD).
+  Since 0.1.56 a faint line runs there instead, from the top of the graph to
+  the lead's tip (HEAD's, or a pinned branch's): see branch-lead-lane.md
+  §15.
 - At HEAD's row the commit takes the lowest lane waiting for it, lane 0;
   lanes of children above that also waited for it merge in from the right.
   From then on lane 0 waits for the first parent, which again takes it, and

@@ -379,3 +379,57 @@ stated:
 - [ ] With Reduce Motion on, a press jumps to the tip with no glide and the
       lanes swap at once; with it off, the band's colour does not ease while
       the strokes jump (one frame, all together).
+
+## 15. The lead's faint line (0.1.56)
+
+Asked after 0.1.55: when the pinned branch's tip sits below the top of the
+history, the eye has to find where the line it chose begins. Lane 0 above
+the tip is empty (§4), so nothing leads the eye down to it. 0.1.56 draws a
+**faint line** in lane 0 from the top of the graph down to the tip's node.
+
+- **Whose**: whatever leads lane 0 (§3.1): the pinned branch, the soloed
+  tip, or HEAD when nothing is pinned. HEAD's tip below newer commits
+  (another branch committed to more recently, a detached HEAD behind
+  `origin/main`) has the same empty lane 0 above it, so the same line
+  helps there; drawing it only for a pin would make the two layouts read
+  differently for no reason.
+- **Look**: solid, `graph::LINE` wide (the lanes' width), in the lead's ink
+  (`ink.of(Above(0))`: the tip's colour in every Colors mode) at
+  `t::LANE_GHOST` = (0.30 light, 0.35 dark) opacity, through
+  `t::lane_ghost(i)`. Solid, not dashed: a dashed connector already means a
+  stash or a work in progress (stash-graph.md, worktree-wip.md), and the
+  faint line is the lead's own line to come, only quieter than any drawn
+  lane. Dark takes a touch more, as the bands do, because the same alpha
+  over `background` reads fainter there.
+- **Where**: in lane 0 of every row above the tip, from the first row's top
+  edge (it runs off the top of the graph) down to the tip node's edge, as
+  every line stops at a node. It is the first of the row's lanes painted;
+  a ref line stays under it as under any lane.
+- **Not drawn**:
+  - when the lead is the first row (nothing above it);
+  - when the lead is not listed (its page not loaded, or narrowed or
+    filtered out): no tip, no line;
+  - where lane 0 already carries the real line: a merge above that forks
+    into the lead's commit runs the lead's line down lane 0 from its own
+    row (head-lane.md §3), so the faint line ends where that merge's curve
+    turns down lane 0, and nothing extra is drawn below it;
+  - in a WIP row (another worktree's) that sits on lane 0 (only possible
+    below the tip);
+  - where the current worktree's dashed WIP line runs down lane 0 to HEAD
+    (HEAD leading, stashes above it): the dashed line already leads the eye
+    there, so the faint one is not doubled. With a pin on another branch the
+    work in progress sits in HEAD's lane, and the faint line runs on up
+    through its row to the top.
+  - in limited search results (`Row::mark_only`), which have no lines.
+- **Layout**: `graph::Row::lead_ghost`, set by `layout_kinds` (a row laid
+  out while lane 0 is still reserved, unless it is the first row and the
+  lead's line begins there; cleared on every row when the lead is never
+  reached) and by `layout_wips` for WIP rows above such a row. One pass,
+  O(rows), no new allocation. It changes no lane, mask, width, band, hit
+  area or the selected band: `graph::ghost(row, g)` turns the flag into the
+  one segment the row canvas strokes. In Branch and Author colours, `inks`
+  writes the lead's ink into lane 0's "above" slot of those rows, which no
+  other stroke reads there (lane 0 enters none of them).
+- **Tests**: `graph.rs` (`the_faint_line_*`, `no_faint_line_*`), and
+  `tests/branch_lead.rs`, `a_faint_line_leads_down_to_a_tip_below_the_top`
+  (via `probe::lead_ghosts_of`).

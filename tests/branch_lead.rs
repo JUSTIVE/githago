@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use githago::probe::{graph_runs_of, lanes_of, loads_of};
+use githago::probe::{graph_runs_of, lanes_of, lead_ghosts_of, loads_of};
 use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Root, Size};
 use nsh_testing::Headless;
 
@@ -186,6 +186,77 @@ fn a_checkout_in_a_terminal_gives_lane_0_back_to_head() -> Result<(), String> {
     app.wait_until("the watcher read the checkout", WAIT, |_| githago::probe::watcher_loads_of(&dir) > watched)?;
     wait_lane(&mut app, &dir, &side_tip, 0)?;
     assert_ne!(lane(&dir, &topic_tip), Some(0), "{:?}", lanes_of(&dir));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// The lead's tip below the top of the history draws a faint line down lane
+/// 0 from the top to it (docs/design/branch-lead-lane.md, section 15): with
+/// `topic` newer than HEAD's `main`, the rows above `main`'s tip carry it
+/// while HEAD leads; pressing `topic` (now the top row) clears it; pinning
+/// `main` brings it back.
+#[test]
+fn a_faint_line_leads_down_to_a_tip_below_the_top() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("githago-branch-lead-ghost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = |args: &[&str], date: &str| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&dir, &["init", "--quiet", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    at(&["commit", "--quiet", "--allow-empty", "-m", "Base"], "2024-01-01T10:00:00");
+    at(&["commit", "--quiet", "--allow-empty", "-m", "Main one"], "2024-01-02T10:00:00");
+    git(&dir, &["switch", "--quiet", "-c", "topic", "main~1"]);
+    at(&["commit", "--quiet", "--allow-empty", "-m", "Topic one"], "2024-01-03T10:00:00");
+    at(&["commit", "--quiet", "--allow-empty", "-m", "Topic two"], "2024-01-04T10:00:00");
+    git(&dir, &["switch", "--quiet", "main"]);
+    let (main_tip, topic_tip) = (git(&dir, &["rev-parse", "main"]), git(&dir, &["rev-parse", "topic"]));
+    let topic_one = git(&dir, &["rev-parse", "topic~1"]);
+    githago::open_repository(&dir);
+    let environment = Environment { os: Os::MacOs, idiom: Idiom::Desktop, ..Environment::default() };
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(Points(1440.0), Points(900.0)),
+        environment,
+        ..EngineConfig::new(Root::of::<githago::App>())
+    })
+    .map_err(|e| e.to_string())?;
+    for s in ["text:Main one", "text:Topic two", "text:Base"] {
+        app.wait_for_within(s, WAIT)?;
+    }
+    let wait_ghosts = |app: &mut Headless, want: &[&str]| -> Result<(), String> {
+        for _ in 0..100 {
+            if lead_ghosts_of(&dir) == want {
+                return Ok(());
+            }
+            app.wait(Duration::from_millis(50))?;
+        }
+        Err(format!("faint line on {:?}, not {want:?}: {:?}", lead_ghosts_of(&dir), lanes_of(&dir)))
+    };
+
+    // HEAD leads, its tip third: the two topic rows above and the tip's top.
+    wait_lane(&mut app, &dir, &main_tip, 0)?;
+    wait_ghosts(&mut app, &[topic_tip.as_str(), topic_one.as_str(), main_tip.as_str()])?;
+
+    // topic leads from the top row: no faint line.
+    app.press("label:topic")?;
+    wait_lane(&mut app, &dir, &topic_tip, 0)?;
+    wait_ghosts(&mut app, &[])?;
+
+    // main pinned: its tip is below again.
+    app.press("label:main")?;
+    wait_lane(&mut app, &dir, &main_tip, 0)?;
+    wait_ghosts(&mut app, &[topic_tip.as_str(), topic_one.as_str(), main_tip.as_str()])?;
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

@@ -598,6 +598,16 @@ fn paint(info: &RowInfo, wip_above: WipLine, selected: bool, refs_shown: bool, f
         );
     }
     p = clip_to_line(p, enter).line_width(g::LINE);
+    // The lead's faint line, unless the work in progress's dashed line
+    // already runs down lane 0 to it.
+    let wip_lane = match wip_above {
+        WipLine::Through(through) => Some(through),
+        WipLine::End => Some(lane),
+        WipLine::None => None,
+    };
+    if let Some((from, to)) = graph::ghost(&info.row, geo).filter(|_| wip_lane != Some(0)) {
+        p = stroke_path(p.stroke_color(color(t::lane_ghost(info.ink.of(graph::Flow::Above(0))))), from, &[Seg::Line(to)]);
+    }
     for s in graph::strokes(&info.row, geo) {
         p = if s.dashed {
             stroke_path(p.line_dash(&[px(g::DASH), px(g::DASH)]).stroke_color(quiet), s.start, &s.segs).line_dash(&[])
@@ -762,14 +772,24 @@ fn graph_avatar_dot(store: Store, info: Memo<Option<RowInfo>>, enter: Option<Par
 
 /// The work in progress's graph: a hollow muted ring in HEAD's column,
 /// and, when nothing is in its way, a dashed line down to HEAD.
-fn paint_wip(head: Option<(usize, usize, bool)>, enter: Option<&Parts>) -> Painter {
+fn paint_wip(head: Option<(usize, usize, bool)>, ghost: Option<usize>, enter: Option<&Parts>) -> Painter {
     let geo = g::geometry(false, false);
     let lane = head.map_or(0, |(_, l, _)| l);
     let (x, m) = (geo.x(lane), geo.mid());
     let r = g::NODE / 2.0;
     let muted = color(theme().muted_foreground);
     let scale = t::graph_scale();
-    let mut p = Painter::new().scale(scale, scale).line_cap(LineCap::Round).line_width(g::LINE).stroke_color(muted);
+    let mut p = Painter::new().scale(scale, scale).line_cap(LineCap::Round).line_width(g::LINE);
+    // The lead's faint line runs on up through the work in progress to the
+    // top, beside its ring (HEAD's own line is dashed to it instead).
+    if let Some(ink) = ghost.filter(|_| lane != 0) {
+        let x0 = geo.x(0);
+        p = end_part(
+            clip_to_line(p, enter).stroke_color(color(t::lane_ghost(ink))).begin_path().move_to(x0, 0.0).line_to(x0, t::ROW_H).stroke(),
+            enter,
+        );
+    }
+    p = p.stroke_color(muted);
     p = end_part(pop_at(p, enter, x, m).begin_path().arc(x, m, r - g::LINE / 2.0, 0.0, TAU).stroke(), enter);
     if head.is_some_and(|(_, _, joined)| joined) {
         p = end_part(
@@ -796,6 +816,10 @@ fn wip_row(store: Store, head: Memo<Option<(usize, usize, bool)>>, fit: Fit, ent
             }
             c
         })
+    });
+    // The lead's faint line's ink, when it runs through the first row.
+    let lead_ghost = computed(move || {
+        store.rows.with(|r| r.first().copied()).filter(|r| r.lead_ghost).map(|r| store.inks().with(|i| i.row_ink(0, &r).of(graph::Flow::Above(0))))
     });
     let selected = move || store.selected.get().is_none() && store.stash().selected.get().is_none() && store.hubbing().pull.get().is_none();
     let label = move || {
@@ -841,7 +865,7 @@ fn wip_row(store: Store, head: Memo<Option<(usize, usize, bool)>>, fit: Fit, ent
         .child(controls::selection_fill(selected, || false).left(move || px(fit.get().refs + fit.get().graph)))
         .child(refs_column(fit))
         .child(
-            canvas(move || paint_wip(head.get(), enter.as_ref().filter(|_| untracked(|| store.wave()))))
+            canvas(move || paint_wip(head.get(), lead_ghost.get(), enter.as_ref().filter(|_| untracked(|| store.wave()))))
                 .w(move || px(fit.get().graph))
                 .h(zpx(t::ROW_H))
                 .flex_shrink_0()
