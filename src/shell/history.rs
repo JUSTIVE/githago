@@ -2986,6 +2986,7 @@ fn search_band(store: Store) -> impl IntoElement {
             // Escape in the field (the window's Escape is the field's to
             // leave): the query, then the band.
             on_key_with("escape", keys, move |_| {
+                super::keys::cancel();
                 if search.query.with_untracked(String::is_empty) {
                     store.close_search();
                 } else {

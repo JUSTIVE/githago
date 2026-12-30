@@ -306,6 +306,7 @@ pub(super) fn tree_list<R: IntoElement>(
             let keys_of = KeyOptions { for_focus: true, repeat: true, ..KeyOptions::default() };
             let into = focus.clone();
             on_key_with("right", keys_of, move |_| {
+                super::keys::cancel();
                 let Some(i) = at() else { return };
                 rows.with_untracked(|r| match r.get(i) {
                     Some(TreeRow::Folder { path, open: false, .. }) => set_open(path, true),
@@ -315,6 +316,7 @@ pub(super) fn tree_list<R: IntoElement>(
             });
             let focus = focus.clone();
             on_key_with("left", keys_of, move |_| {
+                super::keys::cancel();
                 let Some(i) = at() else { return };
                 let up = rows.with_untracked(|r| match r.get(i) {
                     Some(TreeRow::Folder { path, open: true, .. }) => {

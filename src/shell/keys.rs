@@ -97,14 +97,13 @@ pub fn bind_chord(chord: Chord, options: KeyOptions, handler: impl Fn() + Clone 
     };
     let first = chord.first;
     let armed = signal(false);
-    // While a sequence waits, the printable keys nothing binds end the wait
-    // (they would be typeahead otherwise); not bound at other times, so
-    // typeahead is not taken from the list.
-    effect(move || {
-        if armed.get() {
-            on_key_char(options, move |_| cancel());
-        }
-    });
+    // The printable keys nothing binds end a wait. Bound for as long as the
+    // sequence is, not only while it waits: the window matches keys against
+    // the table it last mounted, and a key typed before a table with this
+    // binding came would be dropped unheard, so `g j g` typed fast would
+    // still jump (specs/HistoryVimSeqTable.tla). githago has no typeahead
+    // to take keys from.
+    on_key_char(options, move |_| cancel());
     if then == first {
         on_key_with(&text(first), options, move |_| {
             if take(first) {
