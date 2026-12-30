@@ -86,6 +86,29 @@ fn the_head_stays_and_changed_files_sticks_under_it() -> Result<(), String> {
     Ok(())
 }
 
+/// CHANGED FILES' header sums the commit's lines: 300 files of one line
+/// each, none removed.
+#[test]
+fn the_header_shows_the_commit_s_total_lines() -> Result<(), String> {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = repo();
+    let mut app = start(&dir)?;
+    app.wait_for_within("label:/^Big change, Ada Tester, /", WAIT)?;
+    app.press("label:/^Big change, Ada Tester, /")?;
+    app.wait_for_within("label:300 lines added, 0 removed", WAIT)?;
+    app.settle();
+    app.scroll("id:changed-files-header", Points(1500.0))?;
+    app.settle();
+    let total = at(&app, "label:300 lines added, 0 removed")?;
+    let header = at(&app, "id:changed-files-header")?;
+    assert!(
+        total.origin.y.0 >= header.origin.y.0 && total.origin.y.0 + total.size.height.0 <= header.origin.y.0 + header.size.height.0 + 0.5,
+        "the total sits in CHANGED FILES' header: {total:?} / {header:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 #[test]
 fn up_never_puts_a_row_under_the_stuck_header() -> Result<(), String> {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

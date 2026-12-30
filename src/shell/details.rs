@@ -577,6 +577,13 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
         Load::Ready(d) => Lines(d.lines),
         _ => Lines::default(),
     });
+    // The sum over the files git counted (a binary file has no lines);
+    // nothing when none has.
+    let total_lines = move || {
+        lines.with(|l| {
+            (!l.0.is_empty()).then(|| l.0.values().fold((0, 0), |(a, r), &(fa, fr)| (a + fa, r + fr)))
+        })
+    };
     let all_files = signal(false);
     let ready = move || matches!(detail.get(), Load::Ready(_));
     let failed = move || match detail.get() {
@@ -681,6 +688,8 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
                                             .gap(zpx(6.0))
                                             .child(Type::Eyebrow.apply(text("CHANGED FILES")))
                                             .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
+                                            // The whole commit's lines added and removed.
+                                            .child(view().ml(zpx(6.0)).child(file_lines_bound(total_lines)).test_id("changed-files-lines"))
                                             .child(view().flex_1())
                                             .child(
                                                 button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone()))
