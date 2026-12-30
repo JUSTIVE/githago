@@ -100,7 +100,7 @@ fn body(store: Store, pr: PullDetail) -> impl IntoElement {
                     .child(crate::ui::markdown::markdown(description.into(), crate::ui::markdown::Doc::pull()))
                     .into_element()
             })
-            .children(checks.map(|c| checks_list(&c)))
+            .children(checks.map(|c| checks_list(&c, false)))
             .child(section_header("COMMITS", Some(pr.commits.len())))
             .child(view().pb(zpx(8.0)).children(pr.commits.into_iter().map({
                 let pr_url = pr.url.clone();

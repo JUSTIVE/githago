@@ -71,6 +71,7 @@
 //! | `perf-scroll` | the history scrolled down 40 pt every 16 ms for 3 s, from 1.5 s after the load, then up for 3 s (docs/design/perf-pass.md; run with `NSH_FPS=hidden`); `GITHAGO_SCENE_PICK=n` highlights the n authors with most commits first |
 //! | `perf-sidebar` | REMOTE opened, then TAGS, TAGS scrolled to its end, then the filter set to `f`, `fe`, `fea`, `feat` and empty, 300 ms apart (same) |
 //! | `commit-markdown` | the second commit's details (a repository whose second commit's message is Markdown; docs/design/markdown-rendering.md) |
+//! | `commit-scrolled` | `commit-markdown`'s commit with its details scrolled about 900 pt after 2.5 s: the head and its rule at the top, CHANGED FILES stuck under it (docs/design/sticky-commit-head.md) |
 //! | `file-markdown`, `file-markdown-source` | `GITHAGO_SCENE_FILE` (default README.md) in the file view's Blame, rendered or as its blame |
 //! | `perf-markdown` | `file-markdown`, then the time to its first layout logged and the document scrolled as `perf-scroll` does (same) |
 //! | `insights-loading` | the Insights page with its first read held for good: the skeleton |
@@ -467,7 +468,7 @@ pub fn apply(store: Store) {
         "flight-file" => flight_file(store, 600),
         // The second commit's details: a repository whose second commit's
         // message is Markdown (docs/design/markdown-rendering.md).
-        "commit-markdown" => store.select_row(Some(1)),
+        "commit-markdown" | "commit-scrolled" => store.select_row(Some(1)),
         // A Markdown file's Blame, rendered or as its source:
         // `GITHAGO_SCENE_FILE` (default README.md).
         "file-markdown" | "file-markdown-source" | "perf-markdown" => {
@@ -718,7 +719,8 @@ async fn first_shown_row(store: Store) -> Option<(String, ElementRef)> {
         _ => Vec::new(),
     });
     let view = pane.measure().await?;
-    let (top, bottom) = (view.page.y.0, view.page.y.0 + view.frame.size.height.0);
+    // Under the stuck CHANGED FILES header is not on show.
+    let (top, bottom) = (view.page.y.0 + crate::ui::theme::zf(crate::ui::theme::size::PANE_HEADER), view.page.y.0 + view.frame.size.height.0);
     let mut best: Option<(f32, String, ElementRef)> = None;
     for path in files {
         let Some(row) = refs.get(&path) else { continue };
@@ -839,6 +841,10 @@ pub(super) fn perf_files(pane: ElementRef, refs: super::KeyRefs<String>, store: 
         for i in 1..=4 {
             set_timeout(Duration::from_millis(500 * i), move || pane.scroll_to_end(false));
         }
+    }
+    // `commit-scrolled`: the files under the stuck header.
+    if std::env::var("GITHAGO_SCENE").as_deref() == Ok("commit-scrolled") {
+        set_timeout(Duration::from_millis(2500), move || pane.scroll_to_offset(px(900.0), false));
     }
     if std::env::var("GITHAGO_SCENE").as_deref() != Ok("flight-scroll") {
         return;

@@ -92,7 +92,7 @@ pub(super) fn file_list<R: IntoElement>(
     let focused = signal(false);
     me.on_focus_in(move || focused.set(true));
     me.on_focus_out(move || focused.set(false));
-    let focus = focus_row(keys, refs.clone(), list_ref);
+    let focus = focus_row(keys, refs.clone(), list_ref, |p| p.to_owned());
     effect(move || {
         if focused.get() {
             hold_keyboard();
@@ -135,13 +135,54 @@ pub(super) fn at_key(keys: Memo<Vec<String>>, cursor: Stored<Option<String>>) ->
     keys.with_untracked(|k| k.iter().position(|k| *k == key))
 }
 
+/// The scroll a file list sits in, when a header sticks at its top: a row
+/// the keyboard moves to is never left under it.
+#[derive(Clone)]
+struct Stuck {
+    /// The scroll.
+    pane: ElementRef,
+    /// The stuck header's height at 100 %.
+    inset: f32,
+    /// The shown file list's way to clear a row it holds from under the
+    /// header, by the file's path; the list sets it, a focus that bypasses the list
+    /// ([`body`]'s ↩) calls it.
+    clear: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<dyn Fn(&str)>>>>,
+}
+
+/// Scrolls row `i` of the list in `list_ref` out from under the stuck
+/// header, once it is measured there.
+fn clear_of_stuck(stuck: &Stuck, row: ElementRef, list_ref: ElementRef, i: usize) {
+    let pane = stuck.pane;
+    let inset = crate::ui::theme::zf(stuck.inset);
+    spawn(async move {
+        let (Some(pane), Some(at)) = (pane.measure().await, row.measure().await) else { return };
+        if at.page.y.0 < pane.page.y.0 + inset - 0.5 {
+            list_ref.scroll_to_index(i as u32, percentage(0.0), px(inset), false);
+        }
+    });
+}
+
 /// Gives row `i` of a list (by its key in `keys`) the keyboard: at once
-/// when its row is made, else once the list has scrolled it into view.
-fn focus_row(keys: Memo<Vec<String>>, refs: crate::shell::KeyRefs<String>, list_ref: ElementRef) -> impl Fn(usize) + Clone + 'static {
+/// when its row is made, else once the list has scrolled it into view. A
+/// row that sits under a stuck header ([`Stuck`]) is scrolled out from
+/// under it.
+fn focus_row(keys: Memo<Vec<String>>, refs: crate::shell::KeyRefs<String>, list_ref: ElementRef, key_of_path: fn(&str) -> String) -> impl Fn(usize) + Clone + 'static {
+    let stuck = use_context::<Stuck>();
+    if let Some(stuck) = &stuck {
+        let (keys, refs, again) = (keys, refs.clone(), stuck.clone());
+        *stuck.clear.borrow_mut() = Some(std::rc::Rc::new(move |path: &str| {
+            let key = key_of_path(path);
+            let (Some(i), Some(row)) = (keys.with_untracked(|k| k.iter().position(|k| *k == key)), refs.get(&key)) else { return };
+            clear_of_stuck(&again, row, list_ref, i);
+        }));
+    }
     move |i: usize| {
         let Some(key) = keys.with_untracked(|k| k.get(i).cloned()) else { return };
         if let Some(row) = refs.get(&key) {
             row.focus();
+            if let Some(stuck) = &stuck {
+                clear_of_stuck(stuck, row, list_ref, i);
+            }
         } else {
             // Not made yet: scrolled to, then focused.
             list_ref.scroll_to_index(i as u32, percentage(0.5), px(0.0), false);
@@ -251,7 +292,7 @@ pub(super) fn tree_list<R: IntoElement>(
     let focused = signal(false);
     me.on_focus_in(move || focused.set(true));
     me.on_focus_out(move || focused.set(false));
-    let focus = focus_row(keys, refs.clone(), list_ref);
+    let focus = focus_row(keys, refs.clone(), list_ref, |p| format!("f:{p}"));
     {
         let focus = focus.clone();
         effect(move || {
@@ -480,11 +521,23 @@ pub(super) fn loading() -> impl IntoElement {
             .p(zpx(16.0))
             .gap(zpx(12.0))
             .child(view().h(zpx(18.0)).justify_center().child(skeleton_bar(percentage(0.8))))
-            .child(skeleton_bar(percentage(1.0)))
-            .child(skeleton_bar(percentage(0.6)))
-            .child(view().h(zpx(16.0)))
-            .children((0..3).map(|_| view().h(zpx(size::LIST_ROW)).justify_center().child(skeleton_bar(percentage(0.5))))),
+            .child(loading_rows()),
     )
+}
+
+/// The skeleton under the commit's head, which already shows its title: the
+/// message's bars and three files'.
+fn loading_files() -> impl IntoElement {
+    skeleton(view().p(zpx(16.0)).pt(zpx(4.0)).gap(zpx(12.0)).child(loading_rows()))
+}
+
+fn loading_rows() -> View {
+    view()
+        .gap(zpx(12.0))
+        .child(skeleton_bar(percentage(1.0)))
+        .child(skeleton_bar(percentage(0.6)))
+        .child(view().h(zpx(16.0)))
+        .children((0..3).map(|_| view().h(zpx(size::LIST_ROW)).justify_center().child(skeleton_bar(percentage(0.5)))))
 }
 
 /// A commit's message under its summary (docs/design/markdown-rendering.md
@@ -497,11 +550,10 @@ fn message_body(body: &str) -> AnyElement {
     }
     let plain = |t: &str| Type::Body.apply(text(t.to_owned())).selectable(true);
     if !crate::markdown::reads_as_markdown(body) {
-        return plain(body).mt(zpx(8.0)).into_element();
+        return plain(body).into_element();
     }
     let (prose, trailers) = crate::markdown::split_trailers(body);
     view()
-        .mt(zpx(8.0))
         .gap(zpx(8.0))
         .test_id("commit-message")
         .child(crate::ui::markdown::markdown(prose.to_owned().into(), crate::ui::markdown::Doc::commit()))
@@ -538,6 +590,9 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
     let refs: crate::shell::KeyRefs<String> = crate::shell::KeyRefs::default();
     let view_all = element_ref();
     let asked = stored(untracked(|| store.focus().details.get()));
+    let pane = element_ref();
+    let stuck = Stuck { pane, inset: size::PANE_HEADER, clear: Default::default() };
+    provide_context(stuck.clone());
     {
         let refs = refs.clone();
         effect(move || {
@@ -548,134 +603,189 @@ pub(super) fn body(store: Store, commit: Commit, detail: Signal<Load<CommitDetai
             }
             asked.replace(n);
             let first = files.with_untracked(|f| f.first().map(|f| f.path.clone()));
-            let refs = refs.clone();
-            set_timeout(std::time::Duration::ZERO, move || match first.and_then(|p| refs.get(&p)) {
-                Some(row) => row.focus(),
+            let (refs, stuck) = (refs.clone(), stuck.clone());
+            set_timeout(std::time::Duration::ZERO, move || match first.as_ref().and_then(|p| refs.get(p)) {
+                Some(row) => {
+                    row.focus();
+                    // Not left under the stuck CHANGED FILES header.
+                    let clear = stuck.clear.borrow().clone();
+                    if let (Some(clear), Some(p)) = (clear, &first) {
+                        clear(p);
+                    }
+                }
                 None => view_all.focus(),
             });
         });
     }
-    // The details of each commit come in rising.
+    // The details of each commit come in rising, head and scroll as one.
     let arrive = motion().entering(motion::rise());
     let rise = in_file.is_none_or(|f| f.rise);
     // One scroll for the message and the files: a long message must not
-    // push the files out of reach.
-    let pane = element_ref();
+    // push the files out of reach. The commit's head is above it, outside it.
     #[cfg(debug_assertions)]
     super::scene::perf_files(pane, refs.clone(), store);
-    scroll().flex_1().element_ref(&pane).when(rise, |v| v.bind_motion(&arrive)).child(
-        view()
-            // Room for the dock when it covers the pane.
-            .pb(super::dock::pane_clearance(0.0))
-            .child(when(move || matches!(detail.get(), Load::Loading), loading))
-            .child(when(
-                move || failed().is_some(),
-                move || {
-                    view()
-                        .p(zpx(16.0))
-                        .gap(zpx(8.0))
-                        .items_start()
-                        .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
-                        .child(button("Try again", Variant::Ghost, Size::Sm, move || match in_file {
-                            Some(_) => store.inspect().detail_retry.update(|n| *n += 1),
-                            None => store.reread(),
-                        }))
-                },
-            ))
-            .child(
+    // The scroll's offset, for the rule under the head.
+    let offset = animated_value(0.0);
+    let title = move || {
+        let m = message();
+        m.lines().next().map_or_else(|| summary.clone(), str::to_owned)
+    };
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_col()
+        .when(rise, |v| v.bind_motion(&arrive))
+        .child(commit_head(store, in_file.is_some(), &commit, title, &offset))
+        .child(
+            scroll().flex_1().element_ref(&pane).scroll_value(&offset).child(
                 view()
-                    .style_when(move || !ready(), Styled::hidden)
+                    // Room for the dock when it covers the pane.
+                    .pb(super::dock::pane_clearance(0.0))
+                    .child(when(move || matches!(detail.get(), Load::Loading), loading_files))
+                    .child(when(
+                        move || failed().is_some(),
+                        move || {
+                            view()
+                                .p(zpx(16.0))
+                                .gap(zpx(8.0))
+                                .items_start()
+                                .child(Type::Meta.apply(text(move || failed().unwrap_or_default())).text_color(move || theme().destructive))
+                                .child(button("Try again", Variant::Ghost, Size::Sm, move || match in_file {
+                                    Some(_) => store.inspect().detail_retry.update(|n| *n += 1),
+                                    None => store.reread(),
+                                }))
+                        },
+                    ))
                     .child(
                         view()
-                            .p(zpx(16.0))
-                            .child(
-                                Type::Title
-                                    .apply(text(move || {
-                                        let m = message();
-                                        m.lines().next().map_or_else(|| summary.clone(), str::to_owned)
-                                    }))
-                                    .selectable(true),
-                            )
+                            .style_when(move || !ready(), Styled::hidden)
                             .child(dynamic(move || {
                                 let m = message();
                                 let rest = m.split_once('\n').map(|(_, rest)| rest.trim().to_owned()).unwrap_or_default();
-                                untracked(|| message_body(&rest))
+                                if rest.is_empty() {
+                                    return view().into_element();
+                                }
+                                untracked(|| view().px(zpx(16.0)).pt(zpx(4.0)).pb(zpx(16.0)).child(message_body(&rest)).into_element())
                             }))
+                            .child(commit_checks(store, commit.id.clone()))
                             .child(
                                 view()
-                                    .mt(zpx(16.0))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(zpx(8.0))
-                                    .child(avatar(&commit.author, &commit.email, 28.0, Tone::Solid))
+                                    .child(
+                                        pane_header(false)
+                                            .sticky()
+                                            .top(px(0.0))
+                                            .z_index(1)
+                                            .bg(move || theme().background)
+                                            .test_id("changed-files-header")
+                                            .label(move || SharedString::from(format!("Changed files ({})", files.with(Vec::len))))
+                                            .gap(zpx(6.0))
+                                            .child(Type::Eyebrow.apply(text("CHANGED FILES")))
+                                            .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
+                                            .child(view().flex_1())
+                                            .child(
+                                                button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone()))
+                                                    .element_ref(&view_all)
+                                                    .style_when(move || in_file.is_some(), Styled::hidden),
+                                            ),
+                                    )
                                     .child(
                                         view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .child(Type::Heading.apply(text(commit.author.clone())).truncate())
-                                            .child(Type::Meta.apply(text(format!("authored {}", format_date(commit.time))))),
+                                            .pb(zpx(8.0))
+                                            .child(dynamic(move || {
+                                                let (row_commit, refs) = (row_commit.clone(), refs.clone());
+                                                let shown = first_files(files, all_files);
+                                                let crowd = computed(move || super::flight::crowded(files.with(Vec::len)));
+                                                match store.file_view() {
+                                                    FileView::Path => untracked(|| {
+                                                        file_list(shown, move |f, at| {
+                                                            commit_file(store, in_file, &row_commit, f, None, (at, crowd), &refs, lines)
+                                                        })
+                                                    })
+                                                    .into_element(),
+                                                    // A commit's folders open and close for
+                                                    // as long as its details show.
+                                                    FileView::Tree => untracked(|| {
+                                                        let closed = signal(std::collections::HashSet::<String>::new());
+                                                        tree_list(
+                                                            shown,
+                                                            computed(move || closed.get()),
+                                                            move |path, open| {
+                                                                closed.update(|c| {
+                                                                    if open {
+                                                                        c.remove(path);
+                                                                    } else {
+                                                                        c.insert(path.to_owned());
+                                                                    }
+                                                                });
+                                                            },
+                                                            |_, _| Vec::new(),
+                                                            move |f, depth, at| {
+                                                                commit_file(store, in_file, &row_commit, f, Some(depth), (at, crowd), &refs, lines)
+                                                            },
+                                                            None,
+                                                        )
+                                                    })
+                                                    .into_element(),
+                                                }
+                                            }))
+                                            .child(show_all(files, all_files)),
                                     ),
-                            )
-                            .child(parents(store, in_file.is_some(), &commit)),
-                    )
-                    .child(commit_checks(store, commit.id.clone()))
-                    .child(
-                        pane_header(false)
-                            .label(move || SharedString::from(format!("Changed files ({})", files.with(Vec::len))))
-                            .gap(zpx(6.0))
-                            .child(Type::Eyebrow.apply(text("CHANGED FILES")))
-                            .child(Type::Meta.apply(text(move || files.with(Vec::len).to_string())).tabular_nums())
-                            .child(view().flex_1())
-                            .child(
-                                button("View all changes", Variant::Ghost, Size::Sm, move || store.open_diff(all.clone()))
-                                    .element_ref(&view_all)
-                                    .style_when(move || in_file.is_some(), Styled::hidden),
                             ),
-                    )
-                    .child(
-                        view()
-                            .pb(zpx(8.0))
-                            .child(dynamic(move || {
-                                let (row_commit, refs) = (row_commit.clone(), refs.clone());
-                                let shown = first_files(files, all_files);
-                                let crowd = computed(move || super::flight::crowded(files.with(Vec::len)));
-                                match store.file_view() {
-                                    FileView::Path => untracked(|| {
-                                        file_list(shown, move |f, at| {
-                                            commit_file(store, in_file, &row_commit, f, None, (at, crowd), &refs, lines)
-                                        })
-                                    })
-                                    .into_element(),
-                                    // A commit's folders open and close for
-                                    // as long as its details show.
-                                    FileView::Tree => untracked(|| {
-                                        let closed = signal(std::collections::HashSet::<String>::new());
-                                        tree_list(
-                                            shown,
-                                            computed(move || closed.get()),
-                                            move |path, open| {
-                                                closed.update(|c| {
-                                                    if open {
-                                                        c.remove(path);
-                                                    } else {
-                                                        c.insert(path.to_owned());
-                                                    }
-                                                });
-                                            },
-                                            |_, _| Vec::new(),
-                                            move |f, depth, at| {
-                                                commit_file(store, in_file, &row_commit, f, Some(depth), (at, crowd), &refs, lines)
-                                            },
-                                            None,
-                                        )
-                                    })
-                                    .into_element(),
-                                }
-                            }))
-                            .child(show_all(files, all_files)),
                     ),
             ),
-    )
+        )
+}
+
+/// A commit's head, above its scroll and never in it: the title, the
+/// author and the parents, from the [`Commit`] itself, so it shows at once
+/// and stays while the details load, fail or scroll. A rule under it shows
+/// as the scroll (`offset`) moves, with no engine work per frame.
+fn commit_head(store: Store, in_file: bool, commit: &Commit, title: impl Fn() -> String + 'static, offset: &AnimatedValue) -> View {
+    let rule = offset.interpolate(&[0.0, 8.0], &[0.0, 1.0]);
+    view()
+        .test_id("commit-head")
+        .flex_shrink_0()
+        .pt(zpx(16.0))
+        .px(zpx(16.0))
+        .pb(zpx(12.0))
+        .role(AccessibilityRole::Group)
+        .label(format!("Commit {}, by {}", commit.summary, commit.author))
+        .child(
+            Type::Title
+                .apply(text(move || SharedString::from(title())))
+                .number_of_lines(3u32)
+                .selectable(true)
+                .test_id("commit-title"),
+        )
+        .child(
+            view()
+                .mt(zpx(12.0))
+                .flex_row()
+                .items_center()
+                .gap(zpx(8.0))
+                .child(avatar(&commit.author, &commit.email, 28.0, Tone::Solid))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(Type::Heading.apply(text(commit.author.clone())).truncate())
+                        .child(Type::Meta.apply(text(format!("authored {}", format_date(commit.time))))),
+                ),
+        )
+        .child(parents(store, in_file, commit))
+        .child(
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .h(t::seam_w)
+                .bg(move || theme().border)
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .bind_opacity(&rule)
+                .test_id("commit-head-rule"),
+        )
 }
 
 /// The commit's checks on GitHub (B3), once asked: a CHECKS header with
@@ -685,17 +795,18 @@ fn commit_checks(store: Store, id: String) -> impl IntoElement {
     store.want_checks_of(id.clone());
     let checks = computed(move || store.hubbing().checks_of(&id));
     dynamic(move || match checks.get() {
-        Some(c) => untracked(|| checks_list(&c)).into_element(),
+        Some(c) => untracked(|| checks_list(&c, true)).into_element(),
         None => view().into_element(),
     })
 }
 
 /// A header and a row per check, for the details and the PR pane.
-pub(super) fn checks_list(c: &crate::github::CommitChecks) -> View {
+pub(super) fn checks_list(c: &crate::github::CommitChecks, sticky: bool) -> View {
     let (status, spoken) = super::github::status_of(c.state);
     view()
         .child(
             pane_header(false)
+                .when(sticky, |h| h.sticky().top(px(0.0)).z_index(1).bg(move || theme().background))
                 .label(format!("Checks ({}), {spoken}", c.checks.len()))
                 .gap(zpx(6.0))
                 .child(Type::Eyebrow.apply(text("CHECKS")))
@@ -711,7 +822,7 @@ pub(super) fn checks_list(c: &crate::github::CommitChecks) -> View {
 
 /// `Parents`, then each parent's short id as a button that selects it.
 fn parents(store: Store, in_file: bool, commit: &Commit) -> impl IntoElement {
-    let row = view().mt(zpx(12.0)).flex_row().items_center().gap(zpx(4.0)).child(Type::Meta.apply(text(if commit.parents.is_empty() {
+    let row = view().mt(zpx(8.0)).flex_row().flex_wrap().items_center().gap(zpx(4.0)).child(Type::Meta.apply(text(if commit.parents.is_empty() {
         "Root commit"
     } else {
         "Parents"

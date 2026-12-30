@@ -401,6 +401,19 @@ everystate -config BranchLeadPinExternalBaseFix.cfg BranchLeadPinExternal.tla # 
 everystate -config BranchLeadPinExternalRound3.cfg BranchLeadPinExternal.tla # round 3 (a press forgets the baseline): must exit 12 at depth 4 (LeadsChosen, resolved finding)
 everystate BandEase.tla                                                   # the fix, now the code (round 2 row_band: 0 only in a style run where `at` changed and `laid` moved): passes
 everystate -config BandEaseAsWritten.cfg BandEase.tla                     # the code (0.1.55 row_band duration: `seen` vs `laid` in any style run): must exit 12 (EaseRule, open finding)
+everystate -config StickyFocusEnter.cfg StickyFocus.tla                    # the code (0.1.57): ↩ in the history focuses the first file row with row.focus(), no Stuck task: must exit 12 (NotUnder, open finding)
+everystate -config StickyFocusEnterFix.cfg StickyFocus.tla                 # suggested fix (↩ goes through focus_row(0)): passes
+everystate -config StickyFocusNoStuck.cfg StickyFocus.tla                  # mutation (0.1.55's focus_row under the sticky header): must exit 12 (NotUnder)
+everystate -config StickyFocusAtomic.cfg StickyFocus.tla                   # the code, 400 pt, a task's answer and scroll as one step: passes
+everystate -config StickyFocus.cfg StickyFocus.tla                         # the code, 400 pt, a key between a task's answer and its scroll: must exit 12 (NotUnder, open minor: stale task)
+everystate -config StickyFocusAtomicShort.cfg StickyFocus.tla              # the code, 140 pt, atomic tasks: must exit 12 (Shown_, open minor: stale task)
+everystate -config StickyFocusShort.cfg StickyFocus.tla                    # the code, 140 pt: must exit 12 (Shown_)
+everystate -config StickyFocusGuardShort.cfg StickyFocus.tla               # guard only (task acts only for the focused row), 140 pt: must exit 12 (NotUnder, measured mid-reveal)
+everystate -config StickyFocusGuardAtomicShort.cfg StickyFocus.tla         # guard only, atomic tasks, 140 pt: must exit 12 (NotUnder)
+everystate -config StickyFocusInPlace.cfg StickyFocus.tla                  # suggested fix (guard + focus_in_place, the task reveals both ways), 140 pt: passes
+everystate -config StickyFocusInPlaceFree.cfg StickyFocus.tla              # the same fix, tasks in any order: passes
+everystate -config StickyFocusInPlaceAtomic.cfg StickyFocus.tla            # the same fix, 400 pt, atomic tasks: passes
+everystate -config StickyFocusInPlaceTall.cfg StickyFocus.tla              # the same fix, 400 pt, 5 presses, any order: passes
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -544,8 +557,42 @@ its generations are unchanged (`StoreRefresh`).
 | `BranchLeadPinExternal` | `BranchLeadPinCode` plus a third branch `side`, checkouts in a terminal (the watcher's read starts after) and failed operations (`Store::start`'s `Err` arm: `busy` false, `operation_ended`, no `done`); round 4's `Weaving.head_seen` / `op_at` / `pin_at`, `Store::operation_ended`, `stamp_pin`, `select_branch` (forgets `head_seen` only when `started > applied`), `settle_pin` (`src/store.rs`); `local_rows`' press, HEAD's row pinned too (`src/shell/sidebar.rs`) | as `BranchLeadPin`, with design 3.2's "HEAD changes branch: HEAD leads again" for outside checkouts | 2026-12-30, 0.1.55 round 3 (uncommitted on `eb348bd`), main / topic / topic2 / side, MaxClock = 5, presses while busy: `...ExternalNoOutside.cfg` passes (1,101,200 distinct states, depth 24); `...ExternalCode.cfg` exits 12 at depth 4 (pin topic, check out main in a terminal, the watcher's read lands: it is the first read after the press, so it only records `main` and the pin stays); `...ExternalBaseFix.cfg` (a fix) exits 12 at depth 7 on a residual race. 2026-12-30, round 4: `BaseFix = TRUE` is the code, with the press's reset narrowed from "a read in flight" to "a read that may still apply" (with any read in flight, `...ExternalCode.cfg` exited 12 at depth 8: a stale read in flight at the press was dropped, the baseline stayed empty, and an outside checkout after the press only recorded). `...ExternalCode.cfg` (`ExtSettles`: no operation starts while an outside checkout's read is in flight) passes (1,752,763 distinct states, depth 24); `...ExternalNoOutside.cfg` passes (1,282,769, depth 24); `...ExternalBaseFix.cfg` (the residue in) exits 12 at depth 7; `...ExternalRound3.cfg` exits 12 at depth 4. Outside checkouts only when no read is in flight (`ExtQuiet`); detached HEAD mid-rebase, remote and commit pins left out |
 | `BandEase` | `row_band`'s `seen`, `at` and `duration` closure (`src/shell/history.rs`), `Weaving.laid` bumped in the `rows` memo and `Store::layouts` (`src/store.rs`), nsh-core 0.11 `StyleRefinement::resolved` (one computation over every bound part); docs/design/branch-lead-lane.md 10 | a band colour a re-layout changed does not ease; one only the selection changed eases (FAST) as before | 2026-12-30, 0.1.55 (uncommitted on `eb348bd`), MaxLaid = 4: `BandEase.cfg` (a fix) passes (119 distinct states); `BandEaseAsWritten.cfg` (the code) exits 12 on `EaseRule` in 3 states: the `rows` memo reruns without changing this row's `at` (a page, a refresh, a WIP change), so its style does not run and `seen` stays behind; the next selection of that row runs the style, `seen != laid`, duration 0: the selection band snaps. Assumes nsh resolves all bound parts of a style together (read in `resolved`); reduced motion and the transition's own timing are left out |
 
+| `StickyFocus` | `focus_row`'s `Stuck` task (`row.measure()` then `scroll_to_index(i, 0 %, +inset)`), `step_keys`' ↑ / ↓, the not-made branch (`scroll_to_index(i, 50 %)`), `body`'s ↩ effect on `focus().details` (`row.focus()`), `provide_context(Stuck)` (`src/shell/details.rs`); nsh-platform-macos 0.11 `scroll::reveal` from `becomeFirstResponder` (animated 300 ms, from a running animation's target, blind to sticky views), `scroll::command` (a ScrollTo interrupts it); nsh-core 0.11 `ElementRef::measure` (the core's layout of the commit it goes out with) | once the keyboard's moves have settled, the focused file row is not under the stuck CHANGED FILES header (`NotUnder`) and shows whole (`Shown_`) | 2026-12-30, 0.1.57 sticky commit head (uncommitted on `830896c`). Units of 4 pt (row 7, header 10), `Above` = 14, `Made` = 1 (3 for ↩), 4 presses. `StickyFocusEnter.cfg` (the code) exits 12 at depth 2: the details scrolled 36 pt into CHANGED FILES, ↩ in the history, row 0 takes the keyboard under the header (no `Stuck` task on that path); `StickyFocusEnterFix.cfg` passes (2,968). `StickyFocusNoStuck.cfg` (mutation) exits 12 at depth 2. `StickyFocusAtomic.cfg` (the code, 400 pt viewport, 20 rows, the measure's answer and the scroll as one step) passes (50,570); `StickyFocus.cfg` (a key may come between them) exits 12 at depth 11 (↑ ×3 then ↑ onto an unmade row centres it; the older tasks then scroll their rows to the inset, the last leaves row 0 under the header); at 140 pt `StickyFocusAtomicShort.cfg` exits 12 on `Shown_` (↓ ×4 from the top before the first task runs: row 1's task scrolls row 1 back to the inset, row 4 is cut at the bottom). Guard only (`Fix`): `StickyFocusGuardShort.cfg` and `...GuardAtomicShort.cfg` exit 12 on `NotUnder` (↓ starts a 28 pt reveal, ↑ ×3 within its 300 ms: the tasks measure the offset before the animation, row 0 ends under the header). Guard + `focus_in_place` with the task revealing both ways passes: `...InPlace.cfg` (18,091), `...InPlaceFree.cfg` (68,980), `...InPlaceAtomic.cfg` (23,873), `...InPlaceTall.cfg` (1,934,194). The ↑ test in `tests/commit_head.rs` fails on the `NoStuck` mutation (scratch copy: `label:f039.txt shows whole` panics, clipped) and passes on the code. Leaves out: the wheel (the user's own scroll), Tab / Shift+Tab into a row (the platform's reveal, no task), the tree's ← / → (same `focus_row`), zoom, a refresh changing the list mid-task, the CHECKS header (no keyboard rows) |
 ## Open findings
 
+- (Resolved in 0.1.57 round 3, both looks: `body`'s ↩ effect now calls
+  `Stuck.clear(path)`, which the shown list sets in `focus_row` with its
+  path-to-key mapping (Path: the path; Tree: `f:<path>`), and runs the
+  same `clear_of_stuck` check as `StickyFocusEnterFix.cfg`. Round 3 rerun:
+  all `StickyFocus*.cfg` exit as listed in the table. Mutation in a
+  scratch copy (tree_list's mapping back to the identity) fails
+  `tree_enter_never_puts_the_first_row_under_the_stuck_header` with row
+  y = 224 under the header y = 220, h = 40; the code passes 4 of 4 in
+  `tests/commit_head.rs`. The entry below is kept for the record.)
+- **0.1.57, was open: ↩ in the history puts the first file row under the stuck
+  CHANGED FILES header** (`StickyFocusEnter.cfg`, exit 12 at depth 2 on
+  `NotUnder`). Scroll the details a little into CHANGED FILES (row 0 still
+  made), keyboard in the history, ↩: `body`'s effect on
+  `focus().details` calls `row.focus()` on the first row, not
+  `focus_row(0)`, so no `Stuck` task runs; the platform's reveal either
+  does nothing (row 0 inside the viewport, under the header) or puts its
+  top at the viewport's top, all of it under the 40 pt header. The
+  keyboard is on a row the user cannot see until the next ↓. Fix: route
+  that focus through the list's `focus_row(0)` or run the same check
+  (`StickyFocusEnterFix.cfg` passes).
+- **0.1.57, open minor: a `focus_row` task acts for a row that no longer
+  has the keyboard** (`StickyFocus.cfg`, `StickyFocusAtomicShort.cfg`, exit
+  12). The task never checks that row `i` still has the keyboard, so a
+  burst of ↑ / ↓ (key repeat on a busy main thread, a short pane) lets an
+  older task scroll its row back to the inset after the keyboard moved on:
+  the focused row ends under the header or cut at the bottom. Also, with
+  the guard, the task measures the core's offset while the platform's
+  300 ms focus reveal still animates (`StickyFocusGuardShort.cfg`), so a
+  quick ↓ then ↑ ↑ ↑ in a short pane ends under the header. Fix: act only
+  when `at_key(keys, cursor) == Some(i)`, and focus with
+  `focus_in_place` so the task does the whole reveal (under the header:
+  `scroll_to_index(i, 0 %, inset)`; past the bottom:
+  `scroll_to_index(i, 100 %, 0)`), `StickyFocusInPlace*.cfg` pass.
 - **0.1.55 round 4, open minor: an operation started while the watcher's
   read of an outside checkout is in flight keeps the pin**
   (`BranchLeadPinExternalBaseFix.cfg`, exit 12 at depth 7 on
