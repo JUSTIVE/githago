@@ -57,6 +57,7 @@
 //! | `accent-custom-<rrggbb>` | the history with every repository's accent forced to that custom colour for the run, as `accent-<key>` |
 //! | `search`, `search-next`, `search-far` | the search band with `GITHAGO_SCENE_SEARCH` (default `cache`) typed and its matches lit; `-next` / `-far` step to the next / previous match 2.5 s later (docs/design/search-highlight.md) |
 //! | `sidebar-tree` | the history with LOCAL's first folder (`backup`) opened and the commit of that folder's first branch selected (docs/design/sidebar-tree-and-accent-selection.md); `sidebar-tree-<accent key>` forces the accent as `accent-<key>` does |
+//! | `branch-lead`, `branch-lead-remote`, `branch-lead-cleared` | the sidebar's chosen branch leads lane 0 (docs/design/branch-lead-lane.md): `sidebar-tree`'s first `backup/` branch, via `Store::select_branch`; the first REMOTE branch off HEAD's line (REMOTE open); `branch-lead` then Escape |
 //! | `sidebar-tree-remote`, `sidebar-tree-filter`, `sidebar-tree-narrow` | `sidebar-tree` with LOCAL folded and REMOTE open; with the query `PJM-34` in the filter; at the 180 pt minimum width |
 //! | `sidebar-hot` | the history with the sidebar's resize edge held as hot: its pill lit |
 //! | `sidebar-narrow`, `sidebar-wide` | the history with the sidebar's width held at 180 or at 400 for the run, HEAD's branch selected |
@@ -364,6 +365,38 @@ pub fn apply(store: Store) {
                 if let Ok(text) = std::env::var("GITHAGO_SCENE_SEARCH") {
                     store.search_for(text);
                     set_timeout(Duration::from_millis(1500), move || store.select_and_reveal(&target));
+                }
+            }
+        }
+        // The sidebar's chosen branch leads the graph's lane 0
+        // (docs/design/branch-lead-lane.md): `sidebar-tree`'s branch through
+        // the press's own path; `-remote`: the first remote branch whose tip
+        // is not on HEAD's first-parent line; `-cleared`: then Escape.
+        scene if scene.starts_with("branch-lead") => {
+            use crate::store::Pin;
+            store.set_folder(crate::ref_tree::RefTree::Local, "backup/", true);
+            let pick = store.snapshot.with_untracked(|snap| {
+                if scene == "branch-lead-remote" {
+                    let mut line = std::collections::HashSet::new();
+                    let by_id: std::collections::HashMap<&str, &crate::git::Commit> = snap.commits.iter().map(|c| (c.id.as_str(), c)).collect();
+                    let mut at = snap.head_id.as_deref();
+                    while let Some(c) = at.and_then(|id| by_id.get(id)) {
+                        line.insert(c.id.as_str());
+                        at = c.parents.first().map(String::as_str);
+                    }
+                    let mut remote: Vec<&crate::git::Ref> =
+                        snap.remote.iter().filter(|r| by_id.contains_key(r.target.as_str()) && !line.contains(r.target.as_str())).collect();
+                    remote.sort_by_key(|r| r.name.to_lowercase());
+                    return remote.first().map(|r| (Pin::Remote(r.name.clone()), r.target.clone()));
+                }
+                let mut under: Vec<&crate::git::Ref> = snap.local.iter().filter(|r| r.name.starts_with("backup/")).collect();
+                under.sort_by_key(|r| r.name.to_lowercase());
+                under.first().map(|r| (Pin::Local(r.name.clone()), r.target.clone()))
+            });
+            if let Some((pin, target)) = pick {
+                store.select_branch(Some(pin), &target);
+                if scene == "branch-lead-cleared" {
+                    set_timeout(Duration::from_millis(1500), move || store.step_back(|| {}, || {}));
                 }
             }
         }
@@ -905,7 +938,7 @@ pub fn perf_markdown(scroll: ElementRef, built: Duration) {
 
 /// `sidebar-tree-remote`: LOCAL folded and REMOTE open.
 pub fn sidebar_tree(local_open: Signal<bool>, remote_open: Signal<bool>) {
-    if std::env::var("GITHAGO_SCENE").as_deref() == Ok("sidebar-tree-remote") {
+    if matches!(std::env::var("GITHAGO_SCENE").as_deref(), Ok("sidebar-tree-remote" | "branch-lead-remote")) {
         local_open.set(false);
         remote_open.set(true);
     }

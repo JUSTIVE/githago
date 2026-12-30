@@ -73,6 +73,8 @@ pub struct Narrow {
     /// The commit HEAD is at: the graph keeps lane 0 for its line
     /// (docs/design/head-lane.md), so a checkout lays it out again.
     pub head_id: Memo<Option<String>>,
+    /// The checked-out branch (`None`: detached).
+    pub head: Memo<Option<String>>,
     /// The branch the listed history was read for alone
     /// (docs/design/branch-solo.md).
     pub solo: Memo<Option<Solo>>,
@@ -94,6 +96,7 @@ impl Narrow {
             worktrees: narrow(snapshot, |s| &s.worktrees),
             trunk: computed(move || snapshot.with(|s| s.trunk.clone())),
             head_id: computed(move || snapshot.with(|s| s.head_id.clone())),
+            head: computed(move || snapshot.with(|s| s.head.clone())),
             solo: computed(move || snapshot.with(|s| s.solo.clone())),
             remote_names: computed(move || remote.with(|r| Shared(Rc::new(r.iter().map(|r| r.name.clone()).collect())))),
         }

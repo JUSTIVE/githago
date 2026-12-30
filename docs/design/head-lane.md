@@ -13,6 +13,10 @@ GitKraken. Other branches take lanes to its right. Checking out another
 branch (or detaching HEAD) lays the graph out again with the new current
 line on the left.
 
+Amended by `branch-lead-lane.md` (0.1.55): `head` is now the `lead`, which
+is HEAD's commit unless a branch is chosen in the sidebar, whose tip then
+leads lane 0 instead. Everything below holds for the lead.
+
 ## 2. Why
 
 Before, `layout_kinds` gave each new line the lowest free lane in list

@@ -383,6 +383,24 @@ everystate SidebarTreeDeleteFocus.tla                                     # a su
 everystate -config SidebarTreeDeleteFocusAsWritten.cfg SidebarTreeDeleteFocus.tla   # round 1 (LocalAt / TagAt walk git's order from `at`): must exit 12 (NextRow)
 everystate SidebarShownKeys.tla                                           # the code (0.1.51 round 3: only LOCAL and TAGS note their keys; REMOTE does not write `shown_local`): passes
 everystate -config SidebarShownKeysAsWritten.cfg SidebarShownKeys.tla     # round 2 (REMOTE's `ref_rows` called note_shown_keys(false, ..)): must exit 12 (NextRow)
+everystate BranchLeadPin.tla                                              # a suggested fix (checkout clears the pin as it starts; a gone pin is let go only outside an operation by a read started after it was set): passes
+everystate -config BranchLeadPinHeadTopic.cfg BranchLeadPin.tla           # the same fix, HEAD on topic (the branch renamed): passes
+everystate -config BranchLeadPinAsWritten.cfg BranchLeadPin.tla           # the code (0.1.55, settle_pin on every applied read): must exit 12 (LeadsChosen, open finding)
+everystate -config BranchLeadPinAsWrittenRename.cfg BranchLeadPin.tla     # the code, renames only, no press while busy: must exit 12 (LeadsChosen, open finding: a read in flight drops the renamed pin)
+everystate -config BranchLeadPinAsWrittenHeadRename.cfg BranchLeadPin.tla # the code, renaming HEAD's own branch: must exit 12 (LeadsChosen, open finding: the head's name changed, the pin on main goes)
+everystate -config BranchLeadPinAsWrittenCheckout.cfg BranchLeadPin.tla   # the code, checkouts only, no press while busy: must exit 12 (LeadsChosen, minor: HEAD's row pressed before the checkout's read lands)
+everystate -config BranchLeadPinCodePress.cfg BranchLeadPinCode.tla        # round 2 code (pin_at, head_renamed, checkout clears), press pins HEAD's row too: must exit 12 (LeadsChosen, open: a read landing mid-rename of HEAD's branch)
+everystate -config BranchLeadPinCode.cfg BranchLeadPinCode.tla             # round 2 code as is (HEAD's row pins None): must exit 12 (LeadsChosen, minor: HEAD's row pressed before the checkout's read)
+everystate -config BranchLeadPinCodeRaceFixPress.cfg BranchLeadPinCode.tla # round 3's race fix with HEAD's row pinned (round 4's press; the baseline rule itself is checked in BranchLeadPinExternal): passes
+everystate -config BranchLeadPinCodeRaceFixPressMain.cfg BranchLeadPinCode.tla # the same, HEAD on main: passes
+everystate -config BranchLeadPinCodeRaceFixPressBusy.cfg BranchLeadPinCode.tla # the same, presses while busy: passes
+everystate -config BranchLeadPinCodeRaceFix.cfg BranchLeadPinCode.tla      # round 3 code (baseline HEAD name, stamp at every end), HEAD's row pins None: must exit 12 (LeadsChosen, the minor press finding only, resolved in round 4)
+everystate -config BranchLeadPinExternalCode.cfg BranchLeadPinExternal.tla  # the code (0.1.55 round 4: HEAD-name baseline apart from the pin, HEAD's row pins too), checkouts in a terminal, no operation started while their read is in flight (ExtSettles): passes
+everystate -config BranchLeadPinExternalNoOutside.cfg BranchLeadPinExternal.tla # the code, failed operations, no outside checkout: passes
+everystate -config BranchLeadPinExternalBaseFix.cfg BranchLeadPinExternal.tla # the code with the residual race in: must exit 12 at depth 7 (LeadsChosen, open minor: an operation starts while the watcher's read of an outside checkout is in flight)
+everystate -config BranchLeadPinExternalRound3.cfg BranchLeadPinExternal.tla # round 3 (a press forgets the baseline): must exit 12 at depth 4 (LeadsChosen, resolved finding)
+everystate BandEase.tla                                                   # the fix, now the code (round 2 row_band: 0 only in a style run where `at` changed and `laid` moved): passes
+everystate -config BandEaseAsWritten.cfg BandEase.tla                     # the code (0.1.55 row_band duration: `seen` vs `laid` in any style run): must exit 12 (EaseRule, open finding)
 ```
 
 Exit 0 is a pass at the `.cfg`'s bounds; 12 is an invariant violation, 13 a
@@ -521,8 +539,100 @@ its generations are unchanged (`StoreRefresh`).
 | `SidebarFolders` | `SidebarState.folders` / `query_closed` (a signal per list), `Store::set_folder` (reads `queried` untracked), `Store::follow_query` (0.1.52: an effect per query, each clearing its lists' `query_closed`) (`src/store.rs`); `tree_rows`, `folder_cell`, `tree_keys`' → / ←, `reveal` from `local_rows`' `RowFocus::Local` effect (`src/shell/sidebar.rs`) | once the turn's effects have run, a list under a query shows every folder open but those the user closed during this very query of that list; a list with no query shows each folder as the user (or a reveal) last left it, else its default (`FoldersRight`) | 2026-12-29, sidebar tree 0.1.51 (uncommitted on `2b21f3a`), lists B (LOCAL/REMOTE/TAGS, `filter`) and W (Worktrees, `worktree_filter`), folders f g, queries 0..2, MaxSteps = 6: `SidebarFoldersAsWritten.cfg` (0.1.51) exits 12 on `FoldersRight` at depth 4 (B's query 1, press closes B/f, W's query typed: B/f opens again though B's query never changed); `SidebarFolders.cfg` (fix: clear only the changed list's entries) passes (13,453 distinct states). 2026-12-29, 0.1.52: the code is the fix (`SidebarFolders.cfg`, 13,453 distinct states, exit 0); `SidebarFoldersAsWritten.cfg` keeps 0.1.51 and exits 12; `SidebarFoldersNoClear.cfg` and `SidebarFoldersSetIgnoresQuery.cfg` (mutations) exit 12. Effects run in the turn of the write (nsh; see `PromptInert`); `EffectsLate = TRUE` is kept as a knob, not run. Leaves out: the tree's shape (rule 1, chains: `ref_tree` unit tests), repository switching (state is per `Store`), the defaults' exact paths |
 | `SidebarTreeDeleteFocus` | `Store::branch_op`'s `RowFocus::LocalAt(at)` (`at` from `snapshot.local`, git's refname order) (`src/store.rs`); `local_rows`' `LocalAt` effect and `ref_rows`' `TagAt` effect (skip `at` in the new list, first name in `listing.keys`, else the last key) (`src/shell/sidebar.rs`); `ref_tree::ref_rows` (folders first, rule 1) | after a Delete the keyboard lands on the row the user saw right after the deleted one if it is still listed, else the last row, else the header; never on a row not shown (`NextRow`) | 2026-12-29, sidebar tree 0.1.51, refs a b/x b/y b/z z, folder b open or closed, MaxDrops = 2: `SidebarTreeDeleteFocusAsWritten.cfg` (the code) exits 12 on `NextRow` at depth 3 (rows b/ b/x b/y b/z a z; delete `a` (at = 0): the code focuses b/x at the top, the row after `a` was z); `SidebarTreeDeleteFocus.cfg` (fix) passes (107 distinct states). The code never focuses a hidden row (checked in the same invariant). Leaves out: the filter (as `StashDropFocus`), a push or fetch mid-delete, case-insensitive vs byte order (another source of the same mismatch). 2026-12-29 round 2: the code is now `Mode = "tree"` (`RowFocus::LocalAfter` / `TagAfter { keys, name }`, `ref_tree::key_after`), on the assumption that `keys` are the rows LOCAL (TAGS) showed. `SidebarTreeDeleteFocus.cfg` passes, `SidebarTreeDeleteFocusAsWritten.cfg` (round 1) exits 12. The assumption fails for LOCAL: see `SidebarShownKeys` |
 | `SidebarShownKeys` | `Store::note_shown_keys(tags, keys)` into `Focusing.shown_local` / `shown_tags` (`src/store.rs`), called from an effect in `local_rows` (`false`) and in `ref_rows` (`tags`: `false` for REMOTE, `true` for TAGS) (`src/shell/sidebar.rs`); `Store::branch_op` copying `shown_local` into `RowFocus::LocalAfter`; `ref_tree::key_after`; `ever_open(remote_open)` (REMOTE has no keys until first opened) | after a Delete of a LOCAL row the keyboard lands on the row shown right after it if still listed, else the last row, else the header (`NextRow`) | 2026-12-29, sidebar tree 0.1.51 round 2, LOCAL m1 m2 m3, REMOTE origin/ origin/r1 origin/r2, MaxDrops = 2; each note effect reruns when its own keys memo changes (first read, opening REMOTE, typing or clearing the filter, a landing), in either order: `SidebarShownKeysAsWritten.cfg` (the code) exits 12 on `NextRow` at depth 6 (first read: LOCAL writes m1 m2 m3; the user opens REMOTE: REMOTE writes origin/ origin/r1 origin/r2 over it; delete m1: `keys` = REMOTE's rows, `key_after` finds no m1 and no LOCAL key in them, falls to the last: m3, not m2); `SidebarShownKeys.cfg` (REMOTE does not write `shown_local`) passes (283 distinct states). 2026-12-29 round 3: the code now matches `Mode = "fix"` (`ref_rows` calls `note_shown_keys(true, ..)` only when `tags`; REMOTE has no note effect): `SidebarShownKeys.cfg` exit 0, `SidebarShownKeysAsWritten.cfg` (round 2) exit 12. Leaves out: the tree shape (`SidebarTreeDeleteFocus`), TAGS (only TAGS writes `shown_tags`), a fetch changing REMOTE's keys (another way to the same write) |
+| `BranchLeadPin` | `Weaving.pin`, the `lead` memo, `Store::select_branch`, `settle_pin` (called after `snapshot.set` in `refresh_focusing_held`'s apply), `branch_op`'s rename `done`, `run_then` / `start`, `Loads::finish` (`src/store.rs`); `local_rows`' press (HEAD's row pins `None`) (`src/shell/sidebar.rs`); docs/design/branch-lead-lane.md 3.2 | once no operation runs and no read is in flight, lane 0 holds the branch the user last chose in the sidebar (following its name through a rename), or HEAD's when they chose none, it is gone, or they checked out since | 2026-12-30, 0.1.55 (uncommitted on `eb348bd`), branches main / topic / topic2, MaxClock = 5 (read and operation starts): `BranchLeadPin.cfg` (a fix) passes (139,948 distinct states; also at MaxClock = 7), `BranchLeadPinHeadTopic.cfg` (the fix, HEAD on topic) passes (105,209); `BranchLeadPinAsWritten.cfg` (the code) exits 12, and so do `...AsWrittenRename.cfg` (a read started before the rename lands after its `done`, or one started during it lands before: `gone` clears the pin), `...AsWrittenHeadRename.cfg` (pin main, rename the checked-out topic: `Snapshot::head` changes name, `moved` clears the pin) and `...AsWrittenCheckout.cfg` (HEAD's row pressed after the checkout's `done`, before its read: the press stores `None`). A read reads refs and HEAD atomically as it starts; external checkouts, deletes, remote pins, solo and `Pin::Commit` (no press reaches it) are left out |
+| `BranchLeadPinCode` | `BranchLeadPin` redone for round 2's `settle_pin` (`pin_at` gate on both rules, `gone` only outside `busy`, `moved` unless HEAD's name is `head_renamed`), `stamp_pin` in `select_branch` and the rename's `done`, `clear_pin_for_checkout` in `act` / `new_branch` / `checkout_pull_request` (`src/store.rs`); `local_rows`' press (`src/shell/sidebar.rs`) | as `BranchLeadPin` | 2026-12-30, 0.1.55 round 2 (uncommitted on `eb348bd`), main / topic / topic2, MaxClock = 5: `BranchLeadPinCode.cfg` / `...CodeMain.cfg` (the code) exit 12 at depth 6 (HEAD's row pressed after the checkout's `done`, before its read); `...CodePress.cfg` / `...CodePressBusy.cfg` (the code with the press fix) exit 12 at depth 8 (pin main, rename HEAD's topic: a read started after `git branch -m` lands before `done`, `head_renamed` is not set yet, `moved` clears the pin); `...CodeRaceFix.cfg` / `...CodeRaceFixMain.cfg` (race fix, press as written) exit 12; `...CodeRaceFixPress.cfg` (62,208 distinct), `...RaceFixPressMain.cfg` (68,724), `...RaceFixPressBusy.cfg` (116,053) pass. External checkouts are still left out: the race fix sees one only from the second read after a pin or an operation |
+| `BranchLeadPinExternal` | `BranchLeadPinCode` plus a third branch `side`, checkouts in a terminal (the watcher's read starts after) and failed operations (`Store::start`'s `Err` arm: `busy` false, `operation_ended`, no `done`); round 4's `Weaving.head_seen` / `op_at` / `pin_at`, `Store::operation_ended`, `stamp_pin`, `select_branch` (forgets `head_seen` only when `started > applied`), `settle_pin` (`src/store.rs`); `local_rows`' press, HEAD's row pinned too (`src/shell/sidebar.rs`) | as `BranchLeadPin`, with design 3.2's "HEAD changes branch: HEAD leads again" for outside checkouts | 2026-12-30, 0.1.55 round 3 (uncommitted on `eb348bd`), main / topic / topic2 / side, MaxClock = 5, presses while busy: `...ExternalNoOutside.cfg` passes (1,101,200 distinct states, depth 24); `...ExternalCode.cfg` exits 12 at depth 4 (pin topic, check out main in a terminal, the watcher's read lands: it is the first read after the press, so it only records `main` and the pin stays); `...ExternalBaseFix.cfg` (a fix) exits 12 at depth 7 on a residual race. 2026-12-30, round 4: `BaseFix = TRUE` is the code, with the press's reset narrowed from "a read in flight" to "a read that may still apply" (with any read in flight, `...ExternalCode.cfg` exited 12 at depth 8: a stale read in flight at the press was dropped, the baseline stayed empty, and an outside checkout after the press only recorded). `...ExternalCode.cfg` (`ExtSettles`: no operation starts while an outside checkout's read is in flight) passes (1,752,763 distinct states, depth 24); `...ExternalNoOutside.cfg` passes (1,282,769, depth 24); `...ExternalBaseFix.cfg` (the residue in) exits 12 at depth 7; `...ExternalRound3.cfg` exits 12 at depth 4. Outside checkouts only when no read is in flight (`ExtQuiet`); detached HEAD mid-rebase, remote and commit pins left out |
+| `BandEase` | `row_band`'s `seen`, `at` and `duration` closure (`src/shell/history.rs`), `Weaving.laid` bumped in the `rows` memo and `Store::layouts` (`src/store.rs`), nsh-core 0.11 `StyleRefinement::resolved` (one computation over every bound part); docs/design/branch-lead-lane.md 10 | a band colour a re-layout changed does not ease; one only the selection changed eases (FAST) as before | 2026-12-30, 0.1.55 (uncommitted on `eb348bd`), MaxLaid = 4: `BandEase.cfg` (a fix) passes (119 distinct states); `BandEaseAsWritten.cfg` (the code) exits 12 on `EaseRule` in 3 states: the `rows` memo reruns without changing this row's `at` (a page, a refresh, a WIP change), so its style does not run and `seen` stays behind; the next selection of that row runs the style, `seen != laid`, duration 0: the selection band snaps. Assumes nsh resolves all bound parts of a style together (read in `resolved`); reduced motion and the transition's own timing are left out |
 
 ## Open findings
+
+- **0.1.55 round 4, open minor: an operation started while the watcher's
+  read of an outside checkout is in flight keeps the pin**
+  (`BranchLeadPinExternalBaseFix.cfg`, exit 12 at depth 7 on
+  `LeadsChosen`; accepted). Pin topic, `git checkout main` in a terminal,
+  and before the watcher's read lands start an in-app operation (a rename;
+  it may fail): that read lands during the operation (not judged: `busy`)
+  or after its end (not judged: started before `op_at`), and the
+  operation's own read only records `main`. The pin stays until the user
+  presses another row or checks out in the app. The window is the
+  watcher's debounce plus one read.
+- (Resolved in 0.1.55 round 4: `Weaving.head_seen` is kept apart from the
+  pin; every read landing outside `busy` after the last operation's end
+  records it, only `Store::operation_ended` forgets it, and a press forgets
+  it only while a read that may still apply is in flight;
+  `BranchLeadPinExternalCode.cfg` exit 0, `...ExternalRound3.cfg` exit 12;
+  `tests/branch_lead.rs` `a_checkout_in_a_terminal_gives_lane_0_back_to_head`
+  passes, and fails with the press forgetting the baseline)
+  **0.1.55 round 3: a checkout in a terminal right after a press keeps the
+  pin** (major, new in round 3; `BranchLeadPinExternalCode.cfg`, exit 12 on
+  `LeadsChosen`). `select_branch` -> `stamp_pin` forgets `pin_head`, and a
+  press starts no read, so the first read after the press is usually the
+  watcher's read of the terminal's `git checkout`: `settle_pin` only records
+  the new HEAD name and never compares, and the old pin keeps lane 0 against
+  design 3.2. Round 2 caught this plain case. Fix: keep the HEAD-name
+  baseline apart from the pin; every read landing outside `busy` after the
+  last operation's end records it; reset it only at an operation's end; a
+  press keeps it unless a read is in flight (`...ExternalBaseFix.cfg`; still
+  exits 12 on a narrower race: an operation ends while the watcher's read of
+  an outside checkout is in flight).
+- (Round 3: fixed; `BranchLeadPinCodeRaceFixPress*.cfg` pass, and
+  `BranchLeadPinCodeRaceFix.cfg`, the code with HEAD's row pinning None,
+  fails only on the minor press finding below)
+- **0.1.55 round 2: a read landing during a rename of HEAD's branch drops
+  the pin** (major; `BranchLeadPinCodePress.cfg`, exit 12 on
+  `LeadsChosen`). Round 2 fixed the rest of the finding below (the
+  `pin_at` gate; `gone` only outside `busy`; the deterministic HEAD
+  rename via `head_renamed`). Left: pin `main`, rename the checked-out
+  `topic` to `topic2`; a read (Cmd-R, a page) that reads the disk after
+  `git branch -m` lands before `branch_op`'s `done`. `head_renamed` is set
+  only in `done`, so `moved` is true and the pin goes. Second trace (same
+  rule, `BranchLeadPinCodeRaceFix*.cfg` before the press fix): after a
+  checkout's `done`, the user pins a branch; a read started after the
+  press lands before the checkout's own read; `moved` compares against the
+  pre-checkout snapshot and drops the pin. Fix (`...CodeRaceFixPress*.cfg`
+  pass): compare HEAD's name not with the previous snapshot but with the
+  name the first read started after the pin / the last operation's `done`
+  saw (outside `busy`); stamp `pin_at` at every operation's `done`.
+- (Round 2: partly fixed, see above)
+  **0.1.55: a pin is dropped by a read that does not mean it** (major;
+  `BranchLeadPinAsWrittenRename.cfg` and `BranchLeadPinAsWrittenHeadRename.cfg`,
+  exit 12 on `LeadsChosen`). `settle_pin` runs on every applied read and
+  clears the pin when its branch is missing or `Snapshot::head`'s name
+  differs from the last snapshot's. (1) Rename the pinned `topic` to
+  `topic2` while a read is in flight (a page, Cmd-R, a fetch's read): that
+  read, started before the rename, lands after `branch_op`'s `done` moved
+  the pin to `topic2` and lacks `topic2`; or one started during the rename
+  lands before `done` and lacks `topic`. Either way the pin goes and HEAD
+  leads, against 3.2's "renaming the pinned branch moves the pin" and
+  "a pin is only cleared by a successful read that lacks its branch".
+  (2) Pin `main`, rename the checked-out branch: HEAD did not change
+  branch, but its name did, so `moved` clears the pin (deterministic, no
+  race). Fix (`BranchLeadPin.cfg` passes): let go of a gone pin only
+  outside an operation and only on a read started after the pin was set
+  or moved (`Loads.started` kept with the pin); clear the pin as the
+  user's checkout starts, and on a read only for a HEAD change that no
+  in-app operation explains (not a rename of HEAD's branch).
+- (Resolved in 0.1.55 round 4: `local_rows` pins HEAD's own row too;
+  `BranchLeadPinCodeRaceFixPress*.cfg` describe the code and pass)
+  **0.1.55: HEAD's row pressed between a checkout's end and its read
+  stores no pin** (minor; `BranchLeadPinAsWrittenCheckout.cfg`, exit 12).
+  `local_rows` pins `None` for `r.is_head` of the snapshot still showing
+  the old HEAD; the checkout's read then moves HEAD and the old branch the
+  user chose is not on lane 0. Fix: pin the pressed branch even when it is
+  HEAD's (the lead id is the same, so nothing re-runs).
+- (Resolved in round 2: `row_band` keeps `(layouts, at)`; `BandEase.cfg`
+  exit 0 now describes the code, `BandEaseAsWritten.cfg` exit 12)
+  **0.1.55: the first selection after a re-layout does not ease**
+  (major, a regression of the selection band's FAST ease;
+  `BandEaseAsWritten.cfg`, exit 12 on `EaseRule`). `Weaving.laid` grows
+  every time the `rows` memo runs (pages, refreshes that change the
+  history or the WIP rows, lead changes), but a row's band style only
+  runs when one of its bound parts changes. A row whose `at` stayed the
+  same keeps an old `seen`; the next press on it (and the row it leaves)
+  runs the style, `seen != laid`, and the duration is 0. Fix
+  (`BandEase.cfg` passes): return 0 only when `at` itself changed in this
+  run and `laid` moved (keep the last `at` beside `seen`), else FAST.
+
 
 - (Resolved in round 3: `ref_rows` runs the note effect only for TAGS;
   `SidebarShownKeys.cfg` exit 0, `SidebarShownKeysAsWritten.cfg` exit 12;

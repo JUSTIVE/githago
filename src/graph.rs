@@ -73,18 +73,20 @@ pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) ->
 /// laid out as a commit that nothing waits for, so it opens a lane of its
 /// own, which runs dashed to its base.
 ///
-/// `head` is the commit HEAD is at (docs/design/head-lane.md): lane 0 is
-/// kept for it and its first parents, from the top of the graph down, so
-/// the current branch is the leftmost line. Above HEAD's row lane 0 stays
-/// empty (nothing else takes it), unless a merge above forks into HEAD's
-/// commit, whose line then runs down it. `None` lays out as before.
-pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool)>, head: Option<&'a str>) -> Vec<Row> {
+/// `lead` is the commit whose line leads (docs/design/head-lane.md,
+/// amended by docs/design/branch-lead-lane.md): HEAD's, or the tip of the
+/// branch chosen in the sidebar. Lane 0 is kept for it and its first
+/// parents, from the top of the graph down, so that branch is the leftmost
+/// line. Above the lead's row lane 0 stays empty (nothing else takes it),
+/// unless a merge above forks into the lead's commit, whose line then runs
+/// down it. `None` lays out as before.
+pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool)>, lead: Option<&'a str>) -> Vec<Row> {
     // Each lane holds the id of the commit it is waiting for. Lane 0 waits
-    // for HEAD's commit from the start, and then, as each of its commits
+    // for the lead's commit from the start, and then, as each of its commits
     // takes the lane it waits in (the lowest), for the next first parent.
-    let mut lanes: Vec<Option<&str>> = head.map(|h| vec![Some(h)]).unwrap_or_default();
-    // Lane 0 is reserved for HEAD with no line drawn in it yet.
-    let mut reserved = u64::from(head.is_some());
+    let mut lanes: Vec<Option<&str>> = lead.map(|h| vec![Some(h)]).unwrap_or_default();
+    // Lane 0 is reserved for the lead with no line drawn in it yet.
+    let mut reserved = u64::from(lead.is_some());
     // The lanes that began at a stash and are still on their way down.
     let mut dashing = 0u64;
     let mut rows = Vec::new();
@@ -130,7 +132,7 @@ pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String]
         while lanes.last() == Some(&None) {
             lanes.pop();
         }
-        // HEAD's commit takes its lane; a merge forking into it draws its
+        // The lead's commit takes its lane; a merge forking into it draws its
         // line down the lane from here.
         if lane == 0 || forks_out & 1 != 0 {
             reserved = 0;
@@ -165,19 +167,19 @@ pub fn layout_kinds<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String]
 /// their HEAD commit's row) is fitted onto the lanes the history already
 /// uses (docs/design/worktree-wip.md, section 2.3): the empty lane right of
 /// the commit's lane, else the empty one left of it, else the commit's own
-/// lane. A WIP never opens a lane, so no lane and no width moves. `head`
-/// keeps lane 0 for HEAD's line, as in [`layout_kinds`]: a WIP above HEAD's
-/// row is not fitted onto lane 0 beside its commit.
-pub fn layout_wips<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool, bool)>, head: Option<&'a str>) -> Vec<Row> {
+/// lane. A WIP never opens a lane, so no lane and no width moves. `lead`
+/// keeps lane 0 for the lead's line, as in [`layout_kinds`]: a WIP above the
+/// lead's row is not fitted onto lane 0 beside its commit.
+pub fn layout_wips<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String], bool, bool)>, lead: Option<&'a str>) -> Vec<Row> {
     let entries: Vec<_> = commits.into_iter().collect();
-    let mut rows = layout_kinds(entries.iter().filter(|e| !e.3).map(|e| (e.0, e.1, e.2)), head);
+    let mut rows = layout_kinds(entries.iter().filter(|e| !e.3).map(|e| (e.0, e.1, e.2)), lead);
     if entries.iter().all(|e| !e.3) {
         return rows;
     }
     let n = width(&rows);
-    // Lane 0 is kept for HEAD's line down to its row: no WIP above it is
-    // fitted there (HEAD unlisted: none at all).
-    let head_row = head.map(|h| entries.iter().filter(|e| !e.3).position(|e| e.0 == h).unwrap_or(usize::MAX));
+    // Lane 0 is kept for the lead's line down to its row: no WIP above it is
+    // fitted there (the lead unlisted: none at all).
+    let lead_row = lead.map(|h| entries.iter().filter(|e| !e.3).position(|e| e.0 == h).unwrap_or(usize::MAX));
     let mut out = Vec::with_capacity(entries.len());
     let mut at = 0; // the next laid-out row
     let mut i = 0;
@@ -200,7 +202,7 @@ pub fn layout_wips<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String],
         // Nearest the commit first: the last of the run.
         let mut lane_of = vec![base; run];
         let mut taken = 0u64;
-        let reserved = head_row.is_some_and(|h| at <= h);
+        let reserved = lead_row.is_some_and(|h| at <= h);
         for k in (0..run).rev() {
             let free = |c: usize| c < n && passing & bit(c) == 0 && taken & bit(c) == 0 && !(reserved && c == 0);
             if let Some(c) = [Some(base + 1), base.checked_sub(1)].into_iter().flatten().find(|&c| free(c)) {
@@ -1184,6 +1186,41 @@ mod tests {
         assert_eq!(width(&rows), 2, "no lane is added");
     }
 
+    // ---- The lead lane (docs/design/branch-lead-lane.md) ----
+
+    /// `main` (HEAD, newest first) and `topic`, diverging after `base`.
+    const DIVERGED: &[(&str, &[&str])] =
+        &[("m2", &["m1"]), ("m1", &["base"]), ("t2", &["t1"]), ("t1", &["base"]), ("base", &["a"]), ("a", &[])];
+
+    #[test]
+    fn a_pinned_branch_leads_lane_0_with_head_to_its_right() {
+        let rows = with_head(DIVERGED, "t2");
+        let lanes: Vec<u8> = rows.iter().map(|r| r.lane).collect();
+        assert_eq!(lanes, [1, 1, 0, 0, 0, 0], "topic's first parents are lane 0, main's tip is right of it");
+        assert!(lane_0_clear_above(&rows, 2), "lane 0 is empty above topic's tip: {rows:?}");
+        assert_eq!(width(&rows), 2, "no lane is added");
+    }
+
+    #[test]
+    fn unpinned_the_lead_is_head_again() {
+        let rows = with_head(DIVERGED, "m2");
+        let lanes: Vec<u8> = rows.iter().map(|r| r.lane).collect();
+        assert_eq!(lanes, [0, 0, 1, 1, 0, 0], "main leads lane 0, topic's line is right of it");
+        assert!(lane_0_clear_above(&rows, 0));
+    }
+
+    #[test]
+    fn a_wip_above_the_lead_is_not_fitted_onto_lane_0() {
+        let own = |id: &str, parents: &[&str]| (id.to_owned(), parents.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        // The lead is topic (t), not HEAD's main: main's x on m and y beside
+        // it, a WIP on m whose left lane is the lead's.
+        let list = [own("x", &["m"]), own("y", &["b"]), own("wip", &["m"]), own("m", &["b"]), own("t", &["b"]), own("b", &[])];
+        let rows = layout_wips(list.iter().map(|(id, p)| (id.as_str(), p.as_slice(), false, id == "wip")), Some("t"));
+        assert_eq!((rows[4].lane, rows[5].lane), (0, 0), "the lead and its parent: {rows:?}");
+        assert!(rows[..4].iter().all(|r| r.lane != 0 && (r.top | r.bottom | r.links) & 1 == 0), "{rows:?}");
+        assert_eq!(rows[2].lane, rows[3].lane, "the WIP stays on its commit's lane, not the lead's");
+    }
+
     #[test]
     fn head_on_a_merge_keeps_its_first_parents_on_lane_0() {
         // HEAD is a merge of x into its own line (a); x's line forks right.
@@ -1521,5 +1558,72 @@ mod tests {
         assert!((0..rows.len()).all(|i| node(&rows, &inks, i) < PALETTE));
         let metas: Vec<Meta<'_>> = Vec::new();
         assert_eq!(super::inks(GraphColors::Branch, &rows, &metas, None, &[], fake_hue), Inks::Depth);
+    }
+
+    /// Measures a lead change on a real repository
+    /// (docs/design/branch-lead-lane.md, section 9):
+    /// `GITHAGO_BENCH_REPO=<dir> cargo test --release --lib lead_change_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, on the repository GITHAGO_BENCH_REPO names"]
+    fn lead_change_cost() {
+        use crate::settings::GraphColors;
+        use std::time::Instant;
+        fn best(mut f: impl FnMut()) -> f64 {
+            (0..40)
+                .map(|_| {
+                    let t = Instant::now();
+                    f();
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .fold(f64::MAX, f64::min)
+        }
+        let Ok(dir) = std::env::var("GITHAGO_BENCH_REPO") else { return };
+        for limit in [2_000usize, 100_000] {
+            let snap = crate::git::Snapshot::load_signed(std::path::Path::new(&dir), limit).0.unwrap();
+            let commits = &snap.commits;
+            let pin = snap.local.iter().find(|r| r.name.starts_with("backup/") && commits.iter().any(|c| c.id == r.target));
+            let tip = pin.map_or_else(|| commits[commits.len() / 2].id.clone(), |r| r.target.clone());
+            let last = commits.last().unwrap().id.clone();
+            let remotes: Vec<String> = snap.remote.iter().map(|r| r.name.clone()).collect();
+            let resolve = best(|| {
+                let t = snap.local.iter().find(|r| r.target == tip).map(|r| r.target.clone());
+                std::hint::black_box(commits.iter().any(|c| Some(&c.id) == t.as_ref()));
+                std::hint::black_box(commits.iter().any(|c| c.id == last));
+            });
+            let entries = || commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some(), false));
+            let rows = layout_wips(entries(), Some(tip.as_str()));
+            let head = snap.head_id.as_deref();
+            let lay = best(|| {
+                std::hint::black_box(layout_wips(entries(), Some(tip.as_str())));
+            });
+            let lay_head = best(|| {
+                std::hint::black_box(layout_wips(entries(), head));
+            });
+            let metas: Vec<Meta<'_>> = commits
+                .iter()
+                .map(|c| Meta {
+                    id: &c.id,
+                    parents: &c.parents,
+                    refs: &c.refs,
+                    email: &c.email,
+                    author: &c.author,
+                    summary: &c.summary,
+                    stash: c.stash.is_some(),
+                    wip: false,
+                })
+                .collect();
+            let ink = |mode| {
+                best(|| {
+                    std::hint::black_box(inks(mode, &rows, &metas, snap.trunk.as_deref(), &remotes, crate::ui::controls::hue_of));
+                })
+            };
+            println!(
+                "commits {:>6}: lead resolve {resolve:.3} ms, rows {lay:.3} ms (HEAD lead {lay_head:.3} ms), inks Depth {:.3} ms, Branch {:.3} ms, tip row {:?}",
+                commits.len(),
+                ink(GraphColors::Depth),
+                ink(GraphColors::Branch),
+                commits.iter().position(|c| c.id == tip),
+            );
+        }
     }
 }

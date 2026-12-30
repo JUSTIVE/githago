@@ -2843,6 +2843,7 @@ pub mod probe {
     }
 
     static COUNTS: Mutex<BTreeMap<PathBuf, Count>> = Mutex::new(BTreeMap::new());
+    static LANES: Mutex<BTreeMap<PathBuf, Vec<(String, u8)>>> = Mutex::new(BTreeMap::new());
 
     fn key(dir: &Path) -> PathBuf {
         std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
@@ -2881,6 +2882,19 @@ pub mod probe {
     /// The graph's rows (or inks) of the repository at `dir` are worked out.
     pub(crate) fn graph_ran(dir: &Path) {
         count(dir, |c| c.graph += 1);
+    }
+
+    /// The graph's rows of the repository at `dir` were laid out: the first
+    /// rows' ids and lanes are kept (docs/design/branch-lead-lane.md).
+    pub(crate) fn graph_lanes<'a>(dir: &Path, ids: impl Iterator<Item = &'a str>, rows: &[crate::graph::Row]) {
+        let lanes: Vec<(String, u8)> = ids.zip(rows).take(2000).map(|(id, r)| (id.to_owned(), r.lane)).collect();
+        LANES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key(dir), lanes);
+    }
+
+    /// Each listed commit's id and lane in the last layout of `dir` (up to
+    /// the first 2,000 rows).
+    pub fn lanes_of(dir: &Path) -> Vec<(String, u8)> {
+        LANES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key(dir)).cloned().unwrap_or_default()
     }
 
     /// How many times the graph's rows and inks of `dir` have been worked

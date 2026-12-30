@@ -639,6 +639,42 @@ struct Weaving {
     narrow: Narrow,
     /// See [`Store::quiet`].
     quiet: Signal<bool>,
+    /// The branch chosen in the sidebar, whose line leads the graph's lane 0
+    /// (docs/design/branch-lead-lane.md).
+    pin: Signal<Option<Pin>>,
+    /// How many times the rows were laid out: a band reads it to tell a
+    /// colour that changed with the layout (it does not ease) from one that
+    /// changed with the selection.
+    laid: Stored<u64>,
+    /// `Loads.started` when the pin was set or moved, or an operation
+    /// ended: only a read started after it may let the pin go
+    /// (specs/BranchLeadPinExternal.tla, `pinAt`).
+    pin_at: Stored<u64>,
+    /// `Loads.started` when the last operation ended: a read started
+    /// before it may have read the disk mid-operation, so it does not
+    /// record `head_seen` (specs/BranchLeadPinExternal.tla, `opAt`).
+    op_at: Stored<u64>,
+    /// HEAD's branch name as the last read started after the last
+    /// operation's end and landed outside an operation saw it (`Some`; the
+    /// inner `None` is a detached HEAD); `None` after an operation ends
+    /// (or a press while a read is in flight) until such a read lands.
+    /// Kept apart from the pin, so a press right before a checkout in a
+    /// terminal still has the name from before it: a read that sees
+    /// another name lets the pin go. Compared with this and not with the
+    /// previous snapshot, a read of the disk between an operation's work
+    /// and its `done` (a rename) cannot look like a checkout
+    /// (specs/BranchLeadPinExternal.tla, `pinHead`, `BaseFix`).
+    head_seen: Stored<Option<Option<String>>>,
+}
+
+/// What the sidebar chose to lead the graph's lane 0
+/// (docs/design/branch-lead-lane.md): a branch by name, so a commit that
+/// moves it moves the lead with it, or a commit (a detached worktree's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pin {
+    Local(String),
+    Remote(String),
+    Commit(String),
 }
 
 /// The selected stash: its commit id (the stash pane, its diff), by id,
@@ -763,6 +799,8 @@ impl Store {
     pub fn new(dir: PathBuf) -> Self {
         #[cfg(debug_assertions)]
         let probe_dir = dir.clone();
+        #[cfg(debug_assertions)]
+        let probe_dir_lanes = dir.clone();
         let snapshot = signal(Snapshot::default());
         let narrow = Narrow::new(snapshot);
         let search = Search::new();
@@ -792,28 +830,45 @@ impl Store {
             let placed = wips.with(|w| git::weave_worktrees(listed, w));
             Some(placed)
         });
+        // The commit whose line leads lane 0 (docs/design/head-lane.md,
+        // docs/design/branch-lead-lane.md): a soloed branch's tip (the first
+        // row of a walk from it alone), else the sidebar's pinned branch's
+        // tip while it is listed, else HEAD's commit, kept for it even while
+        // it is on a page not yet loaded, so paging moves no lane. A memo of
+        // the id alone, so the rows run again only when the lead moves.
+        let pin: Signal<Option<Pin>> = signal(None);
+        let lead = computed(move || {
+            if narrow.solo.with(Option::is_some) {
+                return narrow.commits.with(|c| c.first().map(|c| c.id.clone()));
+            }
+            let tip = pin.with(|p| match p {
+                Some(Pin::Local(name)) => narrow.local.with(|l| l.iter().find(|r| r.name == *name).map(|r| r.target.clone())),
+                Some(Pin::Remote(name)) => narrow.remote.with(|l| l.iter().find(|r| r.name == *name).map(|r| r.target.clone())),
+                Some(Pin::Commit(id)) => Some(id.clone()),
+                None => None,
+            });
+            if let Some(tip) = tip
+                && narrow.commits.with(|c| c.iter().any(|c| c.id == tip))
+            {
+                return Some(tip);
+            }
+            let more = narrow.more.get();
+            narrow.head_id.get().filter(|h| more || narrow.commits.with(|c| c.iter().any(|c| c.id == *h)))
+        });
+        let laid = stored(0u64);
         let rows = computed(move || {
             #[cfg(debug_assertions)]
             git::probe::graph_ran(&probe_dir);
-            // Lane 0 is HEAD's (docs/design/head-lane.md): kept for it in
-            // the history even while its commit is on a page not yet
-            // loaded, so paging moves no lane.
-            // A soloed branch's lane 0 is its own first-parent line
-            // (docs/design/branch-solo.md): its tip, the first row of a
-            // walk from it alone.
-            let head = narrow.head_id.get();
-            let soloed = narrow.solo.with(Option::is_some);
+            laid.with(|n| *n += 1);
+            let lead = lead.get();
             let history = |commits: &[Commit]| {
-                let more = narrow.more.get();
-                let head = if soloed {
-                    commits.first().map(|c| c.id.as_str())
-                } else {
-                    head.as_deref().filter(|h| more || commits.iter().any(|c| c.id == *h))
-                };
-                graph::layout_wips(
+                let rows = graph::layout_wips(
                     commits.iter().map(|c| (c.id.as_str(), c.parents.as_slice(), c.stash.is_some(), c.worktree.is_some())),
-                    head,
-                )
+                    lead.as_deref(),
+                );
+                #[cfg(debug_assertions)]
+                git::probe::graph_lanes(&probe_dir_lanes, commits.iter().map(|c| c.id.as_str()), &rows);
+                rows
             };
             woven.with(|w| match w {
                 Some(w) => history(w),
@@ -886,7 +941,7 @@ impl Store {
         let this = Self {
             dir: stored(dir),
             snapshot,
-            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting, inks, narrow, quiet: signal(false) }),
+            weaving: stored(Weaving { woven, on: stash_rows, wips, wips_setting, inks, narrow, quiet: signal(false), pin, laid, pin_at: stored(0u64), op_at: stored(0u64), head_seen: stored(None) }),
             rows,
             lanes,
             loading: signal(false),
@@ -1390,6 +1445,7 @@ impl Store {
                                     }
                                 }
                                 this.snapshot.set(snapshot);
+                                this.settle_pin(generation);
                                 this.worktree_pass(origin == Origin::Refresh);
                                 if file_moved {
                                     this.reread_file_log();
@@ -1879,6 +1935,9 @@ impl Store {
                 gate(&key, |g| g.ops -= 1);
                 batch(|| {
                     this.busy.set(false);
+                    // Reads started before this end do not judge the pin
+                    // (specs/BranchLeadPinExternal.tla, `Done` / `Fail`).
+                    this.operation_ended();
                     this.remote().running.set(None);
                     match result {
                         Ok(value) => {
@@ -2380,6 +2439,9 @@ impl Store {
     /// commit lets it go when the history is read again.
     pub fn act(&self, id: String, action: CommitAction) {
         let undo = action.undo(&id);
+        if matches!(undo, Some((_, Kind::Checkout))) {
+            self.clear_pin_for_checkout();
+        }
         self.run_recorded(undo, move |root| action.run(root, &id), || {});
     }
 
@@ -2401,6 +2463,7 @@ impl Store {
 
     pub fn checkout_pull_request(&self, number: u64) {
         let undo = Some((format!("checkout of pull request #{number}"), Kind::Checkout));
+        self.clear_pin_for_checkout();
         self.run_recorded(undo, move |root| github::checkout_pull_request(root, number), || {});
     }
 
@@ -2643,6 +2706,10 @@ impl Store {
     pub fn branch_op(&self, op: BranchOp) {
         let this = *self;
         let rows = matches!(op, BranchOp::Create { .. } | BranchOp::Rename { .. } | BranchOp::Delete { .. });
+        let renamed = match &op {
+            BranchOp::Rename { from, to } => Some((from.clone(), git::RefName::Branch.check(to).unwrap_or_else(|_| to.trim().to_owned()))),
+            _ => None,
+        };
         // A renamed row keeps the focus under its new name; a deleted
         // one gives it to the row after it.
         let focus = match &op {
@@ -2661,6 +2728,14 @@ impl Store {
                         m.focus_next = focus;
                     });
                 }
+                // A renamed pinned branch keeps leading, under its new name.
+                if let Some((from, to)) = renamed {
+                    let moves = this.pin().with_untracked(|p| *p == Some(Pin::Local(from.clone())));
+                    if moves {
+                        this.pin().set(Some(Pin::Local(to)));
+                        this.stamp_pin();
+                    }
+                }
             },
         );
     }
@@ -2670,6 +2745,7 @@ impl Store {
     pub fn new_branch(&self, name: String) {
         let this = *self;
         let undo = Some((format!("new branch “{}”", name.trim()), Kind::Checkout));
+        self.clear_pin_for_checkout();
         let op = BranchOp::Create { name, from: "HEAD".to_owned(), switch: true };
         self.run_recorded(
             undo,
@@ -2723,6 +2799,104 @@ impl Store {
             // selection too (specs/SearchSeek.tla, `UserDeferred`).
             self.search().drop_target();
             self.load_more();
+        }
+    }
+
+    /// The branch the sidebar chose to lead the graph's lane 0, if any
+    /// (docs/design/branch-lead-lane.md).
+    pub fn pin(&self) -> Signal<Option<Pin>> {
+        self.weaving.with(|w| w.pin)
+    }
+
+    /// How many times the history's rows were laid out (see `Weaving::laid`).
+    pub fn layouts(&self) -> u64 {
+        self.weaving.with(|w| w.laid.with(|n| *n))
+    }
+
+    /// A sidebar press on a branch (docs/design/branch-lead-lane.md): the
+    /// branch's line leads the graph's lane 0 (`pin`; `None`: HEAD leads
+    /// again), and its tip `target` is selected and revealed, in one batch,
+    /// so the lanes, the selection and the scroll start in the same frame.
+    pub fn select_branch(&self, pin: Option<Pin>, target: &str) {
+        batch(|| {
+            self.pin().set(pin);
+            self.stamp_pin();
+            // HEAD's name as last read stays the baseline, so a checkout in
+            // a terminal right after this press lets the pin go; unless a
+            // read that may still apply (started after the last applied
+            // one) is in flight: it may have read a checkout that came
+            // before the press. One older than the last applied is dropped
+            // as it lands and records nothing, so it does not reset the
+            // baseline (specs/BranchLeadPinExternal.tla, `Press`).
+            if self.loads.with(|l| l.started > l.applied) {
+                self.weaving.with(|w| w.head_seen.replace(None));
+            }
+            self.select_and_reveal(target);
+        });
+    }
+
+    /// The pin was set or moved now: reads started before do not let it go.
+    fn stamp_pin(&self) {
+        let started = self.loads.with(|l| l.started);
+        self.weaving.with(|w| w.pin_at.replace(started));
+    }
+
+    /// An operation ended (`Store::start`): reads started before it neither
+    /// let the pin go nor record HEAD's name, which the operation may have
+    /// changed (specs/BranchLeadPinExternal.tla, `Done` / `Fail`).
+    fn operation_ended(&self) {
+        let started = self.loads.with(|l| l.started);
+        self.weaving.with(|w| {
+            w.pin_at.replace(started);
+            w.op_at.replace(started);
+            w.head_seen.replace(None);
+        });
+    }
+
+    /// HEAD leads the graph's lane 0 again.
+    pub fn clear_pin(&self) {
+        let pin = self.pin();
+        if pin.with_untracked(Option::is_some) {
+            pin.set(None);
+        }
+    }
+
+    /// After read `generation` lands: a pin is let go when its branch, or
+    /// its commit, is not there, or when HEAD's branch is not the one the
+    /// last such read saw (`head_seen`: a checkout outside the app says
+    /// "this is my line now"); only for a read that started after the pin
+    /// was set or moved, or an operation ended, and landed outside an
+    /// operation (one may be renaming it) (docs/design/branch-lead-lane.md,
+    /// 3.2; specs/BranchLeadPinExternal.tla, `Land` with `BaseFix`). Every
+    /// read started after the last operation's end and landing outside one
+    /// records HEAD's name, pinned or not. The app's own checkouts let the
+    /// pin go as they start ([`Store::clear_pin_for_checkout`]).
+    fn settle_pin(&self, generation: u64) {
+        if self.busy.get_untracked() || generation <= self.weaving.with(|w| w.op_at.with(|n| *n)) {
+            return;
+        }
+        let narrow = self.narrow();
+        let head = narrow.head.get_untracked();
+        let seen = self.weaving.with(|w| w.head_seen.replace(Some(head.clone())));
+        let Some(pin) = self.pin().get_untracked() else { return };
+        if generation <= self.weaving.with(|w| w.pin_at.with(|n| *n)) {
+            return;
+        }
+        let moved = seen.is_some_and(|seen| seen != head);
+        let gone = match &pin {
+            Pin::Local(name) => !narrow.local.with_untracked(|l| l.iter().any(|r| r.name == *name)),
+            Pin::Remote(name) => !narrow.remote.with_untracked(|l| l.iter().any(|r| r.name == *name)),
+            Pin::Commit(id) => !narrow.more.get_untracked() && !narrow.commits.with_untracked(|c| c.iter().any(|c| c.id == *id)),
+        };
+        if moved || gone {
+            self.pin().set(None);
+        }
+    }
+
+    /// The user's own checkout starts: HEAD's line leads again.
+    fn clear_pin_for_checkout(&self) {
+        if !self.busy.get_untracked() {
+            self.clear_pin();
         }
     }
 
@@ -2959,7 +3133,13 @@ impl Store {
         } else if self.stash().selected.with_untracked(Option::is_some) {
             self.leave_stash();
         } else if self.selected.get_untracked().is_some() {
-            self.select(None);
+            // The pin goes with the selection (docs/design/branch-lead-lane.md).
+            batch(|| {
+                self.select(None);
+                self.clear_pin();
+            });
+        } else {
+            self.clear_pin();
         }
     }
 

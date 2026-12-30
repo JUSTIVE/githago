@@ -1360,6 +1360,7 @@ fn commit_row(
 /// the column's leading edge, square, so the row keeps its lane's tint
 /// (docs/design/graph-bands.md, section 2.4).
 fn row_band(info: Memo<Option<RowInfo>>, fit: Fit, selected: Memo<bool>, enter: Option<Parts>) -> View {
+    let store = crate::store::store();
     let at = computed(move || {
         info.with(|i| {
             i.as_ref().map(|i| {
@@ -1371,6 +1372,9 @@ fn row_band(info: Memo<Option<RowInfo>>, fit: Fit, selected: Memo<bool>, enter: 
             })
         })
     });
+    // The layout count and the `at` of the style's last run: a colour jumps
+    // only in a run where `at` itself changed and the layout moved since.
+    let seen = stored((store.layouts(), at.get_untracked()));
     let half = (t::ROW_H - 2.0 * g::BAND_INSET) / 2.0;
     // Where the cap starts (in points at 100 %), and whether it is in view at all.
     let cap = move || at.with(|a| a.map(|a| a.0 - half));
@@ -1391,7 +1395,15 @@ fn row_band(info: Memo<Option<RowInfo>>, fit: Fit, selected: Memo<bool>, enter: 
         .accessibility_elements_hidden(true)
         .style_when(move || at.with(Option::is_none), Styled::hidden)
         .transition_colors()
-        .duration(motion::FAST)
+        // A colour the layout changed (a lead change, docs/design/branch-lead-lane.md,
+        // section 10) does not ease: the strokes jump, so the band does with
+        // them, in one frame. One that the selection changed eases as ever.
+        .duration(move || {
+            let now = at.get();
+            let laid = store.layouts();
+            let (was_laid, was_at) = seen.replace((laid, now));
+            if was_at != now && was_laid != laid { 0.0 } else { motion::FAST }
+        })
         .ease_out()
         .bg(move || match at.get() {
             Some((_, _, true)) => t::stash_band(selected.get()),

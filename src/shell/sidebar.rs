@@ -13,7 +13,7 @@ use crate::git::Ref;
 use crate::keymap::CommandId;
 use crate::shell::KeyRefs;
 use crate::shell::github;
-use crate::store::{Load, RowFocus, Shared, SidebarTab, Store, store};
+use crate::store::{Load, Pin, RowFocus, Shared, SidebarTab, Store, store};
 use crate::ref_tree::{RefRow, RefTree};
 use crate::ui::controls::{
     HeaderTabs, RowMeta, SidebarFolder, SidebarTabSpec, TabInto, TreeLeaf, empty_row, ever_open, glide, keep_place_on_zoom, sidebar_field,
@@ -667,7 +667,9 @@ fn ref_rows(
             let name = move || item.with(|r| r.as_ref().map(|r| SharedString::from(r.name.clone())).unwrap_or_default());
             let target = move || item.with_untracked(|r| r.as_ref().map(|r| r.target.clone()).unwrap_or_default());
             let on_press = with_double_click(
-                move || store.select_and_reveal(&target()),
+                // A remote branch's line leads the graph (a tag is not a line:
+                // its commit is shown on whatever line holds it).
+                move || store.select_branch((!tags).then(|| Pin::Remote(name().to_string())), &target()),
                 move || {
                     if menu {
                         checkout_remote(store, target(), name().to_string());
@@ -760,8 +762,13 @@ fn local_rows(store: Store, listing: Listing, header: ElementRef, open: Signal<b
                 move || item.with(|r| r.as_ref().is_some_and(|r| store.selected.with(|s| s.as_deref() == Some(r.target.as_str()))));
             let on_press = with_double_click(
                 move || {
-                    if let Some(target) = item.with_untracked(|r| r.as_ref().map(|r| r.target.clone())) {
-                        store.select_and_reveal(&target);
+                    if let Some(r) = item.with_untracked(Clone::clone) {
+                        // HEAD's own branch is pinned too: it leads already (the
+                        // lead is the same, nothing is laid out again), and a
+                        // checkout whose read has not landed yet, so `is_head`
+                        // is stale, keeps the branch the user chose
+                        // (specs/BranchLeadPinCode.tla, `Press`).
+                        store.select_branch(Some(Pin::Local(r.name)), &r.target);
                     }
                 },
                 move || {
@@ -888,7 +895,10 @@ fn stash_list(store: Store, focus_tab: Signal<u64>) -> impl Fn() -> AnyElement +
                             meta,
                             move || store.stash().selected.with(|s| s.as_deref() == Some(mine.as_str())),
                             move || {
-                                store.select_stash(Some(press.clone()));
+                                batch(|| {
+                                    store.clear_pin();
+                                    store.select_stash(Some(press.clone()));
+                                });
                                 // Its row of the history, in view for when the diff closes.
                                 store.reveal_stash(&press);
                             },
@@ -1059,6 +1069,7 @@ fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
                         let folder_name = w.path.rsplit('/').next().unwrap_or_default().to_owned();
                         let current = store.snapshot.with_untracked(|s| s.root.to_string_lossy() == w.path);
                         let (branch, path) = (w.branch.clone(), w.path.clone());
+                        let pin_branch = branch.clone();
                         let target = {
                             let branch = branch.clone();
                             computed(move || worktree_target(store, tips, branch.as_deref(), current))
@@ -1082,7 +1093,14 @@ fn worktree_list(store: Store) -> impl Fn() -> AnyElement + 'static {
                             move || {
                                 // Scroll to the worktree's branch commit (never open Finder on click).
                                 if let Some(id) = press_target() {
-                                    store.select_and_reveal(&id);
+                                    // The worktree's branch leads the graph; this window's
+                                    // own worktree is HEAD's. Detached: its commit.
+                                    let pin = if current {
+                                        None
+                                    } else {
+                                        Some(pin_branch.clone().map_or_else(|| Pin::Commit(id.clone()), Pin::Local))
+                                    };
+                                    store.select_branch(pin, &id);
                                 }
                             },
                             leaf,
