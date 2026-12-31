@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "githago"
-version = "0.1.62"
+version = "0.1.63"
 dependencies = [
  "chrono",
  "log",

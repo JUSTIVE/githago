@@ -1924,8 +1924,17 @@ fn commit_list(
     bind_step(CommandId::HistoryPrevious, std::rc::Rc::new(move || store.step_selection(-1)));
     bind(CommandId::HistoryPageDown, std::rc::Rc::new(move || store.step_selection(page())));
     bind(CommandId::HistoryPageUp, std::rc::Rc::new(move || store.step_selection(-page())));
-    bind(CommandId::HistoryHalfPageDown, std::rc::Rc::new(move || store.step_selection(half())));
-    bind(CommandId::HistoryHalfPageUp, std::rc::Rc::new(move || store.step_selection(-half())));
+    // d and u held step on each auto-repeat, as vim's do.
+    let held = KeyOptions { repeat: true, ..keys };
+    let bind_held = move |id: CommandId, f: std::rc::Rc<dyn Fn()>| {
+        super::keys::bind_while(id, held, live, move || {
+            if browsing() {
+                f();
+            }
+        });
+    };
+    bind_held(CommandId::HistoryHalfPageDown, std::rc::Rc::new(move || store.step_selection(half())));
+    bind_held(CommandId::HistoryHalfPageUp, std::rc::Rc::new(move || store.step_selection(-half())));
     bind(CommandId::HistoryLast, std::rc::Rc::new(move || store.select_end(true)));
     let first = move || {
         store.select_end(false);
